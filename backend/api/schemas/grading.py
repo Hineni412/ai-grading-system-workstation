@@ -9,6 +9,7 @@ class GradingRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     grading_mode: Literal["ai"] = "ai"
+    executor: Literal["configured", "external_agent"] = "configured"
     failed_only: bool = False
     enhance_images: bool = False
     max_workers: int | None = Field(default=None, ge=1, le=100)
@@ -18,20 +19,6 @@ class GradingRunRequest(BaseModel):
     expected_batch_id: str | None = Field(default=None, min_length=1)
     decision_revision: int | None = Field(default=None, ge=0)
     confirm_pending_issues: bool = False
-
-
-class AssistantGradingTaskRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    limit: int | None = Field(default=None, gt=0)
-    confirm_pending_issues: bool = False
-
-
-class AssistantGradingResultRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    result_json: str = Field(min_length=1)
-    model: str = Field(min_length=1)
 
 
 class GradingPlanRequest(BaseModel):
@@ -62,3 +49,16 @@ class GradingPlanResponse(BaseModel):
 
 class GradingRunCancelRequest(BaseModel):
     job_id: int | None = Field(default=None, gt=0)
+
+
+class AgentBatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    worker: str = Field(min_length=1, max_length=80)
+    limit: int = Field(default=8, ge=0, le=100)
+
+
+class AgentReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    worker: str = Field(min_length=1, max_length=80)
+    result_json: str = Field(min_length=1)
+    model: str = Field(min_length=1, max_length=160)

@@ -1,8 +1,15 @@
 import { computed, reactive, ref, shallowRef, onScopeDispose } from 'vue'
 import { defineStore } from 'pinia'
-import { assemblyApi, fetchAssemblyCandidates, fetchAssemblyExams, type AssemblyExamBatch, type AssemblyExamItemRef, type AssemblyExamResult, type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyQuestion, type AssemblyScoreRange } from '../api/assembly'
+import {
+  assemblyApi, fetchAssemblyCandidatePages, fetchAssemblyExams,
+  type AssemblyExamBatch, type AssemblyExamItemRef, type AssemblyExamResult,
+  type AssemblyAssistantRequest, type AssemblyAssistantResult, type AssemblyDraftMode,
+  type AssemblyQuestion, type AssemblyQuestionList, type AssemblyScoreRange, type AssemblySelection,
+} from '../api/assembly'
+import { onRemoteApiDataWritten } from '../api/client'
 import { ApiError } from '../api/errors'
-import type { AssemblyDraftMode } from '../api/assembly'
+import { subscribeTaskUpdates } from '../api/jobs'
+import { examRead } from '../components/question-assembly/entry-reads'
 import { useSemesterPublication } from '../features/evidence-scope/use-semester-publication'
 
 const INITIAL_PAGE_SIZE = 4
@@ -66,6 +73,8 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const waiting = ref(false)
   const previewCache = new Map<number, AssemblyQuestion>()
   const resultCache = new Map<string, AssemblyAssistantResult>()
+  const cacheVersion = ref(0)
+  let stopUpdates: (() => void) | undefined
   let scheduled: ReturnType<typeof setTimeout> | undefined
   let serial = 0
   let controller: AbortController | null = null
@@ -74,6 +83,26 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   const canSearch = computed(() => examUsable.value && state.value !== 'loading')
   const hasMore = computed(() => visibleCount.value < (result.value?.candidates.length ?? 0))
   const selectedKey = computed(() => filters.target_keys?.[0] ?? result.value?.selected_target_keys[0] ?? '')
+
+  function invalidatePages() {
+    cacheVersion.value++
+    previewCache.clear()
+    resultCache.clear()
+  }
+
+  function onWrite(path: string) {
+    if (path.startsWith('/api/question-bank/') || path.startsWith('/api/training/')
+      || path.startsWith('/api/sessions/') || path.startsWith('/api/students')) invalidatePages()
+  }
+  const onLocalWrite = (event: Event) => onWrite(String((event as CustomEvent).detail))
+  if (typeof window !== 'undefined') {
+    window.addEventListener('api-data-written', onLocalWrite)
+    const unsubscribe = onRemoteApiDataWritten(onWrite)
+    onScopeDispose(() => {
+      window.removeEventListener('api-data-written', onLocalWrite)
+      unsubscribe()
+    })
+  }
 
   function cancelCandidateRead(): void {
     clearTimeout(scheduled)
@@ -90,6 +119,8 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   function stopReading(): void {
+    stopUpdates?.()
+    stopUpdates = undefined
     if (state.value !== 'ready' || waiting.value || publicationPending.value) appliedKey.value = ''
     if (readingBasis.value || examPublicationPending.value) batchState.value = 'idle'
     cancelCandidateRead()
@@ -126,8 +157,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     examPublicationPending.value = false
     examBatch.value = null
     batchState.value = 'idle'
-    previewCache.clear()
-    resultCache.clear()
+    invalidatePages()
     filters.target_keys = null
     filters.source_exam_item = null
     filters.relative_difficulty = ''
@@ -187,8 +217,57 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   }
 
   function rememberResult(body: AssemblyAssistantRequest, next: AssemblyAssistantResult): void {
-    resultCache.set(`${cacheSignature(body)}|${next.selected_target_keys.join(',')}`, next)
+    const key = `${cacheSignature(body)}|${next.selected_target_keys.join(',')}`
+    resultCache.delete(key)
+    resultCache.set(key, next)
     while (resultCache.size > 80) resultCache.delete(resultCache.keys().next().value!)
+  }
+
+  function rememberPreviews({ items, missing_question_ids }: AssemblyQuestionList) {
+    for (const id of missing_question_ids) previewCache.delete(id)
+    for (const item of items) {
+      previewCache.delete(item.id)
+      previewCache.set(item.id, item)
+    }
+    while (previewCache.size > 480) previewCache.delete(previewCache.keys().next().value!)
+  }
+
+  const prefetchScope = computed(() => cacheVersion.value + cacheSignature({ ...filters, source_exam_item: null }))
+
+  async function prefetchPages(targets: AssemblySelection[], signal: AbortSignal): Promise<boolean> {
+    const scope = prefetchScope.value
+    const request = requestSnapshot()
+    const selections: AssemblySelection[] = []
+    for (const target of targets) {
+      const key = `${cacheSignature({ ...request, ...target })}|${target.target_keys?.[0]}`
+      if (resultCache.has(key)) continue
+      selections.push(target)
+      if (selections.length === 3) break
+    }
+    if (!selections.length) return false
+    try {
+      let pending = false
+      const { pages, previews } = await fetchAssemblyCandidatePages(
+        request, selections, INITIAL_PAGE_SIZE, signal, marked => { pending = marked },
+      )
+      if (signal.aborted || scope !== prefetchScope.value || publicationPending.value) return false
+      if (pending) {
+        candidatePublicationPending.value = true
+        return false
+      }
+      rememberPreviews(previews)
+      for (const [i, page] of pages.entries()) {
+        const selection = selections[i]!
+        if (page.selected_target_keys[0] !== selection.target_keys?.[0]) return false
+        rememberResult({ ...request, ...selection }, page)
+      }
+      return selections.length === 3
+    } catch (error) {
+      // A speculative failure must not replace the active selection or its error.
+      if (!signal.aborted && scope === prefetchScope.value && error instanceof ApiError
+        && error.code === 'assembly_publication_changed') candidatePublicationPending.value = true
+      return false
+    }
   }
 
   async function selectSkill(key: string, source?: AssemblyExamItemRef): Promise<void> {
@@ -213,50 +292,74 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
   async function previewsFor(ids: number[], signal?: AbortSignal): Promise<AssemblyQuestion[]> {
     const missing = ids.filter(id => !previewCache.has(id))
     if (missing.length) {
+      const version = cacheVersion.value
       const resolved = await assemblyApi.resolveQuestions(missing, signal)
-      if (signal?.aborted) return []
-      resolved.items.forEach(item => previewCache.set(item.id, item))
-      while (previewCache.size > 480) previewCache.delete(previewCache.keys().next().value!)
+      if (signal?.aborted || version !== cacheVersion.value) return []
+      rememberPreviews(resolved)
     }
     return ids.flatMap(id => previewCache.get(id) ?? [])
+  }
+
+  function showPage(value: AssemblyAssistantResult, count: number, resolved: AssemblyQuestion[]): void {
+    classWeaknesses.value = value.weaknesses
+    if (JSON.stringify(filters.target_keys) !== JSON.stringify(value.selected_target_keys)) {
+      filters.target_keys = [...value.selected_target_keys]
+    }
+    appliedKey.value = requestKey.value
+    result.value = value
+    questions.value = resolved
+    visibleCount.value = count
+    state.value = 'ready'
+    message.value = resolved.length < Math.min(count, value.candidates.length)
+      ? '部分候选题已不可用，可更新候选题重新筛选。' : ''
   }
 
   async function search(reusePreviews = false, cached?: AssemblyAssistantResult): Promise<void> {
     if (!examUsable.value) return
     cancelCandidateRead()
     const token = serial
+    if (!reusePreviews) invalidatePages()
+    const version = cacheVersion.value
+    const key = requestKey.value
+    const count = appliedKey.value === key ? visibleCount.value : INITIAL_PAGE_SIZE
+    // Apply a complete page in the selection event. A loading tick would
+    // unmount all four cards before Vue sees the replacement questions.
+    if (cached) {
+      const page = cached.candidates.slice(0, count)
+      const resolved = page.flatMap(item => previewCache.get(item.question_id) ?? [])
+      if (resolved.length === page.length) {
+        showPage(cached, count, resolved)
+        return
+      }
+    }
     controller = new AbortController()
     const signal = controller.signal
-    if (!reusePreviews) {
-      previewCache.clear()
-      resultCache.clear()
-    }
     const body = requestSnapshot()
-    const key = requestKey.value
     state.value = 'loading'
     message.value = ''
     const obsolete = () => signal.aborted || token !== serial || key !== requestKey.value
     try {
       let pending = false
-      const value = cached ?? await fetchAssemblyCandidates(body, signal, marked => { pending = marked })
-      if (obsolete()) return
-      // Older exam batches lack the class summary. It is usable before
-      // downloading and rendering the individual question previews.
-      classWeaknesses.value = value.weaknesses
-      const count = appliedKey.value === key ? visibleCount.value : INITIAL_PAGE_SIZE
+      let value = cached
+      if (!value) {
+        const selection = { target_keys: body.target_keys, source_exam_item: body.source_exam_item }
+        const response = await fetchAssemblyCandidatePages(
+          body, [selection], INITIAL_PAGE_SIZE, signal, marked => { pending = marked },
+        )
+        if (obsolete()) return
+        if (version !== cacheVersion.value) return search(true)
+        value = response.pages[0]!
+        rememberPreviews(response.previews)
+      }
       const ids = value.candidates.slice(0, count).map(item => item.question_id)
-      const resolved = await previewsFor(ids, signal)
+      const resolved = cached || count > INITIAL_PAGE_SIZE ? await previewsFor(ids, signal)
+        : ids.flatMap(id => previewCache.get(id) ?? [])
       if (obsolete()) return
+      if (version !== cacheVersion.value) return search(true)
       candidatePublicationPending.value = pending
       if (pending) resultCache.clear()
       else rememberResult(body, value)
-      filters.target_keys = [...value.selected_target_keys]
-      appliedKey.value = requestKey.value
-      result.value = value
-      questions.value = resolved
-      visibleCount.value = count
-      state.value = 'ready'
-      message.value = resolved.length < ids.length ? '部分候选题已不可用，可更新候选题重新筛选。' : ''
+      showPage(value, count, resolved)
     } catch (error) {
       if (obsolete()) return
       if (error instanceof ApiError && error.code === 'assembly_publication_changed') {
@@ -322,6 +425,17 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     const classIds = roster.value
     const volumeId = filters.curriculum_volume_id
     if (!classIds.length || !volumeId) { batchState.value = 'idle'; return }
+    // A completely warmed list no longer relies on a foreground request
+    // discovering a publication change via HTTP 409.
+    stopUpdates ??= subscribeTaskUpdates(updates => {
+      if (!updates) return
+      if (updates.some(([kind]) => kind === 'question-bank')) invalidatePages()
+      if (!publicationPending.value && updates.some(([kind, id]) =>
+        kind === 'semester-mastery' && id === filters.curriculum_volume_id)) {
+        invalidatePages()
+        void loadExams()
+      }
+    })
     const token = examSerial
     examController = new AbortController()
     const signal = examController.signal
@@ -329,10 +443,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
     readingBatch.value = true
     batchState.value = examBatch.value ? 'ready' : 'loading'
     try {
-      let pending = false
-      const value = await fetchAssemblyExams(
-        classIds, volumeId, signal, marked => { pending = marked }, { roster_class_ids: classIds },
-      )
+      const { value, pending } = examRead.take(classIds, volumeId) ?? await examRead.read(signal, classIds, volumeId)
       if (examAborted()) return
       examPublicationPending.value = pending
       if (pending && !value.exams.length && examBatch.value) return
@@ -343,8 +454,7 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
         candidatePublicationPending.value = false
         appliedKey.value = ''
         state.value = result.value ? 'ready' : 'idle'
-        resultCache.clear()
-        previewCache.clear()
+        invalidatePages()
       }
       cancelSubset(false)
       examBatch.value = value
@@ -366,5 +476,5 @@ export const useAssemblyAssistantStore = defineStore('assembly-assistant', () =>
 
   return { filters, result, questions, state, message, isStale, canSearch, waiting, visibleCount, loadingMore, hasMore, selectedKey, setRoster, selectClasses, setVolume, selectSkill, scheduleSearch, search, loadMore, previewsFor,
     examResult, examState, publication, classWeaknesses, scoreRange, sort, draftMode, useGlobalLimit,
-    loadExams, publicationPending, readingBasis, stopReading }
+    loadExams, publicationPending, readingBasis, stopReading, prefetchScope, prefetchPages }
 })

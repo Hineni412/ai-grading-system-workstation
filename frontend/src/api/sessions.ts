@@ -157,7 +157,7 @@ function projectRenameResponse(value: unknown): SessionSummary {
 
 
 
-function isSessionListResponse(value: unknown): value is SessionListResponse {
+export function isSessionListResponse(value: unknown): value is SessionListResponse {
   if (!isRecord(value)) return false
 
   return (

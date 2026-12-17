@@ -50,6 +50,10 @@ def paper_fingerprint(front: Any, back: Any) -> str:
     return digest.hexdigest()
 
 
+AGENT_MODEL = "external-agent"
+AGENT_FINGERPRINT_PREFIX = "agent-v1:"
+
+
 def grading_config_fingerprint(
     *,
     rubric: Mapping[str, Any],
@@ -58,6 +62,7 @@ def grading_config_fingerprint(
     grading_mode: object,
     grading_model: object,
     reasoning_effort: str | None = None,
+    external_agent: bool = False,
 ) -> str:
     """对影响批改结果的配置做稳定哈希；并发/RPM 等运行参数不参与。"""
     from backend.question_id_contract import canonicalize_question_document
@@ -86,7 +91,9 @@ def grading_config_fingerprint(
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
+    # Keep existing API run hashes valid. The execution route must survive a restart,
+    # even if the active profile or the latest job changes.
+    return (AGENT_FINGERPRINT_PREFIX if external_agent else "") + hashlib.sha256(encoded).hexdigest()
 
 
 def classify_student_candidates(

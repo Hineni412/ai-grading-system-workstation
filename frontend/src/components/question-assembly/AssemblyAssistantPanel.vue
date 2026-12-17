@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { discussionPriority } from '../knowledge-overview/model'
-import type { AssemblyLossCounts } from '../../api/assembly'
+import type { AssemblyLossCounts, AssemblySelection } from '../../api/assembly'
 import { draftLimit, draftSummary, peerPriority, targetCounts } from './assembly-coverage'
 import AssemblyDraftMenu from './AssemblyDraftMenu.vue'
 import AssemblyNeedTools from './AssemblyNeedTools.vue'
@@ -8,7 +8,7 @@ import AssemblyCandidateSummary from './AssemblyCandidateSummary.vue'
 import AssemblyPopover from './AssemblyPopover.vue'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import QuestionBasketButton from '../question-bank/QuestionBasketButton.vue'
-import { vContentChange, vSelectInput } from '../../lib/utils'
+import { vSelectInput } from '../../lib/utils'
 import { ChevronDown, ChevronRight, CircleAlert, Files } from '@lucide/vue'
 import { Option as TOption, Checkbox as TCheckbox } from 'tdesign-vue-next'
 import { formatClassName as classLabel } from '../../utils/class-label'
@@ -18,7 +18,7 @@ import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import {computed,defineAsyncComponent,nextTick,onBeforeUnmount,onMounted,ref,shallowRef,watch} from 'vue'
 import { RouterLink } from 'vue-router'
-import {fetchStudents} from '../../api/students'
+import { rosterRead } from './entry-reads'
 import { ApiError } from '../../api/errors'
 import {defaultPaperRules,fetchAssemblyAddability,fetchAssemblyQuickDraft,type AssemblyAddabilityVerdict,type AssemblyExamQuestion,type AssemblyQuestion,type AssemblyContext} from '../../api/assembly'
 import {isEntranceQuestion,knowledgeLeafLabel} from '../../api/question-bank'
@@ -31,7 +31,7 @@ import {useCurriculumScopeStore} from '../../stores/curriculum-scope'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import QuestionBasketDrawer from '../question-bank/QuestionBasketDrawer.vue'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '../ui/sheet'
-import {assemblyBasketOpen} from '../../composables/assembly-basket'
+import {assemblyBasketOpen} from '../../composables/workspace-dock'
 import { useAssemblyEdits } from './assembly-edits'
 import { useSheetSections } from './assembly-sheet'
 import '../../styles/class-assembly.css'
@@ -125,7 +125,7 @@ function compareOriginals(left: AssemblyExamQuestion, right: AssemblyExamQuestio
   return attemptedLosses(right) - attemptedLosses(left) || right.session_id - left.session_id
     || byNumber(left.question_id, right.question_id)
 }
-interface SkillItem{key:string;name:string;section:string;chapter:string;related:AssemblyExamQuestion[];minRate:number|null;weak:number|null;strong:number|null;evidence:number|null;causes:{category:string;count:number}[]|null;reasonCounts:ReasonCount[];covered:number;outOfVolume?:boolean;extra?:boolean}
+interface SkillItem{key:string;name:string;section:string;chapter:string;related:AssemblyExamQuestion[];minRate:number|null;weak:number|null;strong:number|null;evidence:number|null;causes:{category:string;count:number}[]|null;reasonCounts:ReasonCount[];outOfVolume?:boolean;extra?:boolean}
 type NeedGroup = 'exam' | 'extra'
 type NeedFold = 'noskill' | 'out'
 type NeedSection={key:string;label:string;items:NeedItem[];fold:NeedFold|null}
@@ -179,7 +179,6 @@ const skillItems=computed<SkillItem[]>(()=>{
   return{key,name:w?leaf(w.knowledge_point):leaf(related[0]!.skills.find(s=>s.key===key)?.label??key),section:w?w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他':'其他',chapter:w?chapterOf(w.knowledge_point):'其他',
    related,minRate:Math.min(...related.map(q=>q.class_rate??1)),weak:w?w.weak_student_count:null,strong:w?.weak_tier_student_count??null,evidence:w?w.evidence_student_count:null,
    causes:organized?[...merged].map(([category,count])=>({category,count})).filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2):null,reasonCounts:reasonCounts(related),
-   covered:coveredCounts.value.get(key)??0,
    outOfVolume:related.some(q=>q.skills.find(s=>s.key===key)?.in_volume===false)}
  })
 })
@@ -239,7 +238,7 @@ watch([metricScope, () => assistant.examResult], async (_, __, onCleanup) => {
 }, { immediate: true })
 const outSkills=computed(()=>skillItems.value.filter(i=>i.outOfVolume))
 const skillKeys = computed(() => new Set(skillItems.value.map(item => item.key)))
-const extraSkillAll=computed<SkillItem[]>(()=>weaknesses.value.filter(w=>isTargetKey(w.knowledge_key)&&w.weak_student_count>0&&!skillKeys.value.has(w.knowledge_key)).map(w=>({key:w.knowledge_key,name:leaf(w.knowledge_point),section:w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他',chapter:chapterOf(w.knowledge_point),related:[],minRate:null,weak:w.weak_student_count,strong:w.weak_tier_student_count??null,evidence:w.evidence_student_count,causes:null,reasonCounts:[],covered:coveredCounts.value.get(w.knowledge_key)??0,extra:true})))
+const extraSkillAll=computed<SkillItem[]>(()=>weaknesses.value.filter(w=>isTargetKey(w.knowledge_key)&&w.weak_student_count>0&&!skillKeys.value.has(w.knowledge_key)).map(w=>({key:w.knowledge_key,name:leaf(w.knowledge_point),section:w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他',chapter:chapterOf(w.knowledge_point),related:[],minRate:null,weak:w.weak_student_count,strong:w.weak_tier_student_count??null,evidence:w.evidence_student_count,causes:null,reasonCounts:[],extra:true})))
 const chapterOptions = computed(() => {
   const normalizeLabel = (label: string) => label.replace(/\s+/g, '')
   const chapterOrder = new Map(curriculum.selectedVolume?.chapters.map(chapter => [normalizeLabel(chapter.label), chapter.order]))
@@ -252,14 +251,12 @@ const chapterOptions = computed(() => {
 })
 // 章节 chips 只看卷内目标与「其他需关注」；未挂/往届组不受章节筛选影响
 const chapterHit=(i:SkillItem)=>!needChapters.value.length||needChapters.value.includes(i.chapter)
-const uncoveredHit=(i:SkillItem)=>!uncoveredOnly.value||!i.covered||i.key===selectedId.value
+const uncoveredHit=(i:SkillItem)=>!uncoveredOnly.value||!coveredCounts.value.has(i.key)||i.key===selectedId.value
 function calculatePriority(item: SkillItem) {
   const w = weaknessMap.value.get(item.key)
-  const count = w?.priority_weak == null ? (item.strong ?? item.weak ?? 0)
-    : w.priority_weak + .45 * (w.priority_unsteady ?? 0)
-  const levels = item.related.flatMap(q => q.difficulty == null ? [] : [q.difficulty])
-  const difficulty = w?.reference_difficulty ?? (levels.length ? levels.reduce((a, b) => a + b, 0) / levels.length : 4)
-  const base = discussionPriority(count, item.evidence ?? 0, difficulty, w?.mean_mastery ?? w?.mastery ?? null,
+  const focus = w?.priority_weak == null || w.priority_unsteady == null ? undefined
+    : { weak: w.priority_weak, unsteady: w.priority_unsteady }
+  const base = discussionPriority(focus, item.evidence ?? 0, w?.reference_difficulty ?? 4, w?.mean_mastery ?? w?.mastery ?? null,
     w?.exam_session_count ?? new Set(item.related.map(q => q.session_id)).size)
   return peerPriority(base, targetMetrics.value[item.key], assistant.examResult?.student_count ?? 0)
 }
@@ -295,6 +292,72 @@ const extraNeedSections = computed<NeedSection[]>(() => [
 ])
 const needSections = computed(() => needGroup.value === 'extra' ? extraNeedSections.value : examNeedSections.value)
 const needFlat=computed(()=>needSections.value.flatMap(s=>s.items))
+type NeedRow = NeedItem | { kind: 'fold'; fold: NeedFold; label: string; open: boolean }
+const needRows = computed(() => needSections.value.flatMap((section): NeedRow[] => {
+  if (!section.fold) return section.items
+  const open = section.fold === 'noskill' ? noskillOpen.value : outOpen.value
+  return [{ kind: 'fold', fold: section.fold, label: section.label, open }, ...section.items]
+}))
+function rowKey(row: NeedRow) {
+  return row.kind === 'fold' ? 'fold:' + row.fold : itemId(row)
+}
+
+// Match selectItem's default original exactly, including the no-original group.
+const pageTargets = computed(() => needFlat.value.flatMap((row): AssemblySelection[] => {
+  if (row.kind !== 'skill' || row.item.outOfVolume) return []
+  const first = row.item.related[0]
+  return [{ target_keys: [row.item.key], source_exam_item: first
+    ? { session_id: first.session_id, question_id: first.question_id } : null }]
+}))
+function visibleTargets() {
+  const list = leftList.value
+  if (!list) return []
+  const { left, top } = list.getBoundingClientRect()
+  const first = document.elementFromPoint?.(left + 12, top + 8)?.closest<HTMLElement>('[data-target]')
+  const hovered = list.querySelector<HTMLElement>('[data-target]:hover')
+  return [hovered?.dataset.target, first?.dataset.target]
+}
+
+watch([() => assistant.prefetchScope, () => assistant.examResult, () => assistant.publicationPending,
+  () => props.active, () => JSON.stringify(pageTargets.value)], (_, __, cleanup) => {
+  if (props.active === false || !assistant.examResult || assistant.publicationPending || relative.value
+    || !pageTargets.value.length) return
+  const request = new AbortController()
+  let timer: ReturnType<typeof setTimeout>
+  let running = false
+  let done = false
+  const available = () => assistant.state === 'ready' && assistant.examState === 'ready' && !assistant.waiting && !assistant.isStale
+    && !assistant.readingBasis && !document.hidden
+  function schedule(delay: number) {
+    clearTimeout(timer)
+    if (!done && !running && !request.signal.aborted && available()) timer = setTimeout(readNext, delay)
+  }
+  async function readNext() {
+    if (!available()) return
+    const targets = pageTargets.value
+    const index = (key?: string) => targets.findIndex(target => target.target_keys?.[0] === key)
+    const selected = index(assistant.selectedKey)
+    const [pointed, first] = visibleTargets()
+    const start = Math.max(0, index(first))
+    const priority = [index(pointed), start, selected + 1, selected - 1]
+    const order = new Set([...priority.map(i => targets[i]), ...targets.slice(start), ...targets.slice(0, start)])
+    running = true
+    // One small request at a time. Leave room in the cache for manual selections.
+    done = !await assistant.prefetchPages([...order].filter((t): t is AssemblySelection => !!t).slice(0, 48), request.signal)
+    running = false
+    schedule(50)
+  }
+  // Give explicit selections the first turn after opening or changing filters.
+  const resume = () => schedule(750)
+  const stop = watch(available, resume, { immediate: true })
+  document.addEventListener('visibilitychange', resume)
+  cleanup(() => {
+    request.abort()
+    stop()
+    clearTimeout(timer)
+    document.removeEventListener('visibilitychange', resume)
+  })
+}, { immediate: true })
 
 function resetNeedScroll() {
   if (leftList.value) leftList.value.scrollTop = 0
@@ -344,7 +407,7 @@ const activeItem=computed<SkillItem|null>(()=>{
  if(found)return found
  const w=weaknessMap.value.get(key),q=selectableOriginals.value.find(q=>q.skill_keys.includes(key))
  if(!w&&!q)return null
- return{key,name:w?leaf(w.knowledge_point):leaf(q!.skills.find(s=>s.key===key)?.label??key),section:w?w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他':'其他',chapter:w?chapterOf(w.knowledge_point):'其他',related:q?[q]:[],minRate:q?.class_rate??null,weak:w?w.weak_student_count:null,strong:w?.weak_tier_student_count??null,evidence:w?w.evidence_student_count:null,causes:q?.cause_category_counts?[...q.cause_category_counts].filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2):null,reasonCounts:reasonCounts(q?[q]:[]),covered:assembly.orderedQuestions.filter(b=>questionSkills(b).includes(key)).length,
+ return{key,name:w?leaf(w.knowledge_point):leaf(q!.skills.find(s=>s.key===key)?.label??key),section:w?w.knowledge_point.split('｜').slice(0,-1).join(' · ')||'其他':'其他',chapter:w?chapterOf(w.knowledge_point):'其他',related:q?[q]:[],minRate:q?.class_rate??null,weak:w?w.weak_student_count:null,strong:w?.weak_tier_student_count??null,evidence:w?w.evidence_student_count:null,causes:q?.cause_category_counts?[...q.cause_category_counts].filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2):null,reasonCounts:reasonCounts(q?[q]:[]),
   outOfVolume:q?.skills.find(s=>s.key===key)?.in_volume===false||undefined}
 })
 const originalOtherSkills = computed(() => currentOriginal.value?.skills.filter(skill => skill.key !== activeItem.value?.key) ?? [])
@@ -375,7 +438,7 @@ watch([selectedId, () => currentOriginal.value?.key],()=>{
  originalOpen.value = false
  closeQuestionPopover()
  clearSimilar()
- if(matchingBody.value)matchingBody.value.scrollTop=0
+ if(matchingBody.value?.scrollTop)matchingBody.value.scrollTop=0
 })
 function itemId(item:NeedItem){return item.kind==='skill'?item.item.key:item.q.key}
 async function selectItem(item: NeedItem, original = item.kind === 'skill' ? item.item.related[0] : undefined) {
@@ -470,16 +533,25 @@ function clearCandidateFilters() {
   assistant.filters.question_type = ''
   for (const [key] of quickFilters) assistant.filters[key] = false
 }
-const coveredSkills=computed(()=>new Set(assembly.orderedQuestions.flatMap(questionSkills)))
+// 入篮只更新覆盖数量，不需要重新归类、排序全部考试题。
+const sourceCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const id of assembly.draft.order_ids) {
+    const key = sources.value[id]?.key
+    if (key) counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  return counts
+})
 function coverage(q:AssemblyExamQuestion){
- const n=assembly.draft.order_ids.filter(id=>sources.value[id]?.key===q.key).length
+ const n=sourceCounts.value.get(q.key)
  if(n)return '已配 '+n+' 题'
- const shared=q.skill_keys.find(k=>coveredSkills.value.has(k))
+ const shared=q.skill_keys.find(k=>coveredCounts.value.has(k))
  if(!shared)return ''
- const other=failingQs.value.find(v=>v.key!==q.key&&v.skill_keys.includes(shared)&&assembly.draft.order_ids.some(id=>sources.value[id]?.key===v.key))
+ const other=failingQs.value.find(v=>v.key!==q.key&&v.skill_keys.includes(shared)&&sourceCounts.value.has(v.key))
  return other?`与 ${other.question_id} 同${targetLabel.value}，一起覆盖`:`同${targetLabel.value}已配题，一起覆盖`
 }
-const coveredCount=computed(()=>failingQs.value.filter(q=>Boolean(coverage(q))||q.skill_keys.some(k=>coveredSkills.value.has(k))).length)
+const coveredCount = computed(() => failingQs.value.filter(q =>
+  sourceCounts.value.has(q.key) || q.skill_keys.some(key => coveredCounts.value.has(key))).length)
 function percent(v:number|null){return v===null?'暂无成绩':Math.round(v*100)+'%'}
 function examTitle(id:number){return exams.value.find(e=>e.session_id===id)?.title??'考试'}
 // 知识点路径首段是分册名（如“八年级上册”），章取“第…章”那一段。
@@ -506,12 +578,14 @@ async function add(id:number,source=skillSource()){
  if(replacingId.value)delete next.sources[replacingId.value]
  const ids=assembly.draft.order_ids.filter(q=>q!==replacingId.value)
  const replaced = replacingId.value
+ const preview = questionMap.value.get(id) ?? (original.value?.id === id ? original.value : undefined)
+   ?? [...similar.value.values()].flat().find(question => question.id === id)
  const ok = await edit(replaced ? '换题' : '加入', () => assembly.save({
    ...assembly.draft, practice_rules: { ...rules.value }, assembly_context: next, title: title.value,
    basket_ids: [...ids, id],
    order_ids: replaced ? assembly.draft.order_ids.map(q => q === replaced ? id : q) : [...ids, id],
    sections: assembly.draft.sections.map(s => ({ ...s, question_ids: s.question_ids.map(q => q === replaced ? id : q) })),
- }))
+ }, preview))
  if (ok) {
    blocked.value = {}
    if (replacingId.value === replaced) replacingId.value = null
@@ -679,7 +753,7 @@ watch([
 }, { immediate: true })
 watch(() => [assistant.filters.question_type, relative.value, ...quickFilters.map(([key]) => assistant.filters[key])],
   () => assistant.scheduleSearch(), { flush: 'sync' })
-watch([() => currentOriginal.value?.bank_question_id, () => assistant.publication, originalReload], async ([id], _previous, onCleanup) => {
+watch([() => originalOpen.value ? currentOriginal.value?.bank_question_id : null, () => assistant.publication, originalReload], async ([id], _previous, onCleanup) => {
   original.value = null
   originalLoadState.value = id ? 'loading' : 'ready'
   if (!id) return
@@ -704,6 +778,7 @@ watch(() => assistant.result, result => {
   else if (result.weaknesses.some(target => target.knowledge_key === key)) void assistant.selectSkill(key)
   else actionMessage.value = `${targetLabel.value}不在当前班级与章节结果中，当前选择已保留。`
 })
+void loadRoster()
 watch([rosterReady,()=>curriculum.selectedVolumeId],([ready,id])=>{
  assistant.setVolume(id??'')
  if(ready)void assistant.loadExams()
@@ -789,15 +864,8 @@ async function keys(event: KeyboardEvent) {
   const target = event.target instanceof Element ? event.target : null
   if (props.active === false || originalOpen.value || activePopover.value || event.defaultPrevented || event.isComposing) return
   if (event.ctrlKey || event.metaKey || event.altKey || target?.closest('input,select,textarea,[contenteditable],[role="slider"],.app-select')) return
-  const dialog = target?.closest('[role="dialog"], [role="alertdialog"]')
-  if (dialog && !dialog.classList.contains('assembly-basket')) return
+  if (basketOpen.value || target?.closest('[role="dialog"], [role="alertdialog"]')) return
   const key = event.key.toLowerCase()
-  if (key === 'b' && !event.repeat) {
-    event.preventDefault()
-    basketOpen.value = !basketOpen.value
-    return
-  }
-  if (basketOpen.value || dialog) return
   if (key === 'escape' && replacingId.value) { replacingId.value = null; return }
   const focusRow = Boolean(target?.closest('.ca-need'))
   if (key !== 'w' && key !== 's' && !(focusRow && ['arrowup', 'arrowdown', 'home', 'end'].includes(key))) return
@@ -818,10 +886,9 @@ async function keys(event: KeyboardEvent) {
 async function loadRoster() {
  rosterError.value = false
  try{
-  const students=await fetchStudents(pageController.signal)
+  const roster = rosterRead.take() ?? await rosterRead.read(pageController.signal)
   if(pageController.signal.aborted)return
-  classes.value=[...new Set(students.flatMap(s=>s.class_name?[s.class_name]:[]))]
-   .sort((a,b)=>a.localeCompare(b,'zh-CN',{numeric:true}))
+  classes.value = roster
   const previous = selectedClasses.value.filter(name => classes.value.includes(name))
   assistant.setRoster(classes.value)
   if (previous.length && previous.length !== classes.value.length) assistant.selectClasses(previous)
@@ -834,7 +901,6 @@ watch(() => props.active, active => {
 onMounted(()=>{
  window.addEventListener('keydown',keys)
  void curriculum.initialize()
- void loadRoster()
 })
 onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout(addabilityTimer);addabilitySerial++;window.removeEventListener('keydown',keys)})
 </script>
@@ -871,6 +937,8 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
     </template>
     <FeedbackBanner v-if="assembly.saveState === 'error' || assembly.saveState === 'conflict'" tone="error"
       :description="assembly.message || '试卷未保存，请重试。'" />
+    <FeedbackBanner v-else-if="assembly.message && assembly.saveState === 'idle'" tone="warning"
+      :description="assembly.message" dismissible @dismiss="assembly.message = ''" />
     <FeedbackBanner v-else-if="actionMessage || scopeMessage" :tone="actionMessage && actionError ? 'error' : 'info'"
       :description="actionMessage || scopeMessage" :dismissible="!quickBusy" @dismiss="actionMessage = ''; scopeMessage = ''" />
     <AppButton class="ca-scope-link" variant="ghost" size="small" :as="RouterLink" :to="{ name: 'training', query: { mode: 'setup' } }">按学生薄弱点出训练</AppButton>
@@ -902,18 +970,23 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       </div>
     </AssemblyNeedTools>
     <div ref="leftList" class="ca-need-list">
-     <template v-for="section in needSections" :key="section.key">
-      <button v-if="section.fold" type="button" class="ca-group-fold app-disclosure app-disclosure--row"
-        :aria-expanded="section.fold === 'noskill' ? noskillOpen : outOpen"
-        :class="{ open: section.fold === 'noskill' ? noskillOpen : outOpen }" @click="toggleFold(section.fold)">
-        <ChevronDown :size="14" aria-hidden="true" />{{ section.label }}
-      </button>
-       <template v-for="item in section.items" :key="itemId(item)">
-        <button v-if="item.kind === 'skill'" type="button" class="ca-need" :class="{ 'is-selected': item.item.key === selectedId }"
-          :aria-pressed="item.item.key === selectedId" :title="targetTitle(item.item)" @click="selectItem(item)">
+      <button v-for="item in needRows" :key="rowKey(item)" type="button"
+        v-memo="[item, rowKey(item) === selectedId, coveredCounts, sourceCounts, assistant.sort,
+          assistant.state, targetLabel, priorities, metricState, targetMetrics]"
+        :class="item.kind === 'fold' ? ['ca-group-fold app-disclosure app-disclosure--row', { open: item.open }]
+          : ['ca-need', { 'is-selected': itemId(item) === selectedId }]"
+        :data-target="item.kind === 'skill' ? item.item.key : undefined"
+        :aria-expanded="item.kind === 'fold' ? item.open : undefined"
+        :aria-pressed="item.kind === 'fold' ? undefined : itemId(item) === selectedId"
+        :title="item.kind === 'skill' ? targetTitle(item.item) : item.kind === 'question' ? examTitle(item.q.session_id) : undefined"
+        @click="item.kind === 'fold' ? toggleFold(item.fold) : selectItem(item)">
+        <template v-if="item.kind === 'fold'">
+          <ChevronDown :size="14" aria-hidden="true" />{{ item.label }}
+        </template>
+        <template v-else-if="item.kind === 'skill'">
           <span class="ca-need-top">
             <strong :title="item.item.name">{{ item.item.name }}</strong>
-            <span v-if="item.item.covered > 0" class="ca-badge">已配 {{ item.item.covered }}</span>
+            <span v-if="coveredCounts.has(item.item.key)" class="ca-badge">已配 {{ coveredCounts.get(item.item.key) }}</span>
             <span v-if="assistant.sort === 'rate' || weaknesses.length || assistant.state !== 'loading'"
               class="ca-pill" :class="targetPill(item.item).cls">{{ targetPill(item.item).text }}</span>
           </span>
@@ -929,10 +1002,18 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
               <small v-if="item.item.related.length">{{ item.item.related.length }} 题</small>
             </template>
           </span>
-        </button>
-      <button v-else type="button" :aria-pressed="item.q.key===selectedId" :title="examTitle(item.q.session_id)" class="ca-need" :class="{'is-selected':item.q.key===selectedId}" @click="selectItem(item)"><div class="ca-need-top"><strong>{{examShortTitle(item.q.session_id)}} · {{questionLabel(item.q.question_id)}}</strong><span class="ca-pill" :class="(item.q.class_rate??1)<0.6?'is-red':'is-amber'">{{percent(item.q.class_rate)}}</span></div><div class="ca-need-sub"><span class="ca-need-sub-t">{{item.q.question_type}} · 未挂{{targetLabel}}<template v-if="!item.q.bank_question_id"> · 未关联题库 · 不能加入原题</template></span><span v-if="coverage(item.q)" class="ca-badge">{{coverage(item.q)}}</span></div></button>
-       </template>
-     </template>
+        </template>
+        <template v-else>
+          <span class="ca-need-top">
+            <strong>{{ examShortTitle(item.q.session_id) }} · {{ questionLabel(item.q.question_id) }}</strong>
+            <span class="ca-pill" :class="(item.q.class_rate ?? 1) < 0.6 ? 'is-red' : 'is-amber'">{{ percent(item.q.class_rate) }}</span>
+          </span>
+          <span class="ca-need-sub">
+            <span class="ca-need-sub-t">{{ item.q.question_type }} · 未挂{{ targetLabel }}<template v-if="!item.q.bank_question_id"> · 未关联题库 · 不能加入原题</template></span>
+            <span v-if="coverage(item.q)" class="ca-badge">{{ coverage(item.q) }}</span>
+          </span>
+        </template>
+      </button>
     </div>
     <div v-if="needFlat.length" class="ca-total">共 {{ needFlat.length }} 项</div>
     <StatePanel v-if="assistant.examState === 'ready' && !assistant.publicationPending && !needFlat.length && !examNeedSections.length"
@@ -953,7 +1034,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         试卷已满 {{ addabilityBase.length }}/{{ rules.question_count }} 题，可换题或调整题数
       </span>
     </header>
-    <div ref="matchingBody" v-content-change="currentOriginal?.question_id" class="ca-body">
+    <div ref="matchingBody" class="ca-body">
     <StatePanel v-if="noMatchingNeed" kind="empty" title="当前清单没有匹配目标"
       :description="hasNeedFilters ? '可以重置章节、得分率和配题筛选，已选试题会保留。' : '可切换目标分组或展开清单内的折叠项。'">
       <template #actions>
@@ -1083,11 +1164,11 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <span v-if="recentDoneNote" class="ca-orig-recent ca-muted" :title="`本班最近 ${rules.recent_activity_count} 次已做过的原题，按出卷设置不重复出`">近期已做，不重复出</span>
         <div v-else-if="currentOriginal.bank_question_id" class="ca-orig-actions">
           <AppButton v-if="!assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) && addabilityOf(currentOriginal.bank_question_id)?.replace_question_id"
-            variant="primary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message ?? ''"
+            size="small" variant="secondary" :disabled="!canAct" :title="addabilityOf(currentOriginal.bank_question_id)!.message ?? ''"
             @click="addByReplacing(currentOriginal.bank_question_id, addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!, examSource(currentOriginal))">
             {{ replacementLabel(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!) }}
           </AppButton>
-          <QuestionBasketButton v-else variant="secondary" :title="basketTitle(currentOriginal.bank_question_id)"
+          <QuestionBasketButton v-else size="small" :title="basketTitle(currentOriginal.bank_question_id)"
             :label="assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) ? '原题已加入试卷篮' : '加入原题'"
             :pressed="assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) || null"
             :aria-busy="isCheckingAdd(currentOriginal.bank_question_id) || undefined"
@@ -1158,41 +1239,44 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <AppButton v-else size="small" :as="RouterLink" :to="{ path: '/question-bank', query: { tab: 'tag' } }">去题库选题</AppButton>
       </template>
     </StatePanel>
-    <article v-for="(c,index) in candidates" :key="c.question_id" class="ca-candidate assistant-question" :class="{ 'is-in-basket': isInBasket(c.question_id), 'entrance-question-card': isEntranceQuestion(c.question.exam_reference) }">
+    <!-- Reuse the card shell by position. Dialogs and media belong to a specific question. -->
+    <article v-for="(c,index) in candidates" :key="index" class="ca-candidate assistant-question" :class="{ 'is-in-basket': isInBasket(c.question_id), 'entrance-question-card': isEntranceQuestion(c.question.exam_reference) }">
       <header class="ca-cand-head">
         <div class="ca-cand-title">
           <span v-if="isEntranceQuestion(c.question.exam_reference)" class="entrance-question-source">中考真题</span>
           <strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong>
-          <p v-if="c.match_reason" class="ca-candidate-task">{{ c.match_reason }}</p>
-          <p v-if="c.task_labels?.length" class="ca-candidate-task">练习 {{ c.task_labels.join('、') }}</p>
         </div>
-        <div class="ca-cand-actions">
-          <span v-if="c.match_label || c.match_level" class="ca-badge">{{ c.match_tier ? '第' + c.match_tier + '档 · ' : c.match_level ? c.match_level+'级 · ' : '' }}{{ c.match_label }}</span>
+        <div class="ca-cand-actions" :class="{ 'has-similar': c.similar_question_ids?.length }">
           <span v-if="!isInBasket(c.question_id) && addabilityOf(c.question_id)?.code && !addabilityOf(c.question_id)?.replace_question_id"
             class="ca-block-note" :title="basketTitle(c.question_id)">{{addShortLabel(addabilityOf(c.question_id)!)}}</span>
-          <QuestionAnswerPreview :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
+          <span v-else-if="c.match_label || c.match_level" class="ca-badge" :title="c.match_label">{{ c.match_tier ? '第' + c.match_tier + '档 · ' : c.match_level ? c.match_level+'级 · ' : '' }}{{ c.match_label }}</span>
+          <QuestionAnswerPreview :key="c.question_id" :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
+          <AppIconButton v-if="c.similar_question_ids?.length" :icon="Files" size="small"
+            :label="similar.has(c.question_id) || similarErrors.has(c.question_id) ? '收起相似题' : '查看相似题'"
+            :title="'相似题 · ' + c.similar_question_ids.length + ' 题'"
+            :aria-expanded="similar.has(c.question_id) || similarErrors.has(c.question_id) || similarPending.has(c.question_id)"
+            :disabled="similarPending.has(c.question_id)" @click="toggleSimilarQuestions(c.question_id, c.similar_question_ids)" />
           <AppButton v-if="!isInBasket(c.question_id) && addabilityOf(c.question_id)?.replace_question_id"
-            size="small" variant="primary" :disabled="!canAct" :title="basketTitle(c.question_id)"
+            size="small" variant="secondary" :disabled="!canAct" :title="basketTitle(c.question_id)"
             @click="addByReplacing(c.question_id,addabilityOf(c.question_id)!.replace_question_id!)">
             {{ replacementLabel(addabilityOf(c.question_id)!.replace_question_id!) }}
           </AppButton>
           <QuestionBasketButton v-else size="small" :pressed="isInBasket(c.question_id)"
             :label="isInBasket(c.question_id) ? '移出试卷篮' : replacingId ? '用这道题替换' : '加入试卷篮'"
-            :variant="isInBasket(c.question_id) ? 'secondary' : 'primary'"
             :aria-busy="isCheckingAdd(c.question_id) || undefined"
             :disabled="!isInBasket(c.question_id) && (!canAct || addabilityStale(c.question_id) || Boolean(addabilityOf(c.question_id)?.code))"
             :title="basketTitle(c.question_id)" @click="toggleCandidate(c.question_id)" />
         </div>
       </header>
+      <div v-if="c.match_reason || c.task_labels?.length" class="ca-cand-context">
+        <p v-if="c.match_reason" class="ca-candidate-task">{{ c.match_reason }}</p>
+        <p v-if="c.task_labels?.length" class="ca-candidate-task">练习 {{ c.task_labels.join('、') }}</p>
+      </div>
       <ExamReferenceBadge :assessment="c.question.exam_reference" />
-      <QuestionContentRenderer :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
+      <QuestionContentRenderer :key="c.question.asset_urls.length || c.question.rich_content?.question_blocks.length ? c.question_id : 0"
+        :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
       <AssemblyCandidateSummary v-model="activePopover" :candidate="c">
-        <div v-if="c.similar_question_ids?.length" class="ca-sim">
-          <span>相似 {{ c.similar_question_ids.length }} 题</span>
-          <AppIconButton :icon="Files" :label="similar.has(c.question_id) || similarErrors.has(c.question_id) ? '收起相似题' : '查看相似题'"
-            :aria-expanded="similar.has(c.question_id) || similarErrors.has(c.question_id) || similarPending.has(c.question_id)"
-            :disabled="similarPending.has(c.question_id)" size="small" @click="toggleSimilarQuestions(c.question_id, c.similar_question_ids)" />
-        </div>
+        <span v-if="c.similar_question_ids?.length" class="ca-figure">相似 {{ c.similar_question_ids.length }} 题</span>
       </AssemblyCandidateSummary>
       <Transition name="fx-disclosure">
         <StatePanel v-if="similarPending.has(c.question_id)" kind="loading" compact title="正在读取相似题…" />
@@ -1208,7 +1292,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
             <span v-if="groupDetails.get(q.id)?.recent_student_count" class="ca-recent">近期有 {{ groupDetails.get(q.id)?.recent_student_count }} 人练过</span>
             <QuestionContentRenderer :blocks="q.rich_content?.question_blocks" :fallback="q.question_text" />
             <QuestionBasketButton v-if="assembly.draft.basket_ids.includes(q.id)" label="已加入试卷篮" size="small" disabled variant="secondary" pressed />
-            <AppButton v-else-if="addabilityOf(q.id)?.replace_question_id" variant="secondary" :disabled="!canAct" :title="addabilityOf(q.id)!.message??''" @click="addByReplacing(q.id,addabilityOf(q.id)!.replace_question_id!)">{{ replacementLabel(addabilityOf(q.id)!.replace_question_id!) }}</AppButton>
+            <AppButton v-else-if="addabilityOf(q.id)?.replace_question_id" variant="secondary" size="small" :disabled="!canAct" :title="addabilityOf(q.id)!.message??''" @click="addByReplacing(q.id,addabilityOf(q.id)!.replace_question_id!)">{{ replacementLabel(addabilityOf(q.id)!.replace_question_id!) }}</AppButton>
             <QuestionBasketButton v-else size="small" variant="secondary"
               :disabled="!canAct || Boolean(addabilityOf(q.id)?.code) || addabilityStale(q.id)"
               :title="addabilityOf(q.id)?.message ?? ''" @click="add(q.id)" />
@@ -1225,6 +1309,6 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
  </template>
   <TypeMasteryDrawer v-if="typeDrawerKey" v-model:open="typeDrawerOpen" :target-key="typeDrawerKey"
     :volume-id="curriculum.selectedVolumeId" :scope-class-ids="allClassesSelected ? null : selectedClasses" origin="assembly" :show-typical="false" />
- <QuestionBasketDrawer v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
+ <QuestionBasketDrawer v-if="active !== false" v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
 </section>
 </template>

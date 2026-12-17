@@ -8,7 +8,7 @@ let lastVisit: {
 </script>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
 import { FileInput, Plus } from '@lucide/vue'
 import type { RecentSessionSummary } from '../api/workbench'
@@ -18,9 +18,8 @@ import StatePanel from '../components/design-system/StatePanel.vue'
 import WorkbenchTodoList from '../components/workbench/WorkbenchTodoList.vue'
 import WorkbenchCurrentExam from '../components/workbench/WorkbenchCurrentExam.vue'
 import WorkbenchBanner from '../components/workbench/WorkbenchBanner.vue'
-import WorkbenchCauses from '../components/workbench/WorkbenchCauses.vue'
-import WorkbenchFollowUp from '../components/workbench/WorkbenchFollowUp.vue'
 import { useWorkbenchReport } from '../components/workbench/useWorkbenchReport'
+import { initialWorkbenchKey } from '../components/workbench/initial-workbench'
 import type { Cause } from '../components/workbench/workbench-report'
 import WorkbenchRecentExams from '../components/workbench/WorkbenchRecentExams.vue'
 import { activeJobs, buildTodoRows, buildExamSteps, overviewReadIssue, setupPath, type TodoReadIssue } from '../components/workbench/workbench-home'
@@ -28,14 +27,18 @@ import { taskSessionId } from '../components/shell/task-center-format'
 import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
 import { getSessionQuestionBankAnalysisStatus, type SessionQuestionBankAnalysisStatus } from '../api/session-question-bank-sync'
-import { trainingApi, type TrainingPaperListResponse } from '../api/training'
+import { listTrainingPapers } from '../api/training-paper-list'
+import type { TrainingPaperListResponse } from '../api/training'
 import { examPickerKey, useSessionSwitch } from '../composables/useSessionSwitch'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useSessionStore } from '../stores/session'
 import { useWorkbenchStore } from '../stores/workbench'
+import { useResultsCenterStore } from '../stores/results-center'
 import { useJobStore } from '../stores/jobs'
 import '../styles/workbench.css'
 
+const WorkbenchFollowUp = defineAsyncComponent(() => import('../components/workbench/WorkbenchFollowUp.vue'))
+const WorkbenchCauses = defineAsyncComponent(() => import('../components/workbench/WorkbenchCauses.vue'))
 const router = useRouter()
 const sessionStore = useSessionStore()
 const curriculumScope = useCurriculumScopeStore()
@@ -43,13 +46,28 @@ const workbenchStore = useWorkbenchStore()
 const jobStore = useJobStore()
 const { switchSession, startNewSession } = useSessionSwitch()
 const examPicker = inject(examPickerKey, ref(false))
-const readiness = ref<RegionReadiness | null>(null)
-const analysis = ref<SessionQuestionBankAnalysisStatus | null>(null)
-const training = ref<TrainingPaperListResponse | null>(null)
-const trainingState = ref('loading')
-const readinessState = ref('idle')
-const analysisState = ref('idle')
-const recentSnapshot = shallowRef<RecentSessionSummary[]>([])
+const jobs = computed(() => activeJobs(Object.values(jobStore.jobs)))
+const initial = inject(initialWorkbenchKey, undefined)?.()
+const reads = initial && initial.id === sessionStore.selectedSessionId && initial.volume === curriculumScope.selectedVolumeId
+  ? initial.reads : undefined
+// 首屏接口已携带同一份逐题成绩，沿用成绩中心对后续改分和任务完成的失效处理。
+const scoresStore = useResultsCenterStore()
+const initialScores = reads?.results
+if (initialScores && !jobs.value.length) {
+  void scoresStore.load(initialScores.session_id, async () => initialScores)
+}
+const restored = sessionStore.loadState === 'ready' && !jobs.value.length
+  ? workbenchStore.recentCompleted(sessionStore.currentSession, curriculumScope.selectedVolumeId) : undefined
+const ready = restored ?? reads
+const readiness = shallowRef<RegionReadiness | null>(ready?.readiness ?? null)
+const analysis = shallowRef<SessionQuestionBankAnalysisStatus | null>(ready?.analysis ?? null)
+const training = shallowRef<TrainingPaperListResponse | null>(ready?.training ?? null)
+const trainingState = ref(training.value ? 'ready' : 'loading')
+const readinessState = ref(ready ? 'ready' : 'idle')
+const analysisState = ref(ready ? 'ready' : 'idle')
+const recentSnapshot = shallowRef<RecentSessionSummary[]>(
+  !jobs.value.length ? workbenchStore.takeRecent(sessionStore.selectedSessionId, curriculumScope.selectedVolumeId) : [],
+)
 const recent = computed(() => workbenchStore.overview?.recent_sessions ?? recentSnapshot.value)
 const recentState = computed(() => workbenchStore.overviewState === 'error' && recent.value.length
   ? 'stale-error' : workbenchStore.overviewState)
@@ -61,12 +79,11 @@ const showWaiting = ref(false)
 let readinessController: AbortController | null = null
 let analysisController: AbortController | null = null
 let trainingController: AbortController | null = null
-let disposed = false
 
-const todayLabel = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }).format(new Date())
-const hour = new Date().getHours()
+const today = new Date()
+const todayLabel = `${today.getMonth() + 1}月${today.getDate()}日星期${'日一二三四五六'[today.getDay()]}`
+const hour = today.getHours()
 const greeting = hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
-const jobs = computed(() => activeJobs(Object.values(jobStore.jobs)))
 const inputs = computed(() => ({ sessionId: sessionStore.selectedSessionId, overview: workbenchStore.overview,
   readiness: readiness.value, analysis: analysis.value, jobs: jobs.value, training: training.value }))
 const todo = computed(() => buildTodoRows(inputs.value))
@@ -81,10 +98,13 @@ const cardSuggestions = computed(() => (isLatest.value ? suggestions.value : [])
 const currentAction = computed(() => need.value.find(row => ['setup', 'upload', 'import'].includes(row.id)))
 const steps = computed(() => buildExamSteps(inputs.value))
 const currentStep = computed(() => steps.value.find(step => step.status !== 'done')?.id ?? 'results')
-const fresh = computed(() => workbenchStore.overviewState === 'ready' && sessionStore.loadState !== 'error')
+const fresh = computed(() => workbenchStore.overviewState === 'ready' && sessionStore.loadState === 'ready'
+  && workbenchStore.overview?.current_session?.id === sessionStore.selectedSessionId)
 const { finished, previous, busy, currentReport, currentCauses, causes, follow, pending, pendingIssue,
-  loading: reportLoading, issue: reportIssue } = useWorkbenchReport(inputs, fresh)
+  loading: reportLoading, issue: reportIssue } = useWorkbenchReport(inputs, fresh, restored, reads)
 const hero = computed(() => fresh.value && workbenchStore.overview?.current_session ? workbenchStore.overview : null)
+const bannerSession = computed(() => hero.value?.current_session
+  ?? (workbenchStore.overviewState === 'loading' ? sessionStore.currentSession : null))
 const mainTask = computed(() => hero.value && !finished.value
   ? need.value.find(row => row.group === 'exam' && row.id !== 'bank' && !(busy.value && row.id === 'review')) : undefined)
 const remaining = computed(() => need.value.filter(row => row !== mainTask.value))
@@ -97,7 +117,7 @@ watch(causes, data => {
   chosen.value = data?.picks ?? []
   dialog.value = null
   followOpen.value = false
-})
+}, { immediate: true })
 function openLesson() {
   if (chosen.value.length) dialog.value = 'lesson'
   else openPath('/results?tab=lesson')
@@ -127,7 +147,7 @@ async function loadTraining() {
   trainingState.value = 'loading'
   training.value = null
   try {
-    const result = await trainingApi.listTrainingPapers(0, controller.signal)
+    const result = await listTrainingPapers(0, controller.signal)
     if (controller.signal.aborted) return
     training.value = result; trainingState.value = 'ready'
   } catch {
@@ -135,7 +155,10 @@ async function loadTraining() {
     trainingState.value = 'error'
   }
 }
-void nextTick().then(() => { if (!disposed) void loadTraining() })
+// 从成绩页回来，先核对本场进度和题框。训练卷和题库提示不参与判定当前分数。
+const deferSecondaryReads = !ready && sessionStore.loadState === 'ready' && sessionStore.selectedSessionId !== null
+  && (workbenchStore.overview?.current_session?.id === sessionStore.selectedSessionId || !!recentSnapshot.value.length)
+if (!training.value && !deferSecondaryReads) void loadTraining()
 
 async function loadReadiness(id: number) {
   readinessController?.abort()
@@ -170,7 +193,26 @@ function loadOverview() {
   return workbenchStore.loadOverview(sessionStore.selectedSessionId, curriculumScope.selectedVolumeId)
 }
 
+// 跨窗口返回、浏览器从历史记录恢复时，重新确认当前进度和成绩。
+function refreshOnReturn() {
+  if (!document.hidden && sessionStore.loadState === 'ready' && sessionStore.selectedSessionId !== null
+    && workbenchStore.overviewState !== 'loading') void loadOverview()
+}
+function restorePage(event: PageTransitionEvent) {
+  if (event.persisted) refreshOnReturn()
+}
+window.addEventListener('focus', refreshOnReturn)
+window.addEventListener('pageshow', restorePage)
+onBeforeUnmount(() => {
+  window.removeEventListener('focus', refreshOnReturn)
+  window.removeEventListener('pageshow', restorePage)
+})
+if (restored && sessionStore.selectedSessionId !== null) void scoresStore.verifyScores(sessionStore.selectedSessionId)
+
 // 任务消失时按已保存结果重新读取，不能把进度条到达终点当作批改或复核完成。
+watch(() => scoresStore.workbenchRevision, () => {
+  if (sessionStore.selectedSessionId !== null) void loadOverview()
+})
 watch(jobs, (_current, previous) => {
   const changed = previous.some(job => {
     if (!['grading_run', 'grading', 'scan_analysis', 'class_analysis_generate', 'individual_report'].includes(job.job_type)) return false
@@ -194,27 +236,45 @@ watch(() => workbenchStore.overview, (overview) => {
   }
 })
 
-function loadExam() {
-  const id = sessionStore.selectedSessionId
-  void loadOverview()
-  if (id !== null) {
-    void loadReadiness(id)
-    void loadAnalysis(id)
+// 首次启动先等考试列表确认选择，避免先查一次“未选考试”再重绘整个工作台。
+watch([() => sessionStore.loadState === 'ready' ? sessionStore.selectedSessionId : undefined,
+  () => curriculumScope.selectedVolumeId], ([id, volume], previous, onCleanup) => {
+  if (ready && !previous.length) {
+    if (reads) void workbenchStore.loadOverview(sessionStore.selectedSessionId, volume, reads.overview)
+    return
   }
-}
-watch([() => sessionStore.selectedSessionId, () => curriculumScope.selectedVolumeId], ([id, volume], previous) => {
   // 切换考试时保留同行按钮和焦点。换学期后不能借用之前范围的列表。
-  if (volume !== previous[1]) recentSnapshot.value = []
+  if (previous.length && volume !== previous[1]) recentSnapshot.value = []
   previousSelection.value = undefined
   selectionError.value = ''
   expanded.value = null
   readinessController?.abort(); analysisController?.abort()
   readiness.value = null; analysis.value = null
   readinessState.value = 'idle'; analysisState.value = 'idle'
-  workbenchStore.resetForSession(id)
-  loadExam()
+  if (id === undefined) {
+    workbenchStore.resetForSession(null)
+    return
+  }
+  const progress = loadOverview()
+  if (id !== null) {
+    void loadReadiness(id)
+    if (deferSecondaryReads && !previous.length) {
+      let current = true
+      onCleanup(() => { current = false })
+      analysisState.value = 'loading'
+      void progress.then(() => {
+        if (!current) return
+        void loadTraining()
+        void loadAnalysis(id)
+      })
+      return
+    }
+    void loadAnalysis(id)
+  }
+  // 切换考试或学期已取消上面的等待，仍需读取独立的训练卷列表。
+  if (deferSecondaryReads && !trainingController) void loadTraining()
 }, { immediate: true })
-onBeforeUnmount(() => { disposed = true; readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
+onBeforeUnmount(() => { readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
 onBeforeRouteLeave(() => {
   const button = document.activeElement
@@ -306,7 +366,7 @@ async function retryRecent() {
     <div class="workbench-content">
       <div class="workbench-grid">
         <div class="workbench-primary">
-          <WorkbenchBanner v-if="hero" :key="hero.current_session!.id" :overview="hero" :action="mainTask"
+          <WorkbenchBanner v-if="bannerSession" :key="bannerSession.id" :session="bannerSession" :overview="hero" :action="mainTask"
             :step="steps.find(step => step.id === currentStep)" :busy="busy" :finished="finished" :pending="pending"
             :report="currentReport" :picks="finished ? chosen : []" :candidate="currentCauses?.candidate"
             :small-group="currentCauses?.small"

@@ -49,7 +49,7 @@ const route = useRoute()
 const router = useRouter()
 const curriculum = useCurriculumScopeStore()
 const store = useMasteryOverviewStore()
-provideStudentPortraits(() => props.overview)
+const portraits = provideStudentPortraits(() => props.overview)
 
 const win = ref<'semester' | 'recent'>('semester')
 const tierFilter = ref(new Set<string>())
@@ -90,6 +90,7 @@ function pointsOf(student: TrainingOverviewStudent): StandingChartPoint[] {
   return windowSessions.value.map(s => ({
     sessionId: s.session_id,
     name: shortSessionName(s.session_name) || `考试 ${s.session_id}`,
+    fullName: s.session_name || `考试 ${s.session_id}`,
     position: student.exam_positions.find(p => p.session_id === s.session_id) ?? null,
   }))
 }
@@ -188,6 +189,26 @@ const rows = computed(() => filtered.value.slice().sort((a, b) =>
   || a.student_code.localeCompare(b.student_code, 'zh')))
 const selectedIndex = computed(() => rows.value.findIndex(student => student.student_id === selectedId.value))
 const selectedStudent = computed(() => rows.value[selectedIndex.value] ?? null)
+// 名单总览显示期间，先挂载一次已读好的首行档案，首次点选也能复用图表和控件。
+const prepared = ref(false)
+const inspectorStudent = computed(() => selectedStudent.value ?? (prepared.value ? rows.value[0] : null))
+watch([rows, selectedIndex, portraits.revision], ([students, index], _, onCleanup) => {
+  prepared.value = false
+  let current = true
+  let timer = window.setTimeout(() => {
+    const next = portraits.prefetch(students[index + 1])
+    portraits.prefetch(students[index < 0 ? 1 : index - 1])
+    if (index < 0 && next) void next.request.then(view => {
+      if (!current || !view) return
+      prepared.value = true
+      timer = window.setTimeout(() => { prepared.value = false }, next.expires - Date.now())
+    }, () => { /* 预读失败不影响名单，点选时再读取。 */ })
+  }, 20)
+  onCleanup(() => {
+    current = false
+    window.clearTimeout(timer)
+  })
+}, { immediate: true })
 function sortValue(s: TrainingOverviewStudent): number {
   const st = standingOf(s)
   if (sortKey.value === 'avg') return st?.percentile ?? Number.NEGATIVE_INFINITY
@@ -336,7 +357,8 @@ watch(() => route.query.student, (id) => {
 </script>
 <template>
   <div class="standing-view">
-    <div class="card standing-filters" role="group" aria-label="学生筛选">
+    <div v-memo="[sessions, win, tierOptions, tierFilter, conds, search, scopedStudents, rows.length]"
+      class="card standing-filters" role="group" aria-label="学生筛选">
       <div v-if="sessions.length > 3" class="standing-filter-field">
         <span class="standing-filter-label">位次范围</span>
         <TSelect v-select-input :value="win" class="app-select standing-window-select" aria-label="位次范围" placeholder="位次范围"
@@ -393,6 +415,8 @@ watch(() => route.query.student, (id) => {
               </td></tr>
               <tr v-for="item in rowItems" :key="item.key" v-memo="[item, selectedId === item.key, checked.has(item.key)]"
                 :class="item.type === 'divider' ? 'standing-divider' : { 'standing-row': true, 'is-open': selectedId === item.key, 'is-checked': checked.has(item.key) }"
+                @pointerenter="item.type === 'student' && portraits.hover(item.student)" @pointerleave="portraits.hover()"
+                @pointerdown="item.type === 'student' && portraits.prefetch(item.student)"
                 @click="item.type === 'student' && toggleStudent(item.key)">
                 <td v-if="item.type === 'divider'" colspan="9">{{ item.label }}</td>
                 <template v-else>
@@ -408,7 +432,7 @@ watch(() => route.query.student, (id) => {
                       <span class="standing-student-identity"><strong>{{ item.student.student_name }}</strong><small>{{ item.student.student_code }}</small></span>
                     </AppButton>
                   </td>
-                  <td>{{ formatClassName(item.student.class_id) }}</td>
+                  <td class="standing-class">{{ formatClassName(item.student.class_id) }}</td>
                   <td><span v-if="item.standing?.tier" class="standing-tier" :class="`is-${item.standing.tier}`">{{ TIER_META[item.standing.tier].label }}</span>
                     <span v-else class="standing-tier is-none">场次不足</span></td>
                   <td class="standing-pos">
@@ -419,14 +443,14 @@ watch(() => route.query.student, (id) => {
                     <span v-else class="standing-muted">—</span>
                   </td>
                   <td><span class="standing-sparkline" v-html="standingSparkline(pointsOf(item.student))"></span></td>
-                  <td><div v-if="item.standing" class="standing-trend">
-                      <span v-if="item.standing.trend != null && item.standing.trend >= TREND_STEP" class="trend-up">↑ +{{ Math.round(item.standing.trend * 100) }}</span>
-                      <span v-else-if="item.standing.trend != null && item.standing.trend <= -TREND_STEP" class="trend-down">↓ {{ Math.round(item.standing.trend * 100) }}</span>
+                  <td><div v-if="item.standing?.trend != null" class="standing-trend">
+                      <span v-if="item.standing.trend >= TREND_STEP" class="trend-up">↑ +{{ Math.round(item.standing.trend * 100) }}</span>
+                      <span v-else-if="item.standing.trend <= -TREND_STEP" class="trend-down">↓ {{ Math.round(item.standing.trend * 100) }}</span>
                       <span v-else class="standing-muted">持平</span>
                       <span v-if="item.standing.swing != null && item.standing.swing >= SWING_BIG" class="warn-badge"
                         :title="`最好与最差一场位次相差 ${Math.round(item.standing.swing * 100)} 个点`">波动大</span>
                     </div><span v-else class="standing-muted">—</span></td>
-                  <td>
+                  <td class="standing-coverage">
                     <template v-if="item.targets.items.length">
                       <div class="standing-attention"><span v-for="tier in attentionTiers(item.targets)" :key="tier" :class="`is-${tier}`">
                         {{ TIER_LABELS[tier] }} <strong>{{ item.targets.distribution[tier] }}</strong>
@@ -453,21 +477,22 @@ watch(() => route.query.student, (id) => {
         </div>
       </div>
       <StudentStandingInspector
-        v-if="selectedStudent"
-        :student="selectedStudent"
-        :standing="standingOf(selectedStudent)"
-        :targets="targetsOf(selectedStudent)"
+        v-if="inspectorStudent"
+        :inert="!selectedStudent"
+        :student="inspectorStudent"
+        :standing="standingOf(inspectorStudent)"
+        :targets="targetsOf(inspectorStudent)"
         :target-label="targetLabel"
-        :points="pointsOf(selectedStudent)"
-        :index="selectedIndex"
+        :points="pointsOf(inspectorStudent)"
+        :index="Math.max(0, selectedIndex)"
         :total="rows.length"
-        :stuck-count="stuckCountOf(selectedStudent)"
+        :stuck-count="stuckCountOf(inspectorStudent)"
         @close="closeStudent"
         @move="moveStudent"
         @target="node => selectedStudent && openTarget(selectedStudent, node)"
         @stuck="selectedStudent && openStuckChain(selectedStudent)"
       />
-      <StudentStandingSummary v-else @open-target="inspectTarget" :summary="rosterSummary" :target-label="targetLabel" :exam-scope="examWindowLabel" />
+      <StudentStandingSummary v-if="!selectedStudent" @open-target="inspectTarget" :summary="rosterSummary" :target-label="targetLabel" :exam-scope="examWindowLabel" />
     </div>
 
     <StudentQuickView v-model:open="detailOpen" :student="detailStudent" :initial-target="detailTarget" :initial-label="detailTargetLabel" />
@@ -475,6 +500,13 @@ watch(() => route.query.student, (id) => {
 </template>
 
 <style scoped>
+.standing-student[inert] { visibility: hidden; }
+@container (width > 1080px) {
+  .standing-workspace > .standing-inspector { grid-area: 1 / 2; }
+}
+@container (max-width: 1080px) {
+  .standing-student[inert] { display: none; }
+}
 .standing-student-toggle {
   height: auto;
   min-height: var(--control-height-small);

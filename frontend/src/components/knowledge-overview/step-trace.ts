@@ -1,4 +1,11 @@
 import type { StepTrace, TraceNode, TraceTone } from '../../api/step-diagnosis'
+import type { StepMastery, TrainingOverviewStudent } from '../../api/training'
+
+export type StepMember = { student: TrainingOverviewStudent; item: StepMastery }
+export const stepStatus = {
+  repeated: '跨场反复', multiple: '同场多处', single: '单场一次',
+  improved: '近期改善', observed: '单场完成', consistent: '多场完成',
+} satisfies Record<StepMastery['status'], string>
 
 export const toneLabel = { hot: '实测共卡', warn: '局部预警', ok: '基础过关', check: '建议排查' }
 export const rate = (node: Pick<TraceNode, 'observed' | 'independent'>) =>

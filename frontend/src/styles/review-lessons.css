@@ -62,8 +62,8 @@
 .rl-grip{color:var(--color-text-muted);cursor:grab;font-size:var(--font-size-caption,13px);width:14px;flex:none}
 .rl-card-label{background:none;border:0;font:inherit;font-weight:600;cursor:pointer;color:var(--color-text-primary);white-space:normal;overflow-wrap:anywhere}
 .rl-tier{border:0;border-radius:5px;font-size:var(--font-size-caption,13px);padding:1px 7px;cursor:pointer;white-space:nowrap;min-height:0;line-height:1.5}
-.rl-tier-精讲{background:var(--color-danger-subtle,#fde8e8);color:var(--color-danger)}
-.rl-tier-略讲{background:var(--color-success-subtle,#e6f4ea);color:var(--color-success)}
+.rl-tier-精讲{background:var(--color-danger-subtle);color:var(--color-danger)}
+.rl-tier-略讲{background:var(--color-success-subtle);color:var(--color-success)}
 .rl-card-rate{color:var(--color-text-secondary);white-space:nowrap}
 .rl-card-nf{margin-left:auto;color:var(--color-text-muted);white-space:nowrap;font-size:var(--font-size-caption,13px)}
 .rl-card-body{padding:0 6px 6px 26px}

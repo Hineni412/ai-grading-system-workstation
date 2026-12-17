@@ -56,6 +56,9 @@ class TrainingEvidence:
     display_name: str = ""
     learning_impact: str | None = None
     practice_part: dict | None = None
+    response_key: tuple = ()
+    observed_step: bool = False
+    type_keys: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +89,7 @@ class CurrentMastery:
     difficulty_slope: float | None = None
     reference_difficulty: float | None = None
     focus_priority: str | None = None
+    response_counts: dict[str, int] | None = None
 
     def __reduce__(self):
         # Positional construction beats the per-field dataclass pickle protocol;
@@ -99,7 +103,7 @@ class CurrentMastery:
             self.interval_low, self.interval_high, self.tier,
             self.observation_count, self.full_correct_count, self.recent_trend,
             self.tier_counts, self.logit_mean, self.logit_sd, self.difficulty_slope,
-            self.reference_difficulty, self.focus_priority,
+            self.reference_difficulty, self.focus_priority, self.response_counts,
         ))
 
     def to_dict(self) -> dict[str, object]:
@@ -120,6 +124,7 @@ class CurrentMastery:
             "observation_count": self.observation_count,
             "full_correct_count": self.full_correct_count,
             "recent_trend": self.recent_trend,
+            "response_counts": self.response_counts,
             "tier_counts": dict(self.tier_counts),
             "logit_mean": self.logit_mean,
             "logit_sd": self.logit_sd,
@@ -127,6 +132,21 @@ class CurrentMastery:
             "reference_difficulty": self.reference_difficulty,
             "focus_priority": self.focus_priority,
         }
+
+
+def response_counts(records):
+    """Count eligible parts once, even when several linked points were lost."""
+    parts, lost, exams, training, failed = set(), set(), set(), set(), set()
+    for row in records:
+        activity = row["activity"]
+        (exams if row["source"] == "exam" else training).add(activity)
+        part = (activity, row.get("response_key") or row.get("qkey") or row["item"][:2])
+        parts.add(part)
+        if row["y"] < 1:
+            lost.add(part)
+            failed.add(activity)
+    return dict(parts=len(parts), lost_parts=len(lost), exams=len(exams), failed_exams=len(failed & exams),
+                trainings=len(training), failed_trainings=len(failed & training))
 
 
 def _semester_roots(volume_id):
@@ -207,7 +227,7 @@ def mastery_fit_basis(inputs, *, cutoff=None, observed_only=False):
             if path[-1] in roots:
                 paths[key] = path
     evidence = Counter(
-        (row["student"], row["item"], row["activity"], row.get("qkey"), row.get("source"),
+        (row["student"], row["item"], row["activity"], row.get("qkey"), row.get("response_key"), row.get("source"),
          row.get("occurred_at"), row["week"], row["d"], row["y"],
          tuple(sorted(row["links"].items())), tuple(sorted(row.get("neutral_targets", ()))))
         for row in observations
@@ -378,6 +398,7 @@ class CurrentMasteryCalculator:
                 training_evidence_count=len(training_activities), direct_evidence_count=len(direct_records),
                 precise_training_evidence_count=sum(o["source"] == "training" for o in direct_records),
                 observation_count=len(records), full_correct_count=full_correct,
+                response_counts=response_counts(records) if records else None,
                 recent_trend=trend, tier=tier, reason=reason, **calculated)
         return result
 
@@ -508,6 +529,7 @@ class CurrentMasteryCalculator:
                 activity = record.activity or ("training", record.evidence_id)
                 identity = student, item, activity
                 observation = grouped.setdefault(identity, dict(student=student, item=item, activity=activity,
+                    response_key=record.response_key,
                     source="training", occurred_at=record.occurred_at, week=week_of(record.occurred_at),
                     d=record.part_difficulty or 5.5, y=record.achieved_points/record.total_points, links={},
                     **({"learning_impact": record.learning_impact} if record.learning_impact else {})))
@@ -630,7 +652,15 @@ class CurrentMasteryCalculator:
             if allowed_student_ids is not None and student_id not in allowed_student_ids:
                 continue
             if str(row["evidence_id"]) in refined:
-                for observation in refined[str(row["evidence_id"])] or []:
+                from question_bank.question_types import is_type_key
+                from question_bank.taxonomy.step_observation import release_step_index, shows_action
+                atoms = refined[str(row["evidence_id"])] or []
+                final = {str(p["point_id"]): p for p in json.loads(row["final_points_json"])}
+                skills = defaultdict(set)
+                for atom in atoms:
+                    if atom["stable_key"].startswith("sk_"):
+                        skills[atom["point_id"]].add(atom["stable_key"])
+                for observation in atoms:
                     for stable_key in _saved_training_target_keys(self.resolver, observation["stable_key"]):
                         observation_id = f"training:{row['submission_id']}:{row['submission_revision']}:{row['task_item_code']}:{observation['part_id']}"
                         atom_id = f"{observation_id}:target:{observation['point_id']}:{stable_key}"
@@ -638,14 +668,25 @@ class CurrentMasteryCalculator:
                         if identity in seen:
                             continue
                         seen.add(identity)
+                        part = next((p for p in practice_by_evidence.get(str(row["evidence_id"]), {}).get(stable_key, [])
+                                     if p["part_id"] == observation["part_id"]), None)
+                        point = final[observation["point_id"]]
+                        observed_step = bool(
+                            skills[observation["point_id"]] == {stable_key}
+                            and part and part["response_mode"] == "process_required"
+                            and point.get("learning_impact") != "unknown"
+                            and (point.get("teacher_locked") or shows_action(
+                                release_step_index(self.resolver), stable_key, point.get("evidence"))))
+                        type_keys = {k for k in [str(row["stable_key"]), *(a["stable_key"] for a in atoms
+                                     if a["part_id"] == observation["part_id"])] if is_type_key(k)}
                         result[(student_id, stable_key)].append(TrainingEvidence(
                             evidence_id=atom_id, stable_key=stable_key,
                             display_name=observation.get("display_name", ""),
                             occurred_at=_parse_datetime(row["occurred_at"]),
                             achieved_points=observation["achieved"], total_points=1,
                             learning_impact=observation.get("learning_impact"),
-                            practice_part=next((part for part in practice_by_evidence.get(str(row["evidence_id"]), {}).get(stable_key, [])
-                                                if part["part_id"] == observation["part_id"]), None),
+                            response_key=(row["task_item_code"], observation["part_id"]),
+                            practice_part=part, observed_step=observed_step, type_keys=tuple(sorted(type_keys)),
                             part_difficulty=observation["difficulty"], evidence_weight=observation["weight"],
                             item_key=("training", source_by_id[str(row["evidence_id"])].get("bank_question_id"), str(row["criterion_version_id"]), observation["point_id"]),
                             activity=("training", str(row["submission_id"]), int(row["submission_revision"])), source_id=str(row["evidence_id"]),
@@ -674,6 +715,7 @@ class CurrentMasteryCalculator:
                         occurred_at=_parse_datetime(row["occurred_at"]),
                         achieved_points=int(states[pid] == "met"), total_points=1,
                         learning_impact=impacts.get(pid),
+                        response_key=(row["task_item_code"], point.get("part_id") or ""),
                         item_key=("training", source_by_id[str(row["evidence_id"])].get("bank_question_id"), str(row["criterion_version_id"]), pid),
                         activity=("training", str(row["submission_id"]), int(row["submission_revision"])), source_id=str(row["evidence_id"])))
         return result

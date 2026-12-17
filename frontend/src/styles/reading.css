@@ -1,0 +1,22 @@
+/* 保留控件轨道高度与画布比例，只标示当前键盘目标。 */
+@media screen {
+  :root {
+    & .difficulty-range__rail:has(.difficulty-range__input--min:focus-visible) .difficulty-range__thumb--min,
+    & .difficulty-range__rail:has(.difficulty-range__input--max:focus-visible) .difficulty-range__thumb--max {
+      outline: 2px solid var(--color-accent-active);
+      outline-offset: 2px;
+      background: var(--color-accent);
+      border-color: var(--color-bg-surface);
+      z-index: 7;
+    }
+    & :is(.wd-panel:not(.is-closed), .call-inspector):focus-visible {
+      outline: 2px solid var(--color-accent);
+      outline-offset: -2px;
+    }
+    & .call-search:focus-within { outline: 2px solid var(--color-accent); outline-offset: -1px; }
+    & :is(.trace-caption span, .trace-badge, .paper-list__row small, .wd-bar small,
+      .tc-tabs span, .overview__scatter-name, .overview__scatter-count) {
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}

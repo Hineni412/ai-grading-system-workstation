@@ -278,16 +278,30 @@ def render_personal_report(repositories, session_id: int, student_id: int, repor
     ))
 
 
+def _report_class(data, student_id):
+    row = next((s for s in data.students if s.student_id == student_id), None)
+    if row is None:
+        return None, None
+    group = split_session_analysis_by_class(data, class_names=[row.class_name])[row.class_name]
+    return group, next(s for s in group.students if s.student_id == student_id)
+
+
+def _score_snapshot(group, student):
+    return (student.result_id, student.class_name, student.student_name, student.needs_review,
+            group.full_score, group.session_name, group.subject,
+            [(s.student_id, s.student_score) for s in group.students])
+
+
 def personal_report_html_parts(repositories, session_id: int, student_id: int, reports_dir: Path,
                                *, narrative_mode="auto", review_links=False, online=True,
                                streaming=False) -> Iterator[str]:
     if student_id in _report_assignment_state(repositories, session_id)[1]:
         raise ValueError('personal_report_unavailable')
     from backend.reporting.analysis_report_exporter import (
-        _load_student_histories, _personal_report_opening, personal_report_narrative,
+        _load_student_histories, _personal_report_start, _personal_report_opening, personal_report_narrative,
         render_saved_narrative,
     )
-    saved = PersonalReportStore(Path(reports_dir)).load(session_id, student_id)
+    saved = PersonalReportStore(Path(reports_dir)).load(session_id, student_id) if narrative_mode == 'auto' else None
     narrative = saved.get('narrative') if isinstance(saved, dict) else None
     if narrative_mode == 'auto' and not isinstance(narrative, dict):
         if isinstance(saved, dict) and saved.get('read_error'):
@@ -298,10 +312,15 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
     from backend.reporting.analysis_report_exporter import load_session_regions
 
     root = infer_data_root(repositories.db_path)
-    exams, index, data = report_exam(repositories, reports_dir, session_id, root)
-    context = dict(data=data, root=root, index=index, exams=exams,
-                   regions=load_session_regions(repositories, session_id, data_root=root))
-    student = next((row for row in data.students if row.student_id == student_id), None)
+    if streaming:
+        # Same final scores and class ranking as the roster, without reading answer evidence.
+        overview = assemble_session_analysis(
+            repositories, session_id, data_root=root, page_only=True, include_question_details=False,
+        )
+        group, student = _report_class(overview, student_id)
+    else:
+        exams, index, data = report_exam(repositories, reports_dir, session_id, root)
+        group, student = _report_class(data, student_id)
     if student is None:
         if isinstance(narrative, dict) and narrative_mode == 'auto':
             source = saved.get('source') if isinstance(saved.get('source'), dict) else {}
@@ -313,16 +332,23 @@ def personal_report_html_parts(repositories, session_id: int, student_id: int, r
             return
         raise ValueError("personal_report_unavailable")
 
-    group = split_session_analysis_by_class(data, class_names=[student.class_name])[student.class_name]
-    student = next(row for row in group.students if row.student_id == student_id)
-    root = context["root"]
-    histories = _load_student_histories(repositories, data, root, student_ids={student_id})
     if streaming:
-        yield _personal_report_opening(
-            group, student, narrative, histories.get(student_id, []), online=online, streaming=True,
-        )
+        snapshot = _score_snapshot(group, student)
+        yield _personal_report_start(group, student, online=online, streaming=True)
     try:
-        yield _render_current_personal_report(
+        if streaming:
+            exams, index, data = report_exam(repositories, reports_dir, session_id, root)
+            group, student = _report_class(data, student_id)
+            if student is None or snapshot != _score_snapshot(group, student):
+                raise ValueError("personal_report_scores_changed")
+        histories = _load_student_histories(repositories, data, root, student_ids={student_id})
+        if streaming:
+            yield _personal_report_opening(
+                group, student, narrative, histories.get(student_id, []), online=online, streaming=True,
+            )
+        context = dict(data=data, root=root, index=index, exams=exams,
+                       regions=load_session_regions(repositories, session_id, data_root=root))
+        yield from _render_current_personal_report(
             repositories, session_id, reports_dir, context, group, student, narrative, histories,
             narrative_saved_at=(saved or {}).get("generated_at"), online=online,
             review_links=review_links, streaming=streaming,
@@ -390,11 +416,11 @@ def _prepare_personal_knowledge(repositories, session_id, group, student_id, roo
 def _render_current_personal_report(
     repositories, session_id, reports_dir, context, group, student, narrative, histories,
     *, narrative_saved_at, online, review_links, streaming,
-) -> str:
+) -> Iterator[str]:
     from backend.class_analysis import student_error_map
     from backend.files.session_originals import originals_state
     from backend.reporting.analysis_report_exporter import (
-        _load_personal_error_histories, _personal_report_details, _render_personal_html,
+        _load_personal_error_histories, _personal_report_detail_parts, _render_personal_html,
         capture_lost_question_shots, lost_question_shot_specs,
     )
     from backend.session_analysis import enrich_personal_questions
@@ -429,18 +455,25 @@ def _render_current_personal_report(
 
     data, index = context["data"], context["index"]
     error_map = student_error_map({}, student, None, data, _prepared=index)
-    error_history = _load_personal_error_histories(
-        repositories, histories, data, reports_dir, root, student_ids={student_id}, index=index,
-        current_exams=context["exams"],
-    ).get(student_id)
+
+    def read_history():
+        return _load_personal_error_histories(
+            repositories, histories, data, reports_dir, root, student_ids={student_id}, index=index,
+            current_exams=context["exams"],
+        ).get(student_id)
+
     error_state = local_error_state(index)
     render_options = dict(
-        history=histories.get(student_id, []), error_map=error_map, error_history=error_history,
+        history=histories.get(student_id, []), error_map=error_map,
         online=online, review_links=review_links, originals_released=released,
         step_diagnoses=step_diagnoses, class_step_diagnosis=class_step_diagnosis,
         student_key_steps=student_key_steps, error_state=error_state,
         narrative_saved_at=narrative_saved_at,
     )
     if streaming:
-        return _personal_report_details(group, student, narrative, shots, **render_options, streaming=True)
-    return _render_personal_html(group, student, narrative, shots, **render_options, page_assets=page_assets)
+        yield from _personal_report_detail_parts(
+            group, student, narrative, shots, **render_options, streaming=True, read_history=read_history,
+        )
+    else:
+        yield _render_personal_html(group, student, narrative, shots, **render_options,
+                                    error_history=read_history(), page_assets=page_assets)

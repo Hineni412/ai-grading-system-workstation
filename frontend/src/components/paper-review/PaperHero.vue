@@ -135,8 +135,8 @@ async function closeDim() {
       </template>
       <template v-else-if="open.key === 'distribution'">
         <svg class="pr-hist" viewBox="0 0 560 160" role="img" aria-label="得分率直方图">
-          <rect x="308" y="14" width="168" height="114" fill="var(--color-success-subtle)" /><text x="472" y="10" text-anchor="end" font-size="10" fill="currentColor" class="good">均分合适区间 55至85%</text>
-          <g v-for="(count,i) in open.detail.bins" :key="i"><rect :x="i*56+8" :y="128-100*count/Math.max(...open.detail.bins,1)" width="40" :height="100*count/Math.max(...open.detail.bins,1)" rx="3" :fill="i<4 ? 'var(--color-danger)' : 'var(--color-accent)'" /><text :x="i*56+28" y="148" text-anchor="middle" font-size="10">{{ i*10 }}%</text><text :x="i*56+28" :y="123-100*count/Math.max(...open.detail.bins,1)" text-anchor="middle" font-size="10">{{ count || '' }}</text></g>
+          <rect x="308" y="14" width="168" height="114" fill="var(--color-success-subtle)" /><text x="472" y="11" text-anchor="end" font-size="12" fill="currentColor" class="good">均分合适区间 55至85%</text>
+          <g v-for="(count,i) in open.detail.bins" :key="i"><rect :x="i*56+8" :y="128-100*count/Math.max(...open.detail.bins,1)" width="40" :height="100*count/Math.max(...open.detail.bins,1)" rx="3" :fill="i<4 ? 'var(--color-danger)' : 'var(--color-accent)'" /><text :x="i*56+28" y="148" text-anchor="middle" font-size="12">{{ i*10 }}%</text><text :x="i*56+28" :y="123-100*count/Math.max(...open.detail.bins,1)" text-anchor="middle" font-size="12">{{ count || '' }}</text></g>
           <line :x1="open.detail.mean*560" :x2="open.detail.mean*560" y1="14" y2="128" stroke="var(--color-text-primary)" stroke-dasharray="4 3" />
         </svg><p class="pr-hint">红色 = 得分率低于 40% · 阴影 = 均分合适区间 · 均分 {{ pct(open.detail.mean,0) }}</p>
         <p class="pr-hint">得分率不低于 95% 的学生占 {{ pct(open.detail.ceiling_share, 0) }}（超过 15% 算高分段拉不开）；低于 40% 的占 {{ pct(open.detail.floor_share, 0) }}，标准差 {{ open.detail.sd }}，主要反映这批学生，只作参考。</p>

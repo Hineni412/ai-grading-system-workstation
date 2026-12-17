@@ -164,6 +164,7 @@ export interface ClassAnalysisQuestion {
   cause_review?: { positive: ClassCauseEvidence[]; uncertain: ClassCauseEvidence[] }
   /** 选择/填空题失分学生按识别出的作答文字归组；未识别到作答文字时缺省。 */
   answer_distribution?: ClassAnswerDistribution
+  answer_overview?: { answer: string; count: number; blank: number }
   /** 成绩总览中的单选题错误选项，含无人错选的选项。 */
   wrong_choice_options?: ClassWrongChoiceOption[]
 }
@@ -396,6 +397,11 @@ function isWrongChoiceOption(value: unknown): value is ClassWrongChoiceOption {
     && Array.isArray(value.student_ids) && value.student_ids.every(isNonnegativeInteger)
 }
 
+function isAnswerOverview(value: unknown): value is NonNullable<ClassAnalysisQuestion['answer_overview']> {
+  return isRecord(value) && typeof value.answer === 'string'
+    && isNonnegativeInteger(value.count) && isNonnegativeInteger(value.blank)
+}
+
 function decodeQuestion(value: unknown): ClassAnalysisQuestion {
   if (
     !isRecord(value)
@@ -409,6 +415,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     || !(value.primary_type === undefined || isNullableString(value.primary_type))
     || !(value.question_type === undefined || typeof value.question_type === 'string')
     || !(value.answer_distribution === undefined || isRecord(value.answer_distribution))
+    || !(value.answer_overview === undefined || isAnswerOverview(value.answer_overview))
     || !(value.wrong_choice_options === undefined || (Array.isArray(value.wrong_choice_options)
       && value.wrong_choice_options.every(isWrongChoiceOption)))
     || !Array.isArray(value.records)
@@ -438,6 +445,7 @@ function decodeQuestion(value: unknown): ClassAnalysisQuestion {
     canonical_answer: value.canonical_answer,
     ...(value.primary_type === undefined ? {} : { primary_type: value.primary_type }),
     records: value.records.map(decodeRecord),
+    ...(value.answer_overview === undefined ? {} : { answer_overview: value.answer_overview }),
     ...(value.key_steps === undefined ? {} : { key_steps: decodeKeyStepStats(value.key_steps) }),
     ...(Array.isArray(value.causes) ? { causes: value.causes.map(decodeCause) } : {}),
     ...(typeof value.causes_grouped === 'boolean' ? { causes_grouped: value.causes_grouped } : {}),

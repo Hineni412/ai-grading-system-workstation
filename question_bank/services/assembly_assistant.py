@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from statistics import mean, median
 from typing import Any
 
@@ -150,6 +150,19 @@ def _matched_exam_tasks(entry):
                 entry["candidate"], entry["key"], [task], part_id=entry.get("candidate_part_id"))]
 
 
+@dataclass
+class CandidateBatch:
+    """Shared inputs for one request with identical class and paper rules."""
+
+    target_keys: tuple[str, ...]
+    data_version: tuple | None = None
+    profile: tuple | None = None
+    recent: tuple | None = None
+    stale: bool = False
+    weaknesses: list[dict] | None = None
+    snapshot: dict | None = None
+
+
 def shortlist_candidates(
     *, diagnosis: Mapping[str, Any], read_service: QuestionBankReadService,
     volume_id: str, chapter_id: str, target_keys: list[str] | None,
@@ -160,6 +173,7 @@ def shortlist_candidates(
     graded_activities: Sequence[Mapping[str, Any]] | None = None,
     recent_activity_count: int = 3, purpose: str = 'training',
     published_mastery=None, prepared_recent=None, explain_gaps: bool = True,
+    batch: CandidateBatch | None = None,
     source_exam_item: tuple[int, str] | None = None,
     relative_difficulty: str = "", single_only: bool = False,
     shenzhen_only: bool = False, entrance_only: bool = False,
@@ -175,8 +189,14 @@ def shortlist_candidates(
         curriculum_volume_id=volume_id, difficulty_max=float(difficulty_max), purpose=purpose,
         recent_activity_count=recent_activity_count,
         teaching_progress_chapter_id=teaching_progress_chapter_id), diagnosis, resolver)
-    weaknesses = class_weaknesses(diagnosis, volume_id=volume_id, chapter_id=chapter_id,
-                                 resolver=resolver, scope_keys=config.scope_keys)
+    weaknesses = batch.weaknesses if batch else None
+    if weaknesses is None:
+        weaknesses = class_weaknesses(diagnosis, volume_id=volume_id, chapter_id=chapter_id,
+                                      resolver=resolver, scope_keys=config.scope_keys)
+    if batch is not None:
+        batch.weaknesses = weaknesses
+        # Each page fills its own candidate counts and median difficulties.
+        weaknesses = [row.copy() for row in weaknesses]
     by_key = {item["knowledge_key"]: item for item in weaknesses}
     selected = [key for key in dict.fromkeys(target_keys) if is_training_target(key, resolver, volume_id)] if target_keys is not None else [item["knowledge_key"] for item in weaknesses[:1]]
     if any(not str(key).startswith("sk_") and resolver.node(str(key)) is None for key in target_keys or ()):
@@ -200,7 +220,15 @@ def shortlist_candidates(
     if not selected or not students:
         return output
     config = replace(config, paper_mode='shared', target_keys=tuple(selected))
-    mastery = module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
+    if batch is None:
+        mastery = module._mastery_snapshot(diagnosis, calculated=published_mastery, target_keys=selected)
+    else:
+        # Read the requested mastery rows together. Focus, task matching and
+        # ranking below still see only this page's targets and original.
+        if batch.snapshot is None:
+            batch.snapshot = module._mastery_snapshot(diagnosis, calculated=published_mastery,
+                                                       target_keys=batch.target_keys)
+        mastery = {owner: row for owner, row in batch.snapshot.items() if owner[1] in selected}
     focused = {}
     source_difficulty = None
     if source_exam_item is not None:

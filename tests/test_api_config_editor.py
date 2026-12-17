@@ -2013,6 +2013,7 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
     )
     # Whole-config compatibility saves must preserve the same teacher values
     # as the scoring table, including fractions, non-100 totals and advisories.
+    _check_scoped_suggestions(client, url, reopened, monkeypatch)
     session = db.sessions.get_grading_session(session_id)
     whole = {"rubric": json.loads(Path(session["rubric_path"]).read_text(encoding="utf-8")),
              "answer_key": json.loads(Path(session["answer_key_path"]).read_text(encoding="utf-8")),
@@ -2025,6 +2026,73 @@ def test_teacher_scores_save_exactly_with_advisories_and_structure_command(
         persisted = client.get(url).json()
     assert [(row["row_id"], row["score"]) for row in persisted["rows"]] == [
         (row["row_id"], row["score"]) for row in reopened["rows"]]
+    manual = next(row for row in persisted["rows"] if row["question_id"] == "Q2")
+    ai_edit = {"row_id": manual["row_id"], "score": manual["score"] + 1, "suggested_score": True}
+    assert client.put(url, json={"revision": persisted["revision"], "edits": [ai_edit]}).status_code == 200
+    latest = {r["row_id"]: r for r in client.get(url).json()["rows"]}
+    assert latest[manual["row_id"]]["score"] == ai_edit["score"]
+    assert not latest[manual["row_id"]]["manual_score"]
+    assert any(r["manual_score"] for r in latest.values() if r["question_id"] == "Q17")
+
+
+def _check_scoped_suggestions(client, url, editor, monkeypatch):
+    """Use an isolated protocol double. No real credentials or model adapter."""
+    from question_bank.services import ai_tagging_service
+
+    calls = []
+    choice = next(r for r in editor["rows"] if r["question_id"] == "Q2")
+    step = next(r for r in editor["rows"] if r["question_id"] == "Q17")
+    assert choice["manual_score"] and step["manual_score"]
+    def note(row, text):
+        return {"anchor": row["row_id"], "row_ids": [row["row_id"]], "text": text}
+
+    def patch(**values):
+        defaults = dict(score=None, core_goal=None, required_elements=None, equivalent_rules=None,
+                        deduction_rules=None, standard_answer=None, accepted_answers=None,
+                        part_deduction_rules=None, justification=None, answer_anchor=None)
+        return {**defaults, **values}
+
+    class FakeService:
+        model = "test"
+
+        def _protocol_adapter(self):
+            return self
+
+        def responses(self, **options):
+            calls.append(options)
+            assert options["allow_retry"] is False
+            scopes = json.loads(options["kwargs"]["input"][1]["content"][0]["text"])
+            assert [r["question_id"] for n in scopes for r in n["rows"]] == ["Q2", "Q17"]
+            assert all("evidence" not in r and "row_id" not in r for n in scopes for r in n["rows"])
+            def split(label):
+                return patch(score=1, core_goal=label, required_elements=[label], equivalent_rules=[],
+                             deduction_rules=[], justification=label, answer_anchor=label)
+            return {"output_text": json.dumps({"items": [
+                {"index": 0, "operation": "edit", "reason": "", "patches": [patch(score=4)]},
+                {"index": 1, "operation": "split", "reason": "", "patches": [split("代入"), split("化简")]},
+            ]})}
+
+    body = {"revision": editor["revision"], "request_limit": 1, "confirmed": True,
+            "notes": [note(choice, "改成4分"), note(step, "拆成两步")]}
+    with monkeypatch.context() as model:
+        model.setattr(ai_tagging_service, "AITaggingService", FakeService)
+        path = url + "/suggestions"
+        assert client.post(path, json={**body, "confirmed": False}).status_code == 422
+        assert client.post(path, json={**body, "revision": "stale"}).status_code == 409
+        locked = {**body["notes"][0], "anchor": None}
+        assert client.post(path, json={**body, "notes": [locked]}).status_code == 422
+        assert client.post(path, json={**body, "notes": [note(choice, r"参考 \\host\private")]}).status_code == 422
+        assert not calls
+        response = client.post(path, json=body)
+        assert response.status_code == 200, response.json()
+        items = response.json()["items"]
+        assert items[0]["patches"] == [{"score": 4}]
+        assert [r["score"] for r in items[1]["patches"]] == [1, 1]
+        assert items[1]["patches"][1]["row_id"] not in {r["row_id"] for r in editor["rows"]}
+        body["notes"][0]["text"] = r"只核对答案 \alpha\beta，不改分值"
+        assert client.post(path, json=body).json()["items"][0]["patches"] == [{}]
+        assert len(calls) == 2
+        assert client.get(url).json() == editor
 
 
 @pytest.fixture
@@ -3117,7 +3185,8 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
             {"part_id": "Q1(P2)", "steps": [explicit_step(rows[3])]},
         ]}
     request = {"revision": original["revision"], "edits": [
-        {"row_id": rows[2]["row_id"], "answer_only_max_score": None},
+        {"row_id": rows[2]["row_id"], "answer_only_max_score": None,
+         "required_elements": ["TEST-condition-a", "TEST-condition-b"], "deduction_rules": ["TEST-explicit-rule"]},
         {"row_id": rows[3]["row_id"], "score": rows[3]["score"]},
     ], "commands": [command]}
     conflict = copy.deepcopy(request)
@@ -3221,6 +3290,8 @@ def test_database_failure_cleans_both_new_files_and_keeps_binding(
     assert saved_points[1]["links"] == []
     assert saved_rows[0]["required_elements"] == ["TEST-teacher-merged-observable"]
     assert saved_rows[0]["deduction_rules"] == []
+    assert saved_rows[2]["required_elements"] == ["TEST-condition-a", "TEST-condition-b"]
+    assert saved_rows[2]["deduction_rules"] == ["TEST-explicit-rule"]
     assert saved_rows[0]["equivalent_rules"] == ["TEST-teacher-equivalent"]
     current_links = load_point_links(bank, [new_version], None)[new_version]
     assert current_links[merged_id][0].weight == 0.7
@@ -4395,7 +4466,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
                     }
                 if state['regenerate']:
                     point = item['solution_evidence']['parts'][0]['evidence_points'][0]
-                    point["equivalent_rules"] = ["TEST-接受小写 b"]
+                    point["equivalent_rules"] = ["选B", "TEST-接受小写 b"]
+                    point["counterexamples"] = ["A", "C、D", "同时选中两项且未改正"]
                     item["solution_evidence"]["auxiliary_rules"] = ["TEST-原分析返回保留"]
             if state['a'] in {1, 2}:
                 state['failed_request'] = (kwargs['request_id'], kwargs['operation_id'])
@@ -4838,6 +4910,9 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     q1_snapshot = snapshot["questions"]["Q1"]
     point = q1_snapshot["evidence"]["parts"][0]["evidence_points"][0]
     assert q1_snapshot["evidence"]["auxiliary_rules"] == saved_evidence["auxiliary_rules"]
+    assert point["equivalent_rules"] == ["TEST-接受小写 b"]
+    assert point["counterexamples"] == ["同时选中两项且未改正"]
+    assert q1["parts"][0]["steps"][0]["deduction_rules"] == point["counterexamples"]
     assert point["equivalent_rules"] == saved_evidence["parts"][0]["evidence_points"][0]["equivalent_rules"]
     assert q1["parts"][0]["steps"][0]["evidence_point_ids"] == [point["evidence_point_id"]]
     assert q1["source_evidence_version_id"] == q1_snapshot["source_evidence_version_id"]
@@ -4919,6 +4994,8 @@ def test_config_generation_intake_flow_recovers_failed_batch_with_paid_resume(
     }
     assert not frozen["questions"]["Q2"]["links"] and after_links["Q2"]["links"]
     assert frozen["questions"]["Q2"]["evidence"]["parts"][0]["canonical_answer"] == "B"
+    simple_point = frozen["questions"]["Q2"]["evidence"]["parts"][0]["evidence_points"][0]
+    assert simple_point["counterexamples"] == simple_point["equivalent_rules"] == []
     assert client.get(url + "/editor").json()["total_score"] == 7
     assert client.put(url + "/editor", json=changes).status_code == 409
     tagged = QuestionBankReadService(qb_path, data_root=qb_path.parent.parent).list_questions(

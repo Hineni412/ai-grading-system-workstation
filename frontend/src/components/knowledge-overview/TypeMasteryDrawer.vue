@@ -57,6 +57,16 @@ const typeKeySteps = computed(() => {
   return rows.filter(step => step.observed > 0).slice().sort((a, b) => b.rate - a.rate)
 })
 const visibleTypeKeySteps = computed(() => keyStepsAll.value ? typeKeySteps.value : typeKeySteps.value.slice(0, 5))
+const observedSteps = computed(() => {
+  if (!open.value || props.origin !== 'overview') return []
+  const names = new Map<string, string>()
+  for (const items of Object.values(keyStepStats.value?.step_mastery ?? {})) {
+    for (const step of items) {
+      if (step.events.some(e => e.type_keys.includes(selectedKey.value))) names.set(step.key, step.name)
+    }
+  }
+  return [...names]
+})
 const chainOpen = ref(false)
 const typeChains = computed(() => selected.value?.kind === 'type'
   ? keyStepStats.value?.chains[selected.value.knowledge_key] ?? null : null)
@@ -197,6 +207,13 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
             </div>
             <div class="mastery-map-tier-strip"><OverviewTierBar :distribution="selected.distribution" show-counts /></div>
             <div class="mastery-map-drawer-actions mastery-map-drawer-actions--top"><AppButton v-if="(selected.kind === 'skill' || selected.kind === 'type' || selected.target_kind === 'knowledge') && selected.distribution.weak > 0" variant="primary" @click="train(selected)">给明显薄弱的 {{ selected.distribution.weak }} 人出训练卷</AppButton><AppButton @click="questions(selected)">看错题</AppButton></div>
+            <section v-if="observedSteps.length" class="drawer-key-steps">
+              <h3>相关步骤</h3>
+              <div class="student-tier-chips">
+                <RouterLink v-for="[key, name] in observedSteps" :key="key" class="student-tier-chip"
+                  :to="{ name: 'knowledge-overview', query: { view: 'steps', step: key, type: selectedKey } }">{{ name }}</RouterLink>
+              </div>
+            </section>
             <section v-if="selected.kind === 'type' && typeKeySteps.length" class="drawer-key-steps" data-testid="drawer-key-steps">
               <h3>卡在哪一步<button v-if="typeChains" type="button" class="drawer-inline-toggle app-text-action" data-testid="type-chain-open" @click="chainOpen = true">看链路图</button></h3>
               <TransitionGroup name="fx-disclosure">

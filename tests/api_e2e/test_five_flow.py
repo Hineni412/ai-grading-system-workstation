@@ -467,6 +467,20 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
         raw_before = original["raw_json"]
     paper_id = original["paper_id"]
     student_id = original["student_id"]
+
+    def standing_portrait(uid, *sessions, published_only=False):
+        response = client.get(f"/api/students/{uid}/mechanisms",
+                              params={"inspector": True, "session_ids": sessions or (session_id,),
+                                      "published_only": published_only})
+        assert response.status_code == 200, response.text
+        assert response.headers["cache-control"] == "no-store"
+        view = response.json()
+        if not published_only or view is not None:
+            assert view["student_id"] == uid
+        return view
+
+    # 答卷解除关联后，后台尚未重新发布也不能把上一个归属人的证据展示给他。
+    assert standing_portrait(student_id)["session_count"] == 1
     assignments = client.get(base + "/paper-assignments").json()
     request = {"student_id": student_id, "expected_revision": assignments["revision"]}
     workspace = get_scan_grading_workspace(
@@ -502,6 +516,10 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     released = client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request)
     assert released.status_code == 200, released.text
     assert released.json()["backup_created"] is True
+    assert standing_portrait(student_id, published_only=True) is None
+    unlinked = standing_portrait(student_id)
+    assert unlinked["session_count"] == 0
+    assert not (unlinked["timelines"] or unlinked["related_losses"] or unlinked["practice"])
     assert client.post(base + f"/papers/{paper_id}/assignment/unlink", json=request).status_code == 200
     assert api_e2e.result_scores(session_id) == {"SYN-002": 70.0}
     assert db.papers.get_session_progress(session_id)["progress_percent"] == 100
@@ -597,7 +615,11 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     assert api_e2e.controls.fake_llm_calls == calls_before
 
     db.sessions.set_grading_session_created_at(session_id, "2026-11-01 10:00:00")
+    claimed_view = standing_portrait(owner["id"])
+    assert claimed_view["session_count"] == 1
     settle_semester_mastery(worker)
+    assert standing_portrait(owner["id"], published_only=True) == claimed_view == standing_portrait(owner["id"])
+    assert standing_portrait(student_id) == unlinked
     later = api_e2e.create_configured_session(name="Synthetic later exam")
     db.sessions.update_grading_session(later, curriculum_volume_id=volume, curriculum_volume_provided=True)
     db.sessions.set_grading_session_created_at(later, "2026-11-02 10:00:00")
@@ -606,6 +628,9 @@ def test_api_five_flow_persists_reviewed_score_in_downloaded_report(
     api_e2e.scan(later)
     assert api_e2e.grade(later)["result"]["summary"]["graded"] == 2
     assert settle_semester_mastery(worker) == {"published_semesters": 1, "reused_fits": 0}
+    assert standing_portrait(owner["id"]) == claimed_view
+    assert standing_portrait(owner["id"], published_only=True) is None
+    assert set(standing_portrait(owner["id"], later, session_id)["session_views"]) == {str(session_id), str(later)}
     before_revision = worker.store.publication_identity(volume)[0]
     before_observations = worker.store.read_model_observations(volume, before_revision)
     two_exams = api_e2e.client.post("/api/training/overview", json=overview_request)
@@ -780,27 +805,16 @@ def test_scan_failure_can_be_retried_without_half_published_state(
 ) -> None:
     import json
     from contextlib import closing
-    from copy import deepcopy
     from threading import Event
-    from urllib.parse import urlsplit
 
     from tools import assistant_tasks, start_service
 
     app_url, port = assistant_app_url
     assert start_service._healthy(port)
-    timeouts = {}
-    open_request = assistant_tasks.open_local_url
-
-    def observe_request(request, *, timeout):
-        timeouts[urlsplit(request.full_url).path] = timeout
-        return open_request(request, timeout=timeout)
-
     def run_assistant(*args):
         capsys.readouterr()
         assert assistant_tasks.main(["--app-url", app_url, *args]) == 0
         return json.loads(capsys.readouterr().out)
-
-    monkeypatch.setattr(assistant_tasks, "open_local_url", observe_request)
 
     config = api_e2e.config_payload()
     for index, kind, forms in [(2, "choice", ["B"]), (3, "fill_blank", ["x=1", "1=x"]),
@@ -816,7 +830,6 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     monkeypatch.setattr(api_e2e, "config_payload", lambda: config)
     prepared_session_id = api_e2e.create_configured_session()
     session_url = f"/api/sessions/{prepared_session_id}"
-    task_url = session_url + "/grading/assistant-task"
 
     api_e2e.controls.scan_failures_remaining = 1
     failed = api_e2e.client.post(
@@ -838,7 +851,6 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         ).glob(".scan_analysis_latest.*.tmp")
     ) == []
     assert api_e2e.paper_statuses(prepared_session_id) == []
-    assert api_e2e.client.post(task_url, json={"limit": 1}).status_code == 409
 
     conflicting_choice = api_e2e.client.post(
         f"/api/sessions/{prepared_session_id}/scan/analyze",
@@ -862,66 +874,9 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     assert api_e2e.client.get(session_url).json()["grading_state"] is None
 
     settings_before = api_e2e.client.get("/api/model-profiles").json()
-    issued = run_assistant("grade-prepare", str(prepared_session_id), "--limit", "1")
-    assert timeouts[task_url] == 60
-    assert (issued["issued_papers"], issued["pending_papers"]) == (1, 2)
-    task_path = Path(issued["task_file"])
-    task = json.loads(task_path.read_text(encoding="utf-8"))
-    paper = task["papers"][0]
-    subjective = {request["question_id"]: request for request in paper["subjective"]}
-    assert list(subjective) == ["Q1", "Q2", "Q6"]
-    assert subjective["Q1"]["images"][-1] == subjective["Q2"]["images"][-1]
-    for request in (paper["objective"], *paper["subjective"]):
-        for name in request["images"]:
-            image = task_path.parent / name
-            assert image.resolve().is_relative_to(task_path.parent.resolve()) and image.is_file()
-    response = {"paper_key": paper["paper_key"], "student_id": paper["student_id"], "objective": [], "subjective": []}
-    recognized = {"Q3": "b", "Q4": "1", "Q5": "1=x"}
-    for spec in paper["objective"]["questions"]:
-        qid = spec["question_id"]
-        response["objective"].append({
-            "question_id": qid, "question_type": spec["question_type"], "recognized_answer": recognized[qid],
-            "confidence": 1, "answer_state": "clear", "has_discarded_content": False,
-            "answer_evidence": recognized[qid], "answer_evidence_box": None, "answer_regions": [],
-            "candidate_readings": [], "option_labels": spec["option_labels"],
-        })
-    for qid in ("Q1", "Q2", "Q6"):
-        written = qid == "Q1"
-        evidence = "TEST wrong equation" if written else ""
-        reason = "算式有误" if written else "未见本步骤笔迹"
-        step = dict(part_id=qid, step_id="S1", achievement="none", score_awarded=0,
-                    reason=reason, brief=reason, student_evidence=evidence, missing_or_error=reason,
-                    evidence_box={"x1": 120, "y1": 120, "x2": 380, "y2": 280} if written else None,
-                    carried_error_from=None, learning_impact="local" if written else None)
-        detail = dict(question_id=qid, score_awarded=0, deduction_reason=reason, confidence_score=100,
-                      needs_human_review=False, error_category=None, error_summary=None, secondary_errors=[],
-                      smudged_or_crossed_out=False, answer_discarded_by_smudge=False,
-                      answer_is_blank_or_no_valid_work=not written, prompt_injection_detected=False,
-                      ignored_prompt_injection_text=None, observed_answer=evidence, evidence_steps=[], missing_steps=[],
-                      answer_evidence=evidence, answer_evidence_box=None, answer_regions=[],
-                      scoring_conflicts=[], answer_only_correct=False, step_assessments=[step],
-                      alternative_solution_detected=False, alternative_solution_summary=None,
-                      candidate_scores=[], final_answer_simplification=None)
-        response["subjective"].append({"question_id": qid, "items": [
-            dict(paper_key=paper["paper_key"], student_id=paper["student_id"], grading_details=[detail]),
-        ]})
-    submit_url = f"{task_url}/{task['task_id']}/submit"
-    invalid = deepcopy(response)
-    invalid["subjective"][0]["items"][0]["grading_details"][0]["step_assessments"][0]["evidence_box"] = None
-    rejected = api_e2e.client.post(submit_url, json={"result_json": json.dumps(invalid), "model": "TEST agent"})
-    assert rejected.status_code == 422
-    assert f"{paper['paper_key']} Q1 S1" in rejected.json()["error"]["message"]
-    assert api_e2e.paper_statuses(prepared_session_id) == []
-
-    returned = {"result_json": json.dumps(response), "model": "TEST agent"}
-    answer_file = task_path.with_name("answer.json")
-    answer_file.write_text(returned["result_json"], encoding="utf-8")
-    saved = run_assistant("grade-submit", str(prepared_session_id), task["task_id"],
-                          "--file", str(answer_file), "--model", returned["model"])
-    assert timeouts[submit_url] == 60
-    assert (saved["score"], saved["saved_items"], saved["saved_evidence_boxes"]) == (33, 6, 1)
-    repeated = api_e2e.client.post(submit_url, json=returned).json()
-    assert (repeated["status"], repeated["result_id"]) == ("already_saved", saved["result_id"])
+    # Synthetic archived rows exercise compatibility without a retired model protocol.
+    paper, next_paper = _archived_papers(api_e2e, prepared_session_id)
+    _save_archived(api_e2e, prepared_session_id, paper)
     center = api_e2e.client.get(session_url + "/results-center").json()
     assert (center["summary"]["complete_student_count"], center["summary"]["student_count"]) == (1, 2)
     assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
@@ -939,23 +894,7 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     }
     assert api_e2e.client.get(reviewed["media"]["crop_layout_url"]).status_code == 200
 
-    next_issue = api_e2e.client.post(task_url, json={"limit": 1})
-    assert next_issue.status_code == 200, next_issue.json()
-    next_task = next_issue.json()
-    assert next_task["issued_papers"] == 1
-    [next_paper] = json.loads(Path(next_task["task_file"]).read_text(encoding="utf-8"))["papers"]
-    assert next_paper["paper_key"] != paper["paper_key"]
-    identity = {key: next_paper[key] for key in ("paper_key", "student_id")}
-    second_response = deepcopy(response)
-    second_response.update(identity)
-    for result in second_response["subjective"]:
-        result["items"][0].update(identity)
-    choice = next(item for item in second_response["objective"] if item["question_id"] == "Q3")
-    choice.update(confidence=0.2, answer_state="uncertain")
-    second_saved = api_e2e.client.post(f"{task_url}/{next_task['task_id']}/submit", json={
-        "result_json": json.dumps(second_response), "model": returned["model"],
-    })
-    assert second_saved.status_code == 200, second_saved.json()
+    _save_archived(api_e2e, prepared_session_id, next_paper, review=True)
     assert api_e2e.client.get(session_url).json()["grading_state"] == "review_required"
     [pending] = api_e2e.client.get(session_url + "/review/questions/Q3/items", params={
         "student_id": next_paper["student_id"], "scope": "ai_review",
@@ -981,9 +920,17 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     assert listed["grading_state"] == "completed"
     finished = api_e2e.client.get(overview_url).json()
     assert finished["current_session"]["grading_state"] == "completed" and finished["review"]["item_count"] == 0
+    initial_url = f"/api/workbench/initial?session_id={prepared_session_id}"
+    initial = api_e2e.client.get(initial_url)
+    assert initial.status_code == 200 and initial.headers["cache-control"] == "no-store"
+    assert initial.json()["results"] == api_e2e.client.get(session_url + "/results-center").json()
+    assert initial.json()["home"]["sessions"]["items"] == [listed]
 
     db.papers.update_exam_paper_status(first_result["paper_id"], "failed", "TEST synthetic paper failure")
     assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
+    after_failure = api_e2e.client.get(initial_url).json()
+    assert after_failure["home"]["overview"]["current_session"]["grading_state"] == "partial"
+    assert after_failure["results"] is None and "findings" not in after_failure["home"]
     db.papers.update_exam_paper_status(first_result["paper_id"], "graded", None)
     with closing(db._connect()) as conn, conn:
         conn.execute("UPDATE session_details SET question_id = 'TEST-unscored' WHERE id = ?", (reviewed["detail_id"],))
@@ -1009,6 +956,7 @@ def test_scan_failure_can_be_retried_without_half_published_state(
         assert release.wait(10)
         raise RuntimeError("synthetic ordinary grading failure")
 
+    _verify_formal(api_e2e, monkeypatch, run_assistant)
     monkeypatch.setitem(api_e2e.manager._handlers, "grading_run", fail_regular_grading)
     preflight = api_e2e.client.get(session_url + "/scan/preflight").json()
     regular = api_e2e.client.post(session_url + "/grading/run", json={
@@ -1540,6 +1488,9 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     center = client.get(f"/api/sessions/{session_id}/results-center")
     assert center.status_code == 200
     center_body = center.json()
+    initial = client.get(f"/api/workbench/initial?session_id={session_id}").json()
+    assert initial["results"] == center_body
+    assert "findings" not in initial["home"]
     center_scores = {
         student["student_code"]: student["current_score"]
         for student in center_body["students"]
@@ -1563,6 +1514,8 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert group_cell["max_score"] == 48.0
     assert group_cell["combined_group"] is True
     assert group_cell["combined_group_members"] == ["Q4", "Q5", "Q6"]
+    assert center_body["summary"]["max_score"] == 100
+    assert {s["max_score"] for s in center_body["students"]} == {100}
     assert all(
         item["question_id"] not in {"Q4", "Q5", "Q6"}
         for item in student_c["items"]
@@ -1907,6 +1860,21 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert confirmed_evidence['score_awarded'] is None
     assert confirmed_evidence['diagnosis_evidence_url'] == member['diagnosis_evidence_url']
     assert all('import_diagnosis' not in row for row in evidence if row['student_id'] != student_c_id)
+    causes = f'/api/sessions/{session_id}/class-analysis/cause-analysis'
+    summary = client.get(causes)
+    assert summary.status_code == 200 and summary.headers['cache-control'] == 'no-store'
+    assert 'teacher checked' not in summary.text and 'SYN-003' not in summary.text
+    assert summary.json()['total'] == 3
+    # Imported final scores without process evidence must stay distinct from teacher edits.
+    assert summary.json()['coverage'][0]['import_only'] > 0
+    assert not summary.json()['coverage'][0].get('total')
+    outside = client.get(causes, params={'class_name': 'no-such-class'}).json()
+    assert outside['total'] == 0 and not outside['skill'] and not outside['kind']
+    request = {'axis': 'missing', 'key': '', 'revision': summary.json()['revision']}
+    missing = client.get(causes + '/detail', params=request).json()['missing']
+    assert any(item['reason'] == '导入成绩，暂无过程诊断' for item in missing)
+    assert all(item['reason'] != '教师仅改总分' for item in missing)
+    assert client.get(causes + '/detail', params={**request, 'class_name': 'no-such-class'}).status_code == 409
     assert api_e2e.result_scores(session_id)['SYN-003'] == 71.0
 
     changed = client.post(
@@ -1950,6 +1918,7 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
         },
     )
     assert replaced.status_code == 200, replaced.json()
+    assert client.get(causes + '/detail', params=request).status_code == 409
     assert api_e2e.result_scores(session_id) == {
         "SYN-001": 100.0,
         "SYN-002": 48.5,
@@ -2352,3 +2321,285 @@ def test_zhixue_score_import_writes_teacher_final_scores_and_combined_groups(
     assert pending_group_plan['groups'][0]['max_score'] is None
     assert pending_group_plan['proposed_rubric_total'] is None
     assert [issue['code'] for issue in pending_group_plan['issues'] if issue['level'] == 'block'] == ['original_maximum_missing']
+
+
+def _sample_detail(qid):
+    written = qid == "Q1"
+    evidence = "TEST wrong equation" if written else ""
+    reason = "算式有误" if written else "未见本步骤笔迹"
+    step = dict(part_id=qid, step_id="S1", achievement="none", score_awarded=0,
+                reason=reason, brief=reason, student_evidence=evidence, missing_or_error=reason,
+                evidence_box={"x1": 120, "y1": 120, "x2": 380, "y2": 280} if written else None,
+                carried_error_from=None, learning_impact="local" if written else None)
+    detail = dict(question_id=qid, score_awarded=0, deduction_reason=reason, confidence_score=100,
+                  needs_human_review=False, error_category=None, error_summary=None, secondary_errors=[],
+                  smudged_or_crossed_out=False, answer_discarded_by_smudge=False,
+                  answer_is_blank_or_no_valid_work=not written, prompt_injection_detected=False,
+                  ignored_prompt_injection_text=None, observed_answer=evidence, evidence_steps=[], missing_steps=[],
+                  answer_evidence=evidence, answer_evidence_box=None, answer_regions=[],
+                  scoring_conflicts=[], answer_only_correct=False, step_assessments=[step],
+                  alternative_solution_detected=False, alternative_solution_summary=None,
+                  candidate_scores=[], final_answer_simplification=None)
+    return detail
+
+
+def _formal_return(payload):
+    import json
+
+    text = "\n".join(part["text"] for part in payload["input"][-1]["content"] if "text" in part)
+    if "SCORING_CONTEXT_JSON:" in text:
+        sample = json.loads(text.split("RESPONSE_SCHEMA_JSON:\n")[1].split("\n")[0])
+        for item in sample["answers"]:
+            qid = item["question_id"]
+            answer = {"Q3": "B", "Q4": "1", "Q5": "1=x"}[qid]
+            item.update(recognized_answer=answer, raw_answer=answer, normalized_answer=answer,
+                        confidence=1, answer_state="clear", answer_evidence=answer,
+                        score_awarded=17 if qid == "Q3" else 16,
+                        option_labels=list("ABCD") if qid == "Q3" else [])
+            if sample["student_id"] == 2 and qid == "Q3":
+                item.update(confidence=0.3, answer_state="uncertain", need_review=True, review_reason="TEST unclear")
+        return sample
+    manifest = json.loads(text.split("【本批次清单 (BATCH_MANIFEST_JSON)】：\n")[1].split("\n")[0])
+    entry = manifest["items"][0]
+    qid = entry["target_detail_question_ids"][0]
+    detail = _sample_detail(qid)
+    result = {"question_id": qid, "items": [{"paper_key": entry["paper_key"], "student_id": entry["student_id"],
+                                              "grading_details": [detail]}]}
+    if qid == "Q1":
+        ink = "2(x+1)=8，2x+2=8，2x=8+2"
+        detail.update(observed_answer=ink, answer_evidence=ink)
+        detail["step_assessments"][0].update(student_evidence=ink, brief="移项未变号",
+            missing_or_error="移项未变号", mechanism="符号与变向失误", ops=["对去括号", "错移项"])
+    return result
+
+
+def _verify_formal(harness, monkeypatch, cli):
+    import json
+    from contextlib import closing
+    from copy import deepcopy
+    from question_bank.taxonomy.key_step_prerequisites import catalog
+    from question_bank.taxonomy.step_observation import release_step_index
+
+    cfg = deepcopy(harness.config_payload())
+    part = cfg["rubric"]["questions"][0]["parts"][0]
+    part.update(response_mode="process_required")
+    part["steps"][0]["core_goal"] = "去括号并移项"
+    class FixtureRelease:
+        nodes = [SimpleNamespace(stable_key=k, display_name=v) for k, v in catalog()[0].items()]
+
+    with monkeypatch.context() as m:
+        m.setattr(harness, "config_payload", lambda: cfg)
+        m.setattr("backend.scan_grading.grading_service.GradingService._operation_index", lambda _: release_step_index(FixtureRelease))
+        sid = harness.create_configured_session(name="Agent fixture")
+        harness.scan(sid)
+        before = harness.client.get("/api/model-profiles").json()
+
+        def unexpected_api(*_args):
+            pytest.fail("External run must not call the network")
+
+        m.setattr("backend.llm.gateway.send_request", unexpected_api)
+        started = cli("grade-start", str(sid))
+        job = harness.poll_job(started["job_id"], "succeeded", timeout=20)
+        assert job["result"]["state"] == "paused", job["result"]
+        assert harness.result_scores(sid) == {}
+        status = cli("grade-status", str(sid))
+        assert status["run"]["executor"] == "external_agent"
+        desktop = harness.client.get(f"/api/sessions/{sid}/grading-workspace").json()["grading_run"]
+        assert desktop["run_id"] == status["run"]["run_id"] and "executor" not in desktop
+        args = (str(sid), str(status["run"]["run_id"]))
+        assert status["batch"]["pending"] == 8
+        first = cli("grade-batch", *args, "--limit", "3")["requests"]
+        assert len(first) == 3
+
+        def ids(items):
+            return {item["id"] for item in items}
+
+        assert ids(cli("grade-batch", *args, "--limit", "3")["requests"]) == ids(first)
+        assert cli("grade-status", str(sid), "--worker", "second")["batch"]["available"] == 5
+        tasks = cli("grade-batch", *args)["requests"]
+        assert cli("grade-batch", *args, "--worker", "second")["requests"] == []
+        assert len(tasks) == 8
+
+        def respond(task):
+            path = Path(task["prompt_file"])
+            payload = json.loads(path.read_text(encoding="utf8"))
+            answer = _formal_return(payload)
+            out = path.with_name("answer.json")
+            out.write_text(json.dumps(answer), encoding="utf8")
+            params = ("grade-reply", *args, task["id"], "--model", "TEST", "--file", str(out))
+            assert not cli(*params)["already_received"]
+            assert cli(*params)["already_received"]
+
+        route = f"/api/sessions/{sid}/grading/runs/{args[1]}/agent/{tasks[0]['id']}/reply"
+        rejected = harness.client.post(route, json={"worker": "default", "result_json": "{}", "model": "TEST"})
+        assert rejected.status_code == 422
+        wrong_worker = harness.client.post(route, json={
+            "worker": "second", "result_json": "{}", "model": "TEST"})
+        assert wrong_worker.status_code == 422 and "领取" in wrong_worker.text
+        assert cli("grade-status", str(sid))["batch"]["pending"] == 8
+        rest = []
+        for task in tasks:
+            sample = _formal_return(json.loads(Path(task["prompt_file"]).read_text(encoding="utf8")))
+            if "items" in sample and sample["items"][0]["student_id"] == 2:
+                rest.append(task)
+            else:
+                respond(task)
+        assert len(rest) == 3
+        assert cli("grade-status", str(sid))["batch"]["received"] == 5
+        # Simulate losing the process after some replies are durable but before
+        # the next job can finish, then use the normal interrupted-run recovery.
+        with closing(harness.db._connect()) as conn, conn:
+            conn.execute("UPDATE grading_runs SET state='running' WHERE id=?", (args[1],))
+            conn.execute("UPDATE grading_run_items SET status='grading' WHERE run_id=?", (args[1],))
+            conn.execute("UPDATE exam_papers SET processing_status='grading' WHERE session_id=?", (sid,))
+            conn.execute("UPDATE grading_sessions SET status='running' WHERE id=?", (sid,))
+        assert cli("grade-status", str(sid))["run"]["state"] == "interrupted"
+        partial = harness.poll_job(cli("grade-resume", *args)["job_id"], "succeeded", timeout=20)
+        assert partial["result"]["state"] == "paused", partial["result"]
+        assert partial["result"]["summary"]["graded"] == 1
+        assert ids(cli("grade-batch", *args)["requests"]) == ids(rest)
+        for task in rest:
+            respond(task)
+        job = harness.poll_job(cli("grade-resume", *args)["job_id"], "succeeded", timeout=20)
+        assert job["result"]["state"] == "completed", job["result"]
+        assert harness.client.get("/api/model-profiles").json() == before
+        for student in (1, 2):
+            result = harness.db.results.get_student_result_for_retry(sid, student)
+            assert result["student_score"] == 49, result
+            assert bool(result["needs_human_review"]) == (student == 2)
+            step = result["raw_json"]["detail_metadata"]["Q1"]["step_assessments"][0]
+            assert [x["state"] for x in step["operation_checks"]] == ["met", "independent"]
+        assert harness.client.post(route, json={
+            "worker": "default", "result_json": "{}", "model": "TEST"}).status_code == 409
+        # A grading-only authorization must never start paid report generation.
+        from backend.report_pipeline import maybe_auto_generate_report_pipeline
+        paths = harness.paths
+        workspace = dependencies.get_scan_grading_workspace(harness.db, harness.manager, paths.exams_dir,
+            paths.templates_dir, paths.data_root, paths.qb_db_path)
+        with m.context() as check:
+            check.setattr("backend.report_pipeline.pending_review_count", lambda *_: 0)
+            check.setattr("backend.report_pipeline.build_report_pipeline_status",
+                          lambda **_: {"configured": True, "complete": False})
+            check.setattr("backend.report_pipeline.submit_class_analysis_generate",
+                          lambda **_: pytest.fail("Unexpected paid report"))
+            assert maybe_auto_generate_report_pipeline(manager=harness.manager, db=harness.db, session_id=sid,
+                reports_dir=paths.reports_dir, workspace=workspace) is None
+        _compare_formal_api(harness, m, sid, tasks)
+        _resume_legacy_partial(harness, cli)
+
+
+def _archived_papers(harness, sid):
+    from backend.scan_grading.grading_service import apply_scan_manual_decisions
+    from backend.scan_grading.scanner import ScanAnalysis
+
+    paths = harness.paths
+    workspace = dependencies.get_scan_grading_workspace(harness.db, harness.manager, paths.exams_dir,
+        paths.templates_dir, paths.data_root, paths.qb_db_path)
+    manifest = workspace._load_or_create_manifest(sid)
+    analysis, identity = workspace._read_analysis(sid, manifest=manifest)
+    decisions = workspace._read_decision_state(sid, analysis, identity, persist=False)
+    groups = apply_scan_manual_decisions(ScanAnalysis.from_dict(analysis),
+                                        decisions["internal_decisions"], harness.db.students.list_students())
+    return [dict(student_id=g.student_id, front_image=str(g.front_image), back_image=str(g.back_image),
+                 batch=manifest["batch_id"], name=g.student_name) for g in groups]
+
+
+def _save_archived(harness, sid, paper, review=False):
+    from backend.domain_models import GradingResult, QuestionGradingDetail
+
+    student = paper["student_id"]
+    pid = harness.db.papers.create_exam_paper(sid, paper["front_image"], paper["back_image"],
+                                              paper["name"], student, "matched", "pending")
+    details = [QuestionGradingDetail(f"Q{i}", score, None) for i, score in enumerate((0, 0, 17, 0, 16, 0), 1)]
+    metadata = {d.question_id: {"question_id": d.question_id} for d in details}
+    step = _sample_detail("Q1")["step_assessments"][0]
+    step["evidence_box"] = {"page": "front", "x": 0.12, "y": 0.12, "w": 0.26, "h": 0.16}
+    metadata["Q1"].update(step_assessments=[step], observed_answer="TEST wrong equation")
+    metadata["Q3"].update(need_review=review, needs_human_review=review, recognized_answer="B",
+                          review_reason="TEST unclear" if review else "", auto_scored=not review)
+    raw = dict(mode="ai", assistant_task_id="TEST-archived", assistant_scan_batch_id=paper["batch"],
+               detail_metadata=metadata)
+    result = GradingResult(paper["name"], 100, 33, review, details, raw)
+    assert harness.db.results.publish_session_result_if_current_assignment(sid, student, pid, result)
+
+
+def _compare_formal_api(harness, m, agent_sid, tasks):
+    import base64
+    import hashlib
+    import json
+    from backend.llm.llm_client import LLMClient, LLMSettings
+
+    def signature(payload, sid, path=None):
+        # Only the synthetic exam ID and wire encoding differ. Hash each image
+        # after decoding to check both the rendered evidence and its ordering.
+        rows = []
+        for message in payload["input"]:
+            parts = []
+            for part in message["content"]:
+                if part["type"] == "input_image":
+                    url = part["image_url"]
+                    if path is None:
+                        data = base64.b64decode(url.split(",", 1)[1])
+                    else:
+                        image = (path.parent / url["local_image"]).resolve()
+                        assert image.is_relative_to(harness.paths.data_root)
+                        data = image.read_bytes()
+                    parts.append(hashlib.sha256(data).hexdigest())
+                else:
+                    parts.append(part["text"].replace(f'"session_id":{sid}', '"session_id":0'))
+            rows.append((message["role"], parts))
+        return hashlib.sha256(json.dumps([rows, payload["text"]["format"]], sort_keys=True).encode()).hexdigest()
+
+    api_sid = harness.create_configured_session(name="API fixture")
+    harness.scan(api_sid)
+    captured = []
+
+    def send(_client, _protocol, _path, payload, _timeout):
+        captured.append(signature(payload, api_sid))
+        return SimpleNamespace(status="completed", output_text=json.dumps(_formal_return(payload)),
+                               model="TEST", usage=None, output=[])
+
+    client = LLMClient(LLMSettings("test-not-a-key", "https://fixture.invalid/v1", "TEST", "TEST", "TEST"))
+    with m.context() as api:
+        api.setattr("backend.llm.gateway.send_request", send)
+        api.setattr("tests.api_e2e.harness.FakeLLM", lambda _: client)
+        job = harness.grade(api_sid)
+    assert job["result"]["summary"]["graded"] == 2, job["result"]
+    expected = []
+    for task in tasks:
+        path = Path(task["prompt_file"])
+        expected.append(signature(json.loads(path.read_text(encoding="utf8")), agent_sid, path))
+    assert len(captured) == 8 and sorted(captured) == sorted(expected)
+    for student in (1, 2):
+        def saved(sid):
+            result = harness.db.results.get_student_result_for_retry(sid, student)
+            scores = {d["question_id"]: d["score_awarded"] for d in result["details"]}
+            raw = result["raw_json"]
+            assert raw["grading_completeness"]["status"] == "complete"
+            return scores, result["student_score"], result["needs_human_review"], raw["detail_metadata"]
+        assert saved(api_sid) == saved(agent_sid)
+
+
+def _resume_legacy_partial(harness, cli):
+    import json
+    sid = harness.create_configured_session(name="Legacy partial")
+    harness.scan(sid)
+    paper = _archived_papers(harness, sid)[0]
+    _save_archived(harness, sid, paper)
+    saved = harness.db.results.get_student_result_for_retry(sid, paper["student_id"])
+    job = harness.poll_job(cli("grade-start", str(sid))["job_id"], "succeeded", timeout=20)
+    assert job["result"]["summary"]["skipped"] == 1
+    args = (str(sid), str(job["result"]["last_event"]["run_id"]))
+    batch = cli("grade-batch", *args)
+    assert batch["pending"] == 4
+    for item in batch["requests"]:
+        path = Path(item["prompt_file"])
+        reply = _formal_return(json.loads(path.read_text(encoding="utf8")))
+        assert reply.get("items", [reply])[0]["student_id"] != paper["student_id"]
+        answer = path.with_name("answer.json")
+        answer.write_text(json.dumps(reply), encoding="utf8")
+        cli("grade-reply", *args, item["id"], "--model", "TEST", "--file", str(answer))
+    result = harness.poll_job(cli("grade-resume", *args)["job_id"], "succeeded", timeout=20)
+    assert result["result"]["state"] == "completed"
+    assert harness.db.results.get_student_result_for_retry(sid, paper["student_id"]) == saved
+    assert sorted(harness.result_scores(sid).values()) == [33, 49]

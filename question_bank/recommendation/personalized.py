@@ -27,8 +27,9 @@ from question_bank.mastery.current import (
     CURRENT_MASTERY_PARAMETERS,
     CurrentMasteryCalculator,
     _parse_datetime,
+    recent_trend_improved,
 )
-from question_bank.mastery.model import LEGACY_MASTERY_FORMULA_VERSION, LEGACY_REFERENCE_DIFFICULTY, classify, sigmoid
+from question_bank.mastery.model import sigmoid
 from question_bank.question_types import (
     is_training_target,
     is_type_key,
@@ -84,10 +85,6 @@ TOO_EASY_SUCCESS = 0.85
 STARTER_SUCCESS = 0.80
 TARGET_SUCCESS = 0.70
 TOO_HARD_SUCCESS = 0.60
-_FITTED_MASTERY_VERSIONS = {
-    CURRENT_MASTERY_PARAMETERS.version,
-    replace(CURRENT_MASTERY_PARAMETERS, formula_version=LEGACY_MASTERY_FORMULA_VERSION).version,
-}
 Stage = Literal["direct", "prerequisite", "transfer"]
 Action = Literal["lock", "unlock", "exclude", "replace"]
 _PRACTICE_TAG_KINDS = ("method", "model", "thought", "ability", "special_type")
@@ -602,13 +599,6 @@ def _practice_matches(candidate: Mapping[str, Any], key: str, tasks: Sequence[Ma
                if not part_id or part.get("part_id") == part_id)
 
 
-def _candidate_part_observable(candidate: Mapping[str, Any], part: Mapping[str, Any]) -> str:
-    text = str(part.get("part_observable") or part.get("observable") or "")
-    if len(candidate.get("target_facets", [])) == 1:
-        text += "；" + str(candidate.get("solution_observable") or "")
-    return text
-
-
 _RESPONSE_MODE_RANK = {"exact_objective": 0, "short_answer_points": 1, "process_required": 2}
 
 
@@ -677,7 +667,7 @@ def _loss_refs(target: Mapping[str, Any]) -> list[dict[str, Any]]:
         if lost:
             open_losses = [*lost, *open_losses]
         elif open_losses and all(map(_full_credit, rows)):
-            if _stable_for_difficulty(target):
+            if target.get("tier") == "stable":
                 open_losses.clear()
             elif not is_training:
                 demonstrated = max((d for row in rows if (d := _reference_difficulty(row)) is not None), default=0.)
@@ -771,7 +761,7 @@ def _unmeasured_entry(entry: Mapping[str, Any]) -> bool:
 
 def _consolidation_entry(entry: Mapping[str, Any], config: PersonalizedRecommendationConfig) -> bool:
     return (_is_core(entry) and entry.get("practice_purpose") == "consolidation"
-            and (config.purpose == "handout" or (_stable_for_difficulty(entry["target"])
+            and (config.purpose == "handout" or (entry["target"].get("tier") == "stable"
                  and entry["key"] in entry["candidate"]["stable_keys"])))
 
 
@@ -795,26 +785,7 @@ def _coarse_loss(target: Mapping[str, Any]) -> bool:
 
 def _model_reference(target: Mapping[str, Any]) -> float:
     return (_difficulty(target.get("model_reference_difficulty", target.get("reference_difficulty")))
-            or LEGACY_REFERENCE_DIFFICULTY)
-
-
-def _legacy_reference_logit(target: Mapping[str, Any]) -> float | None:
-    mean, slope = target.get("logit_mean"), target.get("difficulty_slope")
-    if target.get("reference_difficulty") is None or not all(
-        isinstance(value, (int, float)) and math.isfinite(value) for value in (mean, slope)
-    ):
-        return None
-    return mean + slope * (_model_reference(target) - LEGACY_REFERENCE_DIFFICULTY)
-
-
-def _stable_for_difficulty(target: Mapping[str, Any]) -> bool:
-    """Keep the existing filtering threshold on the original difficulty scale."""
-    mean = _legacy_reference_logit(target)
-    sd = target.get("logit_sd")
-    if mean is None or not isinstance(sd, (int, float)) or not math.isfinite(sd):
-        return target.get("tier") == "stable"
-    return (target.get("observation_count") != 0
-            and classify(mean, sd, CURRENT_MASTERY_PARAMETERS) == "stable")
+            or CURRENT_MASTERY_PARAMETERS.reference_difficulty)
 
 
 def _mastery_level_label(target: Mapping[str, Any], attempts: Sequence[tuple[float | None, float]],
@@ -826,10 +797,7 @@ def _mastery_level_label(target: Mapping[str, Any], attempts: Sequence[tuple[flo
         return None
 
     pending_levels = [level for ref in losses if (level := _reference_difficulty(ref)) is not None]
-    mean = _legacy_reference_logit(target)
-    readiness = (_rate(target.get("value", target.get("mastery"))) or 0.) if mean is None else (
-        (1 - CURRENT_MASTERY_PARAMETERS.slip) * sigmoid(mean))
-    stable = _stable_for_difficulty(target) or readiness >= .8
+    stable = target.get("tier") == "stable"
     basic_ready = (sum(basics) / len(basics) >= .75 if basics
                    else max(middle + advanced, default=0.) >= .8 or stable)
     if not basic_ready or (any(level < 4 for level in pending_levels) and not stable):
@@ -904,7 +872,7 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
                    and isinstance(slope, (int, float)) and math.isfinite(slope) and slope > 0 and has_student_evidence)
     losses = _loss_refs({**(target or {}), "source_question_refs": history}) if anchor_losses else []
     demonstrated_by_exam = {}
-    stable = _stable_for_difficulty(target or {})
+    stable = (target or {}).get("tier") == "stable"
     if stable and losses:
         for row in _effective_target_refs({"source_question_refs": history}):
             if (row.get("source_kind") != "training" and (session := row.get("session_id"))
@@ -1022,25 +990,6 @@ def _difficulty_plan(ref: Mapping[str, Any], score_rate: object, cap: int,
             "minimum": max(1., aim-2), "starter": max(1., aim-1),
             "consolidation": aim, "maximum": maximum,
             "uncapped_maximum": raw_aim + 1, "aim": aim}, target or {}, attempts, losses, adapt=anchor_losses)
-
-
-def _loss_difficulty(ref: Mapping[str, Any], score_rate: object, cap: int) -> float | None:
-    plan = _difficulty_plan(ref, score_rate, cap)
-    return float(plan["aim"]) if plan else None
-
-
-def _loss_difficulty_fits(candidate: Mapping[str, Any], ref: Mapping[str, Any], cap: int,
-                          score_rate: object = None) -> bool:
-    plan = _difficulty_plan(ref, score_rate, cap)
-    level = standard_difficulty.difficulty_level(candidate.get("difficulty"))
-    return bool(plan and level is not None
-                and plan["minimum"] <= level <= plan["maximum"])
-
-
-def _direct_fit(candidate: Mapping[str, Any], key: str, ref: Mapping[str, Any]) -> bool:
-    # Same-skill short exercises can practise a component without certifying
-    # complete written reasoning. The response role remains explicit below.
-    return key in candidate.get("stable_keys", [])
 
 
 def _direct_preference(candidate: Mapping[str, Any], key: str, ref: Mapping[str, Any], *,
@@ -1460,13 +1409,16 @@ def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
                 continue
             detail = (f"{count}次有效作答中{correct}次满分、{count-correct}次失分" if count else "已有作答依据，暂无可用的难度作答统计")
             stats = entry.get("target", {}).get("need_stats") or {}
-            if purpose == "remediation" and stats.get("stable"):
+            priority = entry.get("target", {}).get("practice_priority")
+            if priority and (purpose == "remediation" or priority["pattern"] == "improved"):
+                detail = priority["reason"].rstrip("。")
+            elif purpose == "remediation" and stats.get("stable"):
                 class_txt = (f"{stats['class_rate']:.0%}"
                              if stats.get("class_rate") is not None else "未知")
                 class_label = "全班" if stats.get("class_baseline_scope") == "full_class" else "选中群体"
                 detail = (f"正式考试稳定失分：考{stats['attempted']}错{stats['lost']}，"
                           f"本人 {stats['rate']:.0%}，{class_label} {class_txt}；" + detail)
-            if count == 1:
+            if count == 1 and not priority:
                 detail += "，证据较少"
             if purpose == "consolidation" and count >= 2 and correct == count:
                 detail += "，已多次答对，降低巩固优先级"
@@ -1657,6 +1609,24 @@ def _type_need_stats(target: Mapping[str, Any],
     }
 
 
+def _practice_priority(target):
+    """Keep the model tier intact. Choose the next exercise using distinct attempts."""
+    counts = target.get("response_counts") or {}
+    losses = counts.get("lost_parts", 0)
+    failed = counts.get("failed_exams", 0) + counts.get("failed_trainings", 0)
+    if not losses or not failed:
+        return None
+    attempts = counts["exams"] + counts["trainings"]
+    basis = f"{attempts} 场有效作答中有 {failed} 场失分，共 {losses} 个小问未拿满分"
+    if recent_trend_improved(target.get("recent_trend")):
+        return {"pattern": "improved", "reason": f"{basis}。{target['recent_trend']}，降低补练优先级。"}
+    if failed > 1:
+        return {"pattern": "repeated", "reason": f"{basis}。跨场反复，优先针对失分内容补练。"}
+    if losses > 1:
+        return {"pattern": "multiple", "reason": f"{basis}。失分集中在同一场，针对多处失误补练。"}
+    return {"pattern": "single", "reason": f"{basis}。只失分一次，优先用短题确认。"}
+
+
 def _type_need_priority(stats: Mapping[str, Any]) -> float:
     """Stable loss first, then signed class gap, with points lost breaking ties."""
     return ((3.0 if stats.get("stable") else 0.0) + 1.0
@@ -1729,11 +1699,14 @@ def _type_match_priority(entry):
 
 
 def _scaffold_rank(entry):
-    if not entry.get("target", {}).get("repeated_stall"):
+    target = entry.get("target", {})
+    single = (target.get("practice_priority") or {}).get("pattern") == "single"
+    if not single and not target.get("repeated_stall"):
         return 0
     candidate = entry["candidate"]
     parts = len((candidate.get("part_assessment") or {}).get("parts", ()))
-    return candidate.get("criterion_point_count", 0) + 2 * max(1, parts)
+    size = candidate.get("criterion_point_count", 0) + 2 * max(1, parts)
+    return size + (0 if not single or _single_practice_task(candidate) else 2)
 
 
 def _entry_fit_rank(entry):
@@ -1815,6 +1788,12 @@ def _task_priorities(groups: Mapping[Any, Sequence[Mapping[str, Any]]], memo: di
             else:
                 mastery = _rate(target.get("value", target.get("mastery")))
                 priority = 1. - mastery if mastery is not None else .5
+            pattern = (target.get("practice_priority") or {}).get("pattern")
+            if pattern:
+                # Keep the existing class gap / points lost as tie breakers within each pattern.
+                if is_type_key(entry.get("key")) and stats and stats.get("stable"):
+                    priority -= 3.
+                priority = {"improved": 0, "single": 1, "multiple": 2, "repeated": 3}[pattern] + priority / 3
             for need in _task_need_ids(entry, memo):
                 priorities[need] = max(priorities.get(need, 0.), priority)
     return priorities
@@ -2453,21 +2432,22 @@ def _personal_step_needs(profile, training_targets, *, stalled_types: set[str] |
         for ref in target.get("source_question_refs", ()):
             if ref.get("source_kind") != "training":
                 continue
-            types = part_types.get(ref.get("activity_id"), ())
+            types = set(part_types.get(ref.get("activity_id"), ()))
+            types.update(key for key in ref.get("training_type_keys", ()) if is_type_key(key))
             if len(types) != 1 or not ref.get("task_evidence_version_matches"):
                 continue
             at = _parse_datetime(ref.get("occurred_at"))
             if at is None:
                 continue
             typ = next(iter(types))
-            for point in ref["assessment"].get("point_observations", ()):
-                failed = point["achieved"] < 1
-                if failed and point.get("learning_impact") == "local":
-                    continue
-                activity = ("training", str(ref.get("training_activity") or ref["activity_id"]))
-                history = attempts.setdefault((typ, skill), {})
-                outcome = (at, failed)
-                history[activity] = max(history.get(activity, outcome), outcome)
+            states = {point["achieved"] < 1 for point in ref["assessment"].get("point_observations", ())
+                      if point.get("observed_step") is not False}
+            if len(states) != 1:
+                continue
+            activity = ("training", str(ref.get("training_activity") or ref["activity_id"]))
+            history = attempts.setdefault((typ, skill), {})
+            outcome = (at, states.pop())
+            history[activity] = max(history.get(activity, outcome), outcome)
     steps = {}
     for (typ, key), history in attempts.items():
         outcomes = sorted(history.values())
@@ -3491,6 +3471,9 @@ class PersonalizedRecommendationModule:
                     warnings.append(warning)
                 target_warnings.append(warning)
             enriched = {**target, "stable_key": key, "source_question_refs": refs}
+            if config.purpose == "training" and config.paper_mode == "individual":
+                if priority := _practice_priority(enriched):
+                    enriched["practice_priority"] = priority
             losses = _loss_refs(enriched)
             ref = (losses or refs or [{}])[0]
             valid_refs = _effective_target_refs(enriched)
@@ -3506,7 +3489,7 @@ class PersonalizedRecommendationModule:
                                if metadata.get(qid, {}).get("solution_observable")]
             diagnostic = not (valid_refs or lost_steps) and _coarse_loss(enriched)
             enriched["diagnostic_check"] = diagnostic
-            type_reference = (_type_reference_loss(losses, enriched.get("need_stats") or {}, stable=_stable_for_difficulty(enriched))
+            type_reference = (_type_reference_loss(losses, enriched.get("need_stats") or {}, stable=enriched.get("tier") == "stable")
                               if is_type_key(key) and losses else None)
             if type_reference is not None:
                 reference_plans = _type_reference_plans(type_reference, enriched, config.difficulty_max, profile)
@@ -3526,7 +3509,7 @@ class PersonalizedRecommendationModule:
                 plan = _difficulty_plan({}, profile.get("score_rate"), config.difficulty_max, enriched, profile)
                 anchor_refs = losses or refs
                 task_target = enriched
-            if high_consolidation and purpose == "consolidation" and _stable_for_difficulty(enriched):
+            if high_consolidation and purpose == "consolidation" and enriched.get("tier") == "stable":
                 plan = {**plan, "aim": plan["maximum"], "basis": plan["basis"] + "，掌握稳定，优先较高难度巩固"}
                 anchor_refs = []
             if foundation:
@@ -5076,6 +5059,7 @@ class PersonalizedRecommendationModule:
                     ref["occurred_at"] = at
         observed = calculator.training_observations(exclude_evidence_ids=frozenset(),
             allowed_student_ids=frozenset(str(p["student_id"]) for p in diagnosis["students"]),
+            semester_session_ids=frozenset(map(int, diagnosis.get("exam_scope", {}).get("session_ids") or ())),
             curriculum_volume_id=(str(diagnosis.get("exam_scope", {}).get("curriculum_volume_id") or "")
                 if diagnosis.get("exam_scope", {}).get("mode") == "semester" else None))
         for identity, records in observed.items():
@@ -5088,6 +5072,7 @@ class PersonalizedRecommendationModule:
                 part["achieved"] += observation.achieved_points
                 part["total"] += observation.total_points
                 part["points"].append({"point_id": observation.item_key[-1] if observation.item_key else observation.evidence_id,
+                    "observed_step": observation.observed_step,
                     "achieved": observation.achieved_points / observation.total_points,
                     **({"learning_impact": observation.learning_impact} if observation.learning_impact else {})})
             for part_id, part in parts.items():
@@ -5095,6 +5080,7 @@ class PersonalizedRecommendationModule:
                 snapshot[identity]["source_question_refs"].append({
                     "source_kind": "training", "activity_id": part_id, "observation_id": part_id,
                     "training_activity": str(observation.activity or part_id),
+                    "training_type_keys": list(observation.type_keys),
                     "bank_question_id": observation.item_key[1] if observation.item_key else None,
                     "task_evidence_version_matches": bool(observation.practice_part),
                     "practice_observations_by_key": {identity[1]: [observation.practice_part]} if observation.practice_part else {},
@@ -5270,13 +5256,6 @@ class PersonalizedRecommendationModule:
         counts = Counter(qid for ids in recent.values() for qid in ids)
         excluded = exam_ids | {qid for qid, count in counts.items() if 10 * count >= len(recent)}
         return {sid: ids & excluded for sid, ids in recent.items()}, counts
-
-    def current_exam_question_ids(self, diagnosis: Mapping[str, Any], *,
-                                  graded_activities: Sequence[Mapping[str, Any]] | None = None,
-                                  recent_activity_count: int = 3, purpose: str = "training") -> set[int]:
-        """Compatibility name: shared union of the unified graded-activity window."""
-        recent = self._recent_question_ids(tuple(str(p['student_id']) for p in diagnosis.get('students', [])), diagnosis=diagnosis, graded_activities=graded_activities, recent_activity_count=recent_activity_count, purpose=purpose)
-        return {q for ids in recent.values() for q in ids}
 
     def _assembly_reuse_receipt(self, connection, token, actor, snapshot, encoded_draft):
         result = json.loads(encoded_draft)
@@ -6013,17 +5992,6 @@ def _matched_key(
     return matched[0] if matched else str(stable_keys[0])
 
 
-def _relation_evidence(value: Mapping[str, Any]) -> dict[str, Any]:
-    return {
-        "relation_id": str(value["relation_id"]),
-        "relation_type": str(value["relation_type"]),
-        "source_key": str(value["source_key"]),
-        "target_key": str(value["target_key"]),
-        "rationale": str(value["rationale"]),
-        "revision": int(value["revision"]),
-    }
-
-
 def _refresh_loss_coverage(student: dict[str, Any]) -> None:
     coverage = student.get("coverage")
     if coverage is None:
@@ -6258,12 +6226,12 @@ def _apply_diagnosis_mastery(
                 node = resolver.node(key)
                 existing = snapshot.get((student_id, key), {})
                 has_current = bool(existing) and existing.get("value") is not None
-                frozen_current = item.get("parameter_version") in _FITTED_MASTERY_VERSIONS
+                frozen_current = item.get("parameter_version") == CURRENT_MASTERY_PARAMETERS.version
                 snapshot[(student_id, key)] = {
                     **existing,
                     **({field: item.get(field) for field in (
                         "interval_low", "interval_high", "tier", "observation_count", "full_correct_count",
-                        "recent_trend", "parameter_version", "logit_mean", "logit_sd", "difficulty_slope",
+                        "recent_trend", "response_counts", "parameter_version", "logit_mean", "logit_sd", "difficulty_slope",
                         "reference_difficulty", "focus_priority", "reason",
                     )} if frozen_current and not has_current else {}),
                     "stable_key": key,
@@ -6285,13 +6253,6 @@ def _apply_diagnosis_mastery(
                     "training_tasks": _training_tasks(item),
                 }
 
-
-
-def _day_clock(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        raise ValueError("clock must include timezone")
-    current = value.astimezone(UTC)
-    return current.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
 def _request_token(value: object) -> str:

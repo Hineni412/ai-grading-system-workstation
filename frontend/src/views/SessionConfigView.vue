@@ -9,6 +9,12 @@ import ConfigGenerationPanel from '../components/config/ConfigGenerationPanel.vu
 import ConfigSaveResult from '../components/config/ConfigSaveResult.vue'
 import QuestionBlockReview from '../components/config/QuestionBlockReview.vue'
 import RubricEditorTable from '../components/config/RubricEditorTable.vue'
+import { MessageSquarePlus, MessageSquareText, Sparkles, Undo2 } from '@lucide/vue'
+import { useScoreAutosave } from '../components/config/score-assist/autosave'
+import { useScoreReview } from '../components/config/score-assist/review'
+import ScoreNotePanel from '../components/config/score-assist/ScoreNotePanel.vue'
+import ScoreMargin from '../components/config/score-assist/ScoreMargin.vue'
+import ScoreComparison from '../components/config/score-assist/ScoreComparison.vue'
 import ConfigQuestionDialog from '../components/config/ConfigQuestionDialog.vue'
 import ScoringUnitEditor from '../components/config/ScoringUnitEditor.vue'
 import SessionDraftPanel from '../components/config/SessionDraftPanel.vue'
@@ -43,6 +49,8 @@ import { useJobStore } from '../stores/jobs'
 import { useSessionStore } from '../stores/session'
 import '../styles/session-config.css'
 import '../styles/import-exam.css'
+import '../styles/score-assist.css'
+import '../styles/score-comparison.css'
 
 const props = withDefaults(defineProps<{
   workspaceHydrating?: boolean
@@ -246,6 +254,27 @@ const structureCommands = computed(() => configStore.editorCommands.filter(
   (command): command is Extract<ConfigEditorCommand, { kind: 'replace_question_structure' }> =>
     command.kind === 'replace_question_structure',
 ))
+const appliedSuggestions = ref(false)
+const scoreTools = computed(() => !isImportSession.value && !scoringDraft.value && !!configStore.editor?.rows.length)
+const scoreBusy = computed(() => scoringJobActive.value || editorReloadPending.value
+  || (submissionPending.value && !configStore.autoSavingScores) || pageLoading.value)
+const autoEnabled = computed(() => scoreTools.value && !scoreBusy.value && !saveBlocked.value
+  && !structureQuestion.value && !appliedSuggestions.value)
+const { edit: editScore, status: autoStatus, revision: scoreRevision, flush: flushScores,
+  pending: scorePending } = useScoreAutosave(autoEnabled, props.editorSaver, props.editorLoader)
+const review = useScoreReview({
+  host: workspace, valid: rubricInputValid, flush: flushScores, applied: appliedSuggestions,
+  unavailable: computed(() => !scoreTools.value || scoreBusy.value || !!structureQuestion.value
+    || !!configStore.editorCommands.length || saveBlocked.value || configStore.saveStatus === 'conflict'),
+})
+const noteMode = computed(() => scoreTools.value && review.open && !appliedSuggestions.value && !structureQuestion.value)
+
+async function followScoringLink(event: MouseEvent) {
+  if (!scorePending.value || !autoEnabled.value || !scoreTools.value) return
+  const link = event.currentTarget as HTMLAnchorElement
+  event.preventDefault()
+  if (await flushScores() && !editorNextLinksDisabled.value && link.hasAttribute('href')) window.location.assign(link.href)
+}
 const structureBlockedQuestionIds = computed(() => {
   const solutionIds = new Set(scoringQuestions.value)
   if (solutionIds.size === 0) return []
@@ -358,6 +387,7 @@ watch(
 
 async function selectStage(stage: StageId): Promise<void> {
   if (!sessionStore.currentSession) stage = 'draft'
+  if (stage === 'template' && scorePending.value && autoEnabled.value && !await flushScores()) return
   if ((editorNextLinksDisabled.value || scoringDraft.value) && (stage === 'template' || stage === 'import')) return
   if (stage === 'generation' && !hasGeneration.value && !configStore.editor?.configured) stage = 'source'
   if (stage === 'import') {
@@ -960,7 +990,9 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           v-if="editorVisited && sessionStore.currentSession && (configStore.editor?.configured || configStore.hasPendingEditorSave)"
           v-show="activePanel === 'editor'"
           :key="sessionStore.currentSession.id"
-          class="config-editor config-workspace__panel"
+          class="config-editor config-workspace__panel score-review"
+          :class="{ 'assist-open': noteMode }"
+          :data-step="noteMode ? review.stage : 'idle'"
           aria-label="评分依据工作区"
         >
           <div v-if="editorLoadError && publishedGenerationJobId !== null && !configStore.hasPendingEditorSave"
@@ -979,7 +1011,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
           <RubricEditorTable
             v-if="configStore.editor?.configured"
             ref="rubricTable"
-            :revision="configStore.editor.revision"
+            :revision="scoreRevision"
             :can-preview="!isImportSession"
             :modified-row-ids="modifiedRowIds"
             @preview="previewId = $event"
@@ -987,7 +1019,10 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             :total-score="configStore.effectiveTotalScore"
             :original-scores="isImportSession"
             :issues="editorIssues"
-            :disabled="editorLocked"
+            :disabled="editorLocked && !configStore.autoSavingScores"
+            :taking-notes="noteMode"
+            @annotate="review.atRow"
+            @annotate-group="review.startGroup"
             :show-regeneration-actions="saveBlocked && !scoringDraft"
             :can-regenerate-batched="canRegenerateBatched"
             :regeneration-busy="regenerationBusy"
@@ -996,16 +1031,41 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
             :regeneration-question-ids="blockingQualityQuestionIds"
             :regeneration-message="regenerationMessage"
             :regeneration-error="regenerationError"
-            :structure-editable="structureEditable"
+            :structure-editable="structureEditable && !noteMode && !configStore.autoSavingScores"
             v-model:structure-question="structureQuestion"
             :structure-commands="structureCommands"
             :structure-blocked-question-ids="structureBlockedQuestionIds"
             :review-question-ids="reviewQuestionIds"
-            @edit="configStore.updateEditor"
+            @edit="editScore"
             @validity="rubricInputValid = $event"
             @regenerate="regenerateBlockedEditor"
             @revert-structure="configStore.removeStructureCommand"
           >
+            <template #toolbar>
+              <button v-if="scoreTools && !structureQuestion && !appliedSuggestions" type="button"
+                class="nbtn score-trigger" :aria-expanded="noteMode" :disabled="scoreBusy" @click="review.toggle">
+                <Sparkles :size="15" />{{ review.busy ? '正在生成建议' : 'AI 修改' }}
+                <b v-if="review.notes.length">{{ review.notes.length }}</b>
+              </button>
+              <span v-if="appliedSuggestions" class="score-draft-label">
+                已应用 {{ review.chosen.length }} 项，待保存{{ review.needsBank ? '并同步题库' : '' }}
+                <button v-if="review.canUndo && !structureQuestion" type="button" class="nbtn text" @click="review.undo">
+                  <Undo2 :size="14" />撤销本轮修改
+                </button>
+              </span>
+              <span v-else-if="autoStatus" class="score-save-status" role="status">{{ autoStatus }}</span>
+            </template>
+            <template #outline="{ row }"><i v-if="noteMode && review.count(row)" class="outline-dot" /></template>
+            <template #groupAction="{ row, objective }">
+              <button v-if="noteMode && (review.stage === 'notes' || review.count(row))" type="button"
+                class="nbtn group-pin" :class="{filled:review.count(row)}" @click="review.startGroup(row)">
+                <MessageSquareText v-if="review.count(row)" :size="13"/><MessageSquarePlus v-else :size="13"/>
+                {{ review.count(row) ? review.count(row) + (review.stage === 'notes' ? ' 条批注' : ' 处建议')
+                  : objective ? '整组批注' : '整问批注' }}
+              </button>
+            </template>
+            <template #margin="{ row }"><ScoreMargin v-if="noteMode" :row="row" /></template>
+            <template #notes><ScoreNotePanel v-if="noteMode" /></template>
             <template #structure="{ questionId }">
               <ScoringUnitEditor
                 :question-id="questionId"
@@ -1024,6 +1084,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
               </div>
             </template>
           </RubricEditorTable>
+          <ScoreComparison v-if="noteMode && review.showCompare && review.currentItem && activePanel === 'editor'" />
 
           <div ref="saveBar" class="config-editor__save-bar">
             <ConfigSaveResult
@@ -1057,6 +1118,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                   :aria-disabled="editorNextLinksDisabled || undefined"
                   :href="editorNextLinksDisabled ? undefined : `/sessions/${sessionStore.currentSession.id}/regions`"
                   :title="templateSummary"
+                  @click="followScoringLink"
                 >样卷题框 · {{ templateAction }} →</a>
                 <a
                   v-if="templateReady"
@@ -1064,6 +1126,7 @@ watch([() => configStore.savedStructureQuestionIds, pageLoading], ([questionIds,
                   role="link"
                   :aria-disabled="editorNextLinksDisabled || undefined"
                   :href="editorNextLinksDisabled ? undefined : `/sessions/${sessionStore.currentSession.id}/grading-run`"
+                  @click="followScoringLink"
                 >考试批改 →</a>
               </template>
               <AppButton

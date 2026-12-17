@@ -55,7 +55,7 @@ const props = withDefaults(defineProps<{
   deferAnalysis?: boolean
   pendingTaxonomyCount?: number
   pendingTaxonomyState?: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
-  headerTarget?: string
+  hideHeader?: boolean
   activePaperId?: number
 }>(), {
   pendingTaxonomyCount: 0,
@@ -1079,7 +1079,7 @@ async function confirmPermanentDelete(): Promise<void> {
 
 <template>
   <section ref="libraryElement" class="paper-library" aria-labelledby="paper-library-title">
-    <header class="paper-library__header" :class="{ 'is-relocated': headerTarget }">
+    <header v-if="!hideHeader" class="paper-library__header">
       <div class="paper-library__stats" aria-label="试卷库概况">
         <span><strong>{{ store.papers.length }}</strong> 份试卷</span>
         <span><strong>{{ totalQuestions }}</strong> 道题</span>
@@ -1094,12 +1094,10 @@ async function confirmPermanentDelete(): Promise<void> {
           {{ analysisComplete ? '判定点需核对' : '已读取试卷：判定点需核对' }}
           <strong>{{ reviewQuestions }}</strong>
         </AppButton>
-        <Teleport :to="headerTarget || 'body'" :disabled="!headerTarget" defer>
         <AppButton variant="primary" @click="emit('import')">
           <template #leading><Upload :size="15" :stroke-width="2" aria-hidden="true" /></template>
           上传试卷
         </AppButton>
-        </Teleport>
       </div>
     </header>
 
@@ -1595,12 +1593,6 @@ async function confirmPermanentDelete(): Promise<void> {
   --app-control-font-size: var(--font-size-dense);
   --app-control-height: var(--control-height-large);
   min-width: 0;
-}
-
-.paper-library__filters input:focus {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 10%, transparent);
-  outline: none;
 }
 
 .paper-library__grid {
@@ -2314,12 +2306,6 @@ async function confirmPermanentDelete(): Promise<void> {
   height: 40px;
   min-width: 0;
   padding: 0 11px;
-}
-
-.paper-editor__form input:focus {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 10%, transparent);
-  outline: none;
 }
 
 .paper-editor__form input[aria-invalid="true"] {

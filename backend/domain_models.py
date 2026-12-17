@@ -72,3 +72,4 @@ class ExamPaperGroup:
     match_method: str = "exact"
     match_score: float = 1.0
     detected_class_name: str | None = None
+    request_position: int | None = None

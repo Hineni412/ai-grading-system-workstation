@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config_workspace.editor import (
-    ConfigEditorValidationError, ManualPartAnswerInput, ReplaceQuestionStructureCommand,
+    ConfigEditorEdit, ConfigEditorValidationError, ManualPartAnswerInput, ReplaceQuestionStructureCommand, _row_id,
 )
 from backend.scan_grading.equivalence_engine import (
     accepted_equivalent_forms, equivalent_form_key, read_system_solution,
@@ -150,7 +150,8 @@ def _update_linked_part_answer(
 
 def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
                           snapshot: dict[str, Any], command: ReplaceQuestionStructureCommand,
-                          session_id: int, bank_db_path: Path) -> dict[str, Any]:
+                          session_id: int, bank_db_path: Path,
+                          row_edits: dict[str, ConfigEditorEdit]) -> dict[str, Any]:
     qid = command.question_id
     frozen = snapshot["questions"].get(qid)
     if not frozen or not frozen.get("usable"):
@@ -258,6 +259,13 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
             prior_ids.add(point["evidence_point_id"])
             for key in ("goal", "criterion", "description", "alternative_methods", "equivalent_answers", "rubrics"):
                 rubric_step.pop(key, None)
+            # The bank stores a single evidence description. Preserve explicit exam rules
+            # already validated by apply_config_editor_changes in the same structure save.
+            edit = row_edits.get(_row_id(qid, part_input.part_id, step.step_id))
+            local_rules = {
+                key: rubric_step[key] for key in ("required_elements", "deduction_rules", "equivalent_rules")
+                if part_input.answer_update is None and edit is not None and getattr(edit, key) is not None
+            }
             rubric_step.update(
                 core_goal=point["target"], required_elements=[point["observable_evidence"]],
                 deduction_rules=point["counterexamples"] if part_input.answer_update is not None else [],
@@ -266,6 +274,7 @@ def prepare_evidence_edit(base: dict[str, Any], candidate: dict[str, Any],
                 equivalent_rules=point["equivalent_rules"], counterexamples=point["counterexamples"],
                 answer_kind=point["answer_kind"], evidence_point_ids=[point["evidence_point_id"]],
             )
+            rubric_step.update(local_rules)
         source_part["evidence_points"] = [point for _, point, _ in prepared]
     if any(part.answer_update is not None for part in command.parts):
         if len(answer_parts) == 1:

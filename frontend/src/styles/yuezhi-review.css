@@ -1,0 +1,43 @@
+/* 复核保留原有分栏宽度、虚拟列表和原卷比例。 */
+:root .app-shell .review-page {
+  --proof-ink: var(--color-ai);
+  --proof-tint: var(--color-ai-subtle);
+  --proof-mist: color-mix(in srgb,var(--proof-tint) 54%,white);
+  --proof-line: var(--color-border-subtle);
+  --proof-head: linear-gradient(103deg,var(--proof-mist),white);
+  --proof-focus: var(--yz-focus);
+
+  & .review-question-chip { border-color:var(--proof-line);box-shadow:none;background:var(--color-bg-subtle);border-radius:var(--radius-control) }
+  & .review-question-chip[aria-current=true]{color:white;background:var(--color-accent);border-color:var(--color-accent);box-shadow:var(--shadow-raised)}
+  & .review-question-chip[aria-current=true] .review-question-chip__dot {outline:1px solid white}
+  & .review-question-chip:hover:not([aria-current=true]) {background:var(--proof-tint);color:var(--proof-ink)}
+  & .review-batch-toolbar {background:var(--proof-head);border-color:var(--proof-line)}
+  & .review-batch-progress {font-variant-numeric:tabular-nums;color:var(--color-text-secondary)}
+  & .review-answer-sheet {border-radius:var(--radius-panel);box-shadow:var(--shadow-raised)}
+  & .review-answer-sheet:focus-within {box-shadow:var(--proof-focus);border-color:var(--color-accent)}
+  & .review-answer-sheet__ai {color:var(--color-text-muted)}
+  & .review-answer-sheet__ai b {color:var(--proof-ink);font-variant-numeric:tabular-nums}
+  & .review-answer-sheet__image-frame {background-color:var(--color-bg-subtle);border-radius:var(--radius-control)}
+  & .review-answer-sheet__decision {border-color:var(--proof-line)}
+  & .review-answer-sheet__decision-side strong:not(.is-edited) {color:var(--color-teacher)}
+  & .review-step-cell b {color:var(--color-text-secondary)}
+  & .batch-feedback .batch-note {border-radius:6px;background:var(--color-danger-subtle)}
+  & .batch-feedback .batch-note[data-tone=warning] {background:var(--color-warning-subtle)}
+  & .batch-note small {color:var(--color-text-muted)}
+  & :is(.review-step-cell,.review-answer-sheet__score,.review-quick-score) input:not(:disabled,[aria-invalid=true],.review-score-red) {
+    background:var(--proof-mist);border-color:var(--yz-edge);color:var(--proof-ink);font-variant-numeric:tabular-nums;
+  }
+  & :is(.review-step-cell,.review-answer-sheet__score,.review-quick-score) input:focus-visible:not([aria-invalid=true]) {box-shadow:var(--proof-focus);border-color:var(--color-accent);background:white}
+  & :is(.review-step-cell.is-linked,.review-rubric-point.is-linked) {background:var(--proof-tint)}
+  & .review-batch-actions {box-shadow:var(--yz-footer-shadow);border-color:var(--color-border-default)}
+  & .review-deep-workspace__header {background:var(--proof-head)}
+  & .review-evidence-toolbar {background:white;border-color:var(--proof-line)}
+  & .review-evidence-canvas {background-color:var(--yz-canvas)}
+  & .review-evidence-crop {box-shadow:0 3px 14px rgb(32 36 61 / 10%)}
+  & .review-scoring-inspector__header {background:var(--proof-head);color:var(--proof-ink)}
+  & .review-scoring-inspector__footer {box-shadow:var(--yz-footer-shadow)}
+  & .review-rubric-point {border-color:var(--proof-line);border-radius:var(--radius-control)}
+  & .review-rubric-point:focus-within {box-shadow:inset 3px 0 var(--color-accent);background:var(--proof-mist)}
+  & .review-quick-score__total {color:var(--color-teacher);font-variant-numeric:tabular-nums}
+  & .smp-tag {box-shadow:0 1px 3px #20243d16}
+}

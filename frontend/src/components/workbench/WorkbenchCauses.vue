@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { Check, ChevronRight, CircleHelp, Plus, Presentation } from '@lucide/vue'
 import type { Finding } from '../../api/overview-findings'
 import AppButton from '../design-system/AppButton.vue'
 import AppDialog from '../design-system/AppDialog.vue'
+import FindingComparison from '../results-center/FindingComparison.vue'
 import { classDisplayLabel } from '../results-center/results-overview'
 import { groupBy, stateNames, studentIds, usable } from '../results-center/finding-groups'
 import { candidateMinimum, questionLabel, repeatMinimum, singleMinimum, type Cause, type Highlights } from './workbench-report'
 
-const FindingComparison = defineAsyncComponent(() => import('../results-center/FindingComparison.vue'))
 const props = defineProps<{ data: Highlights; session: number; lessonTarget?: HTMLElement }>()
 const emit = defineEmits<{ open: [path: string] }>()
 const chosen = defineModel<Cause[]>('chosen', { required: true })

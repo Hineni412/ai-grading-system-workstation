@@ -4,6 +4,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { Maximize2, GitFork } from '@lucide/vue'
 import type { KeyStepHotspot, StepTrace, TraceTone } from '../../api/step-diagnosis'
 import AppDialog from '../design-system/AppDialog.vue'
+import AppButton from '../design-system/AppButton.vue'
 import { highlighted, rate, toneLabel, traceEdges, traceLanes, type TraceEdge } from './step-trace'
 import './step-trace.css'
 
@@ -11,7 +12,7 @@ const props = defineProps<{
   trace: StepTrace; root: string; selected: string; personal?: boolean
   exam?: KeyStepHotspot; hasSemester?: boolean; full?: boolean
 }>()
-const emit = defineEmits<{ select: [key: string] }>()
+const emit = defineEmits<{ select: [key: string]; back: [] }>()
 const board = ref<HTMLElement>()
 const expanded = ref(false)
 const measured = defineModel<boolean>('measured', { default: false })
@@ -92,13 +93,19 @@ watch(lanes, () => {
         </div>
       </div>
     </div>
-    <footer class="trace-foot">
+    <footer v-if="full && $slots.selection" class="trace-selection">
+      <div aria-live="polite"><slot name="selection" /></div>
+      <AppButton size="small" @click="emit('back')">返回查看详情</AppButton>
+    </footer>
+    <footer v-else class="trace-foot">
       <template v-if="measured">隐藏缺少证据的步骤后，断开的路径不跨步连线。</template>
       <template v-else>从右向左排查 · 连线表示先修关系。失分率只计有完成或独立失分记录的{{ personal ? '小问' : '学生' }}。</template>
     </footer>
     <AppDialog v-if="expanded && !full" v-model:open="expanded" layout="fullscreen" :title="trace.nodes[root]?.name + ' · 卡点溯源'">
       <StepTraceGraph v-model:measured="measured" :trace="trace" :root="root" :selected="selected" :personal="personal"
-        :exam="exam" :has-semester="hasSemester" full @select="emit('select', $event)" />
+        :exam="exam" :has-semester="hasSemester" full @select="emit('select', $event)" @back="expanded = false">
+        <template v-if="$slots.selection" #selection><slot name="selection" /></template>
+      </StepTraceGraph>
     </AppDialog>
   </section>
 </template>

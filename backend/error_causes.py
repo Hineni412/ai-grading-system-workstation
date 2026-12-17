@@ -70,6 +70,12 @@ def mechanism_of(value: Any) -> str:
     return value if isinstance(value, str) and value in MECHANISMS else UNKNOWN
 
 
+def ambiguous_transposition(text: str) -> bool:
+    """卷面只保留合并后的结果时，移项和有理数加减可能给出同一错答。"""
+    return ("移项" in text and bool(re.search(r"有理数|加减|加法|减法|算错|计算", text))
+            and bool(re.search(r"或|还是|可能|无法区分|无法判断|不能确定|原因未明", text)))
+
+
 def retain_mechanisms(steps: list[dict], raw: list[dict]) -> None:
     """在评分契约校验后附加，不参与计分、锁分和复核判定。"""
     for step, original in zip(steps, raw):

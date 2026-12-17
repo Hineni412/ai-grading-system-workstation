@@ -18,9 +18,7 @@ from backend.repositories.grading_database import open_grading_repositories
 from backend.repositories.results import RubricUnreadableError
 from integration.data_generation import (
     commit_generation,
-    database_change_stamp,
     data_version_token,
-    data_versions,
 )
 from integration.evidence_scope import EvidenceScopeResolver
 from integration.persistent_entries import persistent_entry_store
@@ -907,8 +905,6 @@ class DiagnosisProfileService:
                     {
                         "knowledge_key": f"knowledge_point:{point}",
                         "knowledge_point": point,
-                        "score_sum": 0.0,
-                        "full_score_sum": 0.0,
                         "deduction_count": 0,
                         "source_question_refs": [],
                         "actionable_reasons": [],
@@ -919,8 +915,6 @@ class DiagnosisProfileService:
                         "cause_patterns": set(),
                     },
                 )
-                item["score_sum"] += point_score
-                item["full_score_sum"] += point_full
                 if point_full > 0 and point_score < point_full - 1e-6:
                     item["deduction_count"] += 1
                 reference = {
@@ -1022,8 +1016,6 @@ class DiagnosisProfileService:
             weak_points: list[dict[str, Any]] = []
             for raw_item in grouped_by_student.get(student_id, {}).values():
                 item = dict(raw_item)
-                score_sum = float(item.pop("score_sum"))
-                full_score_sum = float(item.pop("full_score_sum"))
                 tag_context = {
                     tag_type: list(values)
                     for tag_type, values in item.pop("tag_context").items()
@@ -1040,21 +1032,12 @@ class DiagnosisProfileService:
                 weak_points.append(
                     {
                         **item,
-                        "mastery": round(score_sum / full_score_sum, 4)
-                        if full_score_sum > 0
-                        else 1.0,
-                        "score_sum": round(score_sum, 4),
-                        "full_score_sum": round(full_score_sum, 4),
-                        "evidence_count": len(references),
-                        "exam_count": len({ref["session_id"] for ref in references}),
                         "source_question_refs": references,
                         "tag_context": tag_context,
                         "error_counts": {
                             "primary": primary_errors,
                             "secondary": secondary_errors,
                         },
-                        # 新错因体系输出：7 类大类 + 具体错法名；旧 error_types
-                        # 词表由 mastery_adapter 继续按兼容输入换算。
                         "error_categories": cause_categories,
                         "error_patterns": cause_patterns,
                     }
@@ -1385,6 +1368,7 @@ class DiagnosisProfileService:
                     "observation_count": current.observation_count,
                     "full_correct_count": current.full_correct_count,
                     "recent_trend": current.recent_trend,
+                    "response_counts": current.response_counts,
                     "parameter_version": current.parameter_version,
                     "tier_counts": dict(current.tier_counts),
                     "logit_mean": current.logit_mean,
@@ -1550,7 +1534,7 @@ class DiagnosisProfileService:
             score_sum = sum(float(reference.get("score_awarded") or 0) for reference in references)
             full_score_sum = sum(float(reference.get("full_score") or 0) for reference in references)
             item.update({
-                "mastery": round(score_sum / full_score_sum, 4) if full_score_sum > 0 else 1.0,
+                "mastery": None,
                 "score_sum": round(score_sum, 4),
                 "full_score_sum": round(full_score_sum, 4),
                 "evidence_count": len(references),
@@ -1579,36 +1563,6 @@ class DiagnosisProfileService:
             str(int(item["id"])): str(item.get("created_at") or "")
             for item in sessions
         }
-
-    def tag_evidence(
-        self,
-        *,
-        knowledge_point: str,
-        student_ids: list[str] | tuple[str, ...] = (),
-        session_ids: list[int] | tuple[int, ...] | None = None,
-    ) -> list[dict[str, Any]]:
-        target = str(knowledge_point or "").strip()
-        if not target:
-            raise ValueError("knowledge_point is required")
-        selected_sessions = _int_list(session_ids)
-        if session_ids is None:
-            selected_sessions = [
-                int(item["id"])
-                for item in self.db.sessions.list_grading_sessions()
-                if not item.get("is_deleted")
-            ]
-        if not selected_sessions:
-            return []
-        rows = self._projected_tag_evidence(
-            student_ids=_text_list(student_ids),
-            session_ids=selected_sessions,
-            projection_by_session=self._tag_projections(selected_sessions),
-        )
-        return [
-            row
-            for row in rows
-            if target in row.get("question_tags", {}).get("knowledge_point", [])
-        ]
 
     def assembly_recent_question_ids(self, recommendations, context: Mapping[str, Any], rules: Mapping[str, Any]) -> set[int]:
         """Use the same roster and graded-activity contract as recommendations."""
@@ -2073,6 +2027,7 @@ class DiagnosisProfileService:
         *,
         rubrics: Mapping[int, dict[str, Any]] | None = None,
         include_assessment: bool = True,
+        include_learning_features: bool = False,
     ) -> dict[int, QuestionTagProjection]:
         service = QuestionTagProjectionService(
             self.question_bank_db_path,
@@ -2086,6 +2041,7 @@ class DiagnosisProfileService:
                 grading_session_id=session_id,
                 rubric=rubric,
                 include_assessment=include_assessment,
+                include_learning_features=include_learning_features,
             )
         return projections
 
@@ -2165,6 +2121,8 @@ class DiagnosisProfileService:
                     eligible=bool(observations), evidence_weight=1.0)
             elif row.get("teacher_final_revision") is None or teacher_records is not None:
                 records = teacher_records if teacher_records is not None else (row.get("assessment_state") or {}).get("step_assessments")
+                if teacher_records is None and enriched["assessment"].get("eligible"):
+                    records = _targeted_step_records(projected, records)
                 observations = _step_point_observations(projected, records)
                 contributions = _step_target_contributions(projected, records, observations=observations)
                 if observations is not None:
@@ -2218,96 +2176,6 @@ class DiagnosisProfileService:
             ),
         )
 
-    def _resolve_sessions(
-        self,
-        exam_scope: Mapping[str, Any],
-        warnings: list[str],
-    ) -> list[dict[str, Any]]:
-        active = {
-            int(item["id"]): item
-            for item in self.db.sessions.list_grading_sessions()
-            if not item.get("is_deleted")
-        }
-        mode = str(exam_scope.get("mode") or "current")
-        requested = _int_list(exam_scope.get("session_ids"))
-        if mode == "cross_exam":
-            ids = sorted(active)
-        elif mode == "manual":
-            ids = [session_id for session_id in requested if session_id in active]
-        elif mode == "current":
-            if requested:
-                ids = [requested[0]] if requested[0] in active else []
-            else:
-                ids = [max(active)] if active else []
-        else:
-            raise ValueError(f"unsupported exam scope mode: {mode}")
-        missing = [session_id for session_id in requested if session_id not in active]
-        if missing:
-            warnings.append(f"已忽略不存在或已删除的考试：{', '.join(map(str, missing))}")
-        if not ids:
-            warnings.append("未选择可用考试。")
-        return [active[session_id] for session_id in ids]
-
-    def _resolve_students(
-        self,
-        scope: Mapping[str, Any],
-        warnings: list[str],
-    ) -> list[dict[str, Any]]:
-        all_students = self.db.students.list_students()
-        by_id = {str(item["id"]): item for item in all_students}
-        mode = str(scope.get("mode") or "student")
-        requested = _text_list(scope.get("student_ids"))
-        if mode in {"student", "selected"}:
-            selected = [by_id[student_id] for student_id in requested if student_id in by_id]
-            missing = [student_id for student_id in requested if student_id not in by_id]
-            if missing:
-                warnings.append(f"已忽略不存在的学生：{', '.join(missing)}")
-        elif mode == "class":
-            class_id = str(scope.get("class_id") or scope.get("class_name") or "").strip()
-            selected = [
-                item
-                for item in all_students
-                if not class_id or str(item.get("class_name") or "") == class_id
-            ]
-            if requested:
-                requested_set = set(requested)
-                selected = [item for item in selected if str(item["id"]) in requested_set]
-        else:
-            raise ValueError(f"unsupported student scope mode: {mode}")
-        if not selected:
-            warnings.append("未选择可用学生。")
-        return selected
-
-    def _score_rates(
-        self,
-        students: list[dict[str, Any]],
-        session_ids: list[int],
-    ) -> dict[str, float | None]:
-        student_id_by_code = {
-            str(item.get("student_code") or ""): str(item["id"])
-            for item in students
-        }
-        totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
-        for session_id in session_ids:
-            for result in self.db.results.get_session_results(session_id):
-                student_id = student_id_by_code.get(str(result.get("student_code") or ""))
-                if student_id is None:
-                    continue
-                totals[student_id][0] += _number(result.get("student_score"))
-                totals[student_id][1] += _number(result.get("total_score"))
-        fallback = {
-            str(item["student_id"]): _number(item.get("avg_score_rate")) / 100
-            for item in self.db.results.get_active_student_score_rates()
-        }
-        return {
-            str(student["id"]): (
-                round(totals[str(student["id"])][0] / totals[str(student["id"])][1], 4)
-                if totals[str(student["id"])][1] > 0
-                else fallback.get(str(student["id"]))
-            )
-            for student in students
-        }
-
 _GRADING_VERSION_DOMAINS = ("results",)
 _QB_VERSION_DOMAINS = ("materials", "training_records")
 # _recent_question_ids also reads training_ops (personalized_paper_items,
@@ -2339,16 +2207,6 @@ def _path_generation(path: Path, domains: tuple[str, ...] = _GRADING_VERSION_DOM
         f"identity:{identity}",
         f"commits:{commit_generation(source)}",
     )
-
-
-def _path_change_signature(path: Path) -> object:
-    """Persisted-entry change marker: every domain version when covered,
-    else the file stamp it replaces."""
-
-    versions = data_versions(Path(path).resolve(strict=False))
-    if versions is not None:
-        return ("dv", tuple(sorted(versions.items())))
-    return database_change_stamp(path)
 
 
 def _dir_generation(path: Path) -> tuple[str, ...]:
@@ -2397,19 +2255,6 @@ def _actionable_reasons(value: object) -> list[str]:
         for item in _unique(part.strip() for part in text.split(";"))
         if item and item not in GENERIC_ERROR_REASONS
     ]
-
-
-def _int_list(value: object) -> list[int]:
-    values = value if isinstance(value, Iterable) and not isinstance(value, (str, bytes, Mapping)) else [value]
-    result: list[int] = []
-    for item in values:
-        try:
-            number = int(item)
-        except (TypeError, ValueError):
-            continue
-        if number not in result:
-            result.append(number)
-    return result
 
 
 def _text_list(value: object) -> list[str]:
@@ -2528,6 +2373,38 @@ def _step_point_observations(projected: Any, step_assessments: object) -> list[d
              "score_weight": score * float(link["weight"]),
              **({"learning_impact": impact} if impact is not None else {})}
             for pid, achieved, score, impact, direct in observed for link in direct]
+
+
+def _targeted_step_records(projected, records):
+    """An explicitly tested action is not incidental to the task.
+
+    Require agreement between the frozen direct target of the whole part and
+    the independent action on the corresponding step. Work on a projection,
+    never the saved judgement or its points.
+    """
+    if not isinstance(records, list):
+        return records
+    direct = (getattr(projected, "source_practice_metadata", None) or {}).get("frozen_step_keys") or {}
+    if not direct:
+        return records
+    covered = {pid for step in projected.steps for pid in step.get("evidence_point_ids") or ()}
+    goals = {key for pid in covered for key in direct.get(pid, ())}
+    if len(goals) != 1 or not all(direct.get(pid) for pid in covered):
+        return records
+    goal, = goals
+    tracked_steps = {(str(step.get("part_id") or ""), str(step["step_id"]))
+                     for step in projected.steps if step.get("step_id") and step.get("evidence_point_ids")}
+    changed = []
+    for record in records:
+        if (isinstance(record, Mapping) and record.get("achievement") == "none"
+                and (str(record.get("part_id") or ""), str(record.get("step_id") or "")) in tracked_steps
+                and record.get("learning_impact") == "local" and not record.get("carried_error_from")
+                and record.get("student_evidence") and record.get("evidence_box")
+                and {c.get("state") for c in record.get("operation_checks") or ()
+                     if isinstance(c, Mapping) and c.get("stable_key") == goal} == {"independent"}):
+            record = {**record, "learning_impact": "method"}
+        changed.append(record)
+    return changed
 
 
 def _local_loss_assessment(projected: Any, records: object, awarded: object) -> dict[str, Any]:

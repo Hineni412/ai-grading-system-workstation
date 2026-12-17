@@ -212,6 +212,14 @@ class LLMGateway:
             payload.pop("extra_headers", None)
             payload.pop("extra_query", None)
             payload.update(payload.pop("extra_body", None) or {})
+        # Durable transports yield before acquiring an execution permit. Only an
+        # actual receipt goes through response validation and usage accounting.
+        receipt = None
+        if external_assistant and (exchange := getattr(client, "exchange", None)) is not None:
+            if should_stop is not None and should_stop():
+                raise LLMRequestDeferred("请求在交付前已停止")
+            receipt = exchange("chat" if protocol == LLMProtocol.CHAT else "responses", payload)
+            logical_request_id = receipt.id
         stop_options = {"should_stop": should_stop} if should_stop is not None else {}
         for retry_index in range(retry_limit + 1):
             request_timeout_seconds = (min(2 * initial_timeout_seconds, REQUEST_TIMEOUT_MAX)
@@ -277,7 +285,9 @@ class LLMGateway:
                 raise
             try:
                 execution_permit.mark_sent()
-                if external_assistant:
+                if receipt is not None:
+                    response = receipt
+                elif external_assistant:
                     tasks = AssistantTasks(assistant_task_root(), wait_seconds=request_timeout_seconds)
                     task_id = tasks.prepare("chat" if protocol == LLMProtocol.CHAT else "responses", payload, logical_request_id)
                     response = tasks.wait(task_id, should_stop=should_stop)

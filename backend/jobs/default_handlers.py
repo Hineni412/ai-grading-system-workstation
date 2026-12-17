@@ -909,6 +909,11 @@ def _build_grading_run_handler(
         requests_per_minute = context.payload.get("requests_per_minute")
         resume_run_id = context.payload.get("resume_run_id")
         supplement_run_id = context.payload.get("supplement_run_id")
+        factory = llm_client_factory
+        if context.payload.get("executor") == "external_agent":
+            from backend.scan_grading.agent_exchange import AgentGradingClient
+
+            factory = AgentGradingClient
         result = grading_runner(
             db=open_grading_repositories(db_path),
             session_id=session_id,
@@ -916,7 +921,7 @@ def _build_grading_run_handler(
             session_work_dir=templates_dir / f"session_{session_id}",
             data_root=data_root,
             question_bank_db_path=question_bank_db_path,
-            llm_client_factory=llm_client_factory,
+            llm_client_factory=factory,
             report=context.report,
             grading_mode=str(context.payload.get("grading_mode") or "ai"),
             scan_batch_id=(

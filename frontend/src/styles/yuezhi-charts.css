@@ -1,0 +1,81 @@
+/* 只改变屏幕读数，保持原图的坐标、题列、点击和打印版。 */
+@media screen {
+  :root {
+    /* 读数沿用说明行，避免浮层挡住相邻题及及格线。 */
+    & .workbench-banner .rate-value {
+      display: inline-block;
+      margin-left: 6px;
+      min-width: 53px;
+      padding: 0 4px;
+      border-radius: 4px;
+      background: var(--color-text-primary);
+      color: var(--color-bg-surface);
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 17px;
+      font-variant-numeric: tabular-nums;
+    }
+    & .workbench-banner .rates .plot button.selected span {
+      z-index: 1;
+      min-width: 18px;
+      color: var(--color-accent-active);
+      background: var(--color-accent-subtle);
+      border-radius: 4px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    & .workbench-banner .rates .plot button:first-child span { left: 0; }
+    & .workbench-banner .rates .plot button:last-child span { right: 0; }
+    & .ce-cell-reading {
+      color: var(--color-accent-active);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    & .ce-numbers > span:last-child {
+      white-space: nowrap;
+      margin-right: -5px;
+      letter-spacing: -0.5px;
+    }
+    & .ce-numbers .ce-active-position,
+    & .standing-plot-axis span:nth-child(2) {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--color-accent-active);
+      line-height: inherit;
+    }
+    & .ce-numbers .ce-active-position {
+      background: var(--color-accent-subtle);
+      border-radius: 3px;
+      line-height: 1.2;
+    }
+    & .ce-numbers button:is(:hover, :focus) {
+      position: relative;
+      background: var(--color-accent);
+      color: var(--color-bg-surface);
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 17px;
+      outline: 1px solid var(--color-accent-active);
+    }
+    & .ce-numbers button.ce-many:is(:hover, :focus),
+    & .ce-numbers .ce-active-position:nth-child(n+10) {
+      font-size: 12px;
+      letter-spacing: -0.5px;
+    }
+    & .standing-plot-sessions .standing-exam-point[aria-pressed=true]:not(.reading-session) {
+      background: transparent;
+      color: var(--color-text-secondary);
+      border-color: transparent;
+    }
+    & .standing-exam-point.reading-session {
+      box-shadow: inset 0 0 0 2px var(--color-accent);
+      background: var(--color-accent-subtle);
+      color: var(--color-accent-active);
+    }
+    & .standing-exam-point.reading-session strong:not(.is-weak),
+    & .standing-exam-readout strong {
+      color: var(--color-accent-active);
+      font-weight: 600;
+    }
+  }
+}

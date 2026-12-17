@@ -14,6 +14,7 @@ const props = defineProps<{
   questionId: string
   questionType?: string | null
   partial: number
+  firstLossTarget?: HTMLElement | null
   students: ResultsCenterStudent[]
   findings: FindingScope | null
   failed: boolean
@@ -80,6 +81,7 @@ watch([() => props.sessionId, () => props.questionId, () => props.students, () =
 </script>
 
 <template>
+  <Teleport :to="firstLossTarget ?? 'body'" :disabled="!firstLossTarget">
   <section v-if="eligible" class="class-analysis__outcome-section" aria-label="首次失分步骤">
     <h3>首次失分步骤</h3>
     <span v-if="loading" class="class-analysis__note">正在核对逐步评分…</span>
@@ -94,6 +96,7 @@ watch([() => props.sessionId, () => props.questionId, () => props.students, () =
       </div>
     </template>
   </section>
+  </Teleport>
   <section v-if="statuses || failed" class="class-analysis__outcome-section" aria-label="作答状态">
     <h3>作答状态</h3>
     <button v-if="failed" class="app-text-action" @click="$emit('retry')">作答状态暂时无法读取，重试</button>

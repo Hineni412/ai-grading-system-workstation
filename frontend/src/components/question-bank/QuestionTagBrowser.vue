@@ -8,6 +8,7 @@ import { computed, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, 
 import { examPickerKey } from '../../composables/useSessionSwitch'
 import { useRoute, useRouter } from 'vue-router'
 import { knowledgeLeafLabel, questionBankApi, type QuestionBankFacets, type QuestionBankFilters, type QuestionSkillIndex } from '../../api/question-bank'
+import { tagFacets } from './entry-reads'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useMasteryOverviewStore } from '../../stores/mastery-overview'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -199,6 +200,7 @@ async function reload() {
   const position = resume
   const query = JSON.stringify(next)
   const changed = lastQuery !== query
+  const initialPage = !lastQuery
   lastQuery = query
   if (position) next.page = position.page
   else if (!changed) next.page = bank.appliedFilters.page ?? 1
@@ -215,7 +217,7 @@ async function reload() {
       resume = undefined
       restoreList(pane, position)
       chapterList()?.scrollTo({ top: position.chapterTop })
-    } else if (changed && !bank.selectedQuestionId && !pane.querySelector('.qb-essay-task-filter[open]')) {
+    } else if (!initialPage && changed && !bank.selectedQuestionId && !pane.querySelector('.qb-essay-task-filter[open]')) {
       pane.scrollTo({ top: 0 })
     }
   }))
@@ -225,7 +227,7 @@ async function reload() {
   facetsPending.value = true
   facetsError.value = ''
   try {
-    const result = await questionBankApi.listFacets(next, controller.signal)
+    const result = tagFacets.take(next) ?? await tagFacets.read(controller.signal, next)
     if (controller.signal.aborted) return
     const names = new Map<string, string>()
     for (const item of result.task_types ?? []) if (item.label) names.set(item.value, item.label)
@@ -438,7 +440,7 @@ onBeforeUnmount(() => {
       <StatePanel v-else-if="bank.listState === 'empty'" compact kind="empty" title="本册还没有可查看的题目">
         <template #actions><AppButton size="small" @click="emit('upload')">上传试卷</AppButton></template>
       </StatePanel>
-      <QuestionLedger v-else selection-in-tray />
+      <QuestionLedger v-else selection-in-tray :first-screen="!position" />
     </main>
   </div>
 </template>

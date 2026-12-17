@@ -25,10 +25,10 @@ import {
 } from './review-rubric-cache'
 import {
   buildStepMarks,
-  draftStepsToScoreMap,
   teacherStepsFor,
   type StepMark,
 } from '../results-center/step-marks'
+import { useStepFocus } from '../results-center/step-focus'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AppButton from '../design-system/AppButton.vue'
@@ -82,34 +82,24 @@ watch([
 const stepMarks = computed<StepMark[]>(() => {
   const it = item.value
   if (!it) return []
-  return buildStepMarks(
-    it,
-    rubric.value,
-    teacherStepsFor(it) ?? draftStepsToScoreMap(currentDraft.value?.stepScores ?? []),
-  )
+  return buildStepMarks(it, rubric.value, teacherStepsFor(it))
 })
 const stepMarkByKey = computed(() => new Map(stepMarks.value.map((m) => [m.key, m])))
-const stepMarkFocusKey = computed(() => {
-  const focus = reviewStore.stepMarkFocus
-  return focus && focus.reviewItemId === item.value?.review_item_id ? focus.stepKey : null
-})
+const { active: stepMarkFocusKey, pinned, hover, select } = useStepFocus()
 const rubricPointsEl = ref<HTMLElement | null>(null)
 function stepMarkFor(point: ReviewRubricPoint): StepMark | undefined {
   return stepMarkByKey.value.get(`${point.part_id}::${point.step_id}`)
 }
 function onStepRowHover(point: ReviewRubricPoint): void {
   const mark = item.value && stepMarkFor(point)
-  if (mark) reviewStore.setStepMarkHover(item.value!.review_item_id, mark.key)
+  if (mark?.box) hover(mark.key)
 }
-function onStepRowLeave(): void {
-  if (item.value) reviewStore.setStepMarkHover(item.value.review_item_id, null)
-}
-watch(stepMarkFocusKey, (key) => {
-  if (!key || reviewStore.stepMarkFocus?.source !== 'click') return
+watch([stepMarkFocusKey, pinned], ([key, fixed]) => {
+  if (!key || !fixed) return
   nextTick(() => {
     rubricPointsEl.value
       ?.querySelector(`[data-step-mark-key="${CSS.escape(key)}"]`)
-      ?.scrollIntoView({ block: 'nearest' })
+      ?.scrollIntoView?.({ block: 'nearest' })
   })
 })
 const rubricTargetKey = computed(() => {
@@ -311,10 +301,12 @@ function onQuickStepBlur(): void {
   activeStepKey.value = ''
 }
 
-function focusQuickInput(partId: string, stepId: string, event: MouseEvent): void {
+function onPointClick(point: ReviewRubricPoint, event: MouseEvent): void {
   if ((event.target as HTMLElement).closest('details, summary, input, button, a')) return
+  const mark = stepMarkFor(point)
+  if (mark?.box) select(mark.key)
   const index = currentDraft.value?.stepScores?.findIndex(
-    (step) => step.partId === partId && step.stepId === stepId,
+    (step) => step.partId === point.part_id && step.stepId === point.step_id,
   ) ?? -1
   quickBar.value?.querySelectorAll<HTMLInputElement>('input')[index]?.focus()
 }
@@ -554,9 +546,9 @@ onBeforeUnmount(() => {
                 :class="{ 'review-rubric-point--active': activeStepKey === `${point.part_id}:${point.step_id}`, 'review-rubric-point--red': stepNeedsReview(item, stepDraft(point.part_id, point.step_id)).red, 'review-rubric-point--linked': stepMarkFocusKey === `${point.part_id}::${point.step_id}` }"
                 :data-step-key="`${point.part_id}:${point.step_id}`"
                 :data-step-mark-key="`${point.part_id}::${point.step_id}`"
-                @click="focusQuickInput(point.part_id, point.step_id, $event); stepMarkFor(point) && item && reviewStore.setStepMarkClick(item.review_item_id, `${point.part_id}::${point.step_id}`)"
+                @click="onPointClick(point, $event)"
                 @mouseenter="onStepRowHover(point)"
-                @mouseleave="onStepRowLeave"
+                @mouseleave="hover(null)"
               >
                 <header class="review-rubric-point__header">
                   <span

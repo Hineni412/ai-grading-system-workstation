@@ -12,16 +12,16 @@
   --td-brand-color-hover: var(--color-accent-hover);
   --td-brand-color-active: var(--color-accent-active);
   --td-brand-color-focus: var(--color-accent-subtle);
-  --td-brand-color-disabled: #c5c5ed;
-  --td-brand-color-1: #efeffc;
+  --td-brand-color-disabled: color-mix(in srgb, var(--color-accent) 30%, white);
+  --td-brand-color-1: var(--color-accent-subtle);
   --td-brand-color-2: #e3e3f8;
   --td-brand-color-3: #d0d0f1;
   --td-brand-color-4: #b3b3e8;
   --td-brand-color-5: #9696e0;
   --td-brand-color-6: #7474d7;
-  --td-brand-color-7: #5151cd;
-  --td-brand-color-8: #4343b8;
-  --td-brand-color-9: #3636a0;
+  --td-brand-color-7: var(--color-accent);
+  --td-brand-color-8: var(--color-accent-hover);
+  --td-brand-color-9: var(--color-accent-active);
   --td-brand-color-10: #29297e;
   --td-success-color: var(--color-success);
   --td-success-color-1: var(--color-success-subtle);
@@ -85,9 +85,15 @@
   border-radius: var(--radius-control);
   font-size: var(--app-control-font-size, var(--font-size-body));
 }
-.app-select .t-input.t-is-focused, .app-autocomplete .t-input.t-is-focused {
-  border-color: var(--color-accent);
-  box-shadow: var(--focus-ring);
+:is(.app-select, .app-autocomplete) .t-input:is(.t-input--focused, .t-is-focused, :focus-within) {
+  border-color: var(--field-focus-border);
+  background-color: var(--field-focus-bg);
+  outline: var(--field-focus-outline, none);
+  outline-offset: -1px;
+  box-shadow: none;
+}
+:is(.app-select, .app-autocomplete) .t-input.t-is-error {
+  border-color: var(--color-danger);
 }
 .app-select .t-input input.t-input__inner, .app-autocomplete .t-input input.t-input__inner {
   min-width: 0;

@@ -3,6 +3,51 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <script>
+      // 先发出本次导航的读取，页面启动后仍要核对已选考试与学期。
+      if (!/^\/design-system\/?$/i.test(location.pathname)) {
+        const link = document.createElement('link')
+        link.rel = 'preload'
+        link.as = 'fetch'
+        link.fetchPriority = 'high'
+        link.crossOrigin = 'anonymous'
+        link.href = '/api/sessions'
+        if (location.pathname === '/' || location.pathname === '/workbench') {
+          let id, volume
+          try {
+            id = Number(localStorage.getItem('ai-grading:selected-session:v1'))
+            volume = localStorage.getItem('ai-grading:curriculum-scope:v1')?.trim()
+          } catch { /* 存储不可用时使用普通的考试列表请求。 */ }
+          if (Number.isSafeInteger(id) && id > 0) {
+            const params = new URLSearchParams({ session_id: String(id) })
+            if (volume) params.set('curriculum_volume_id', volume)
+            params.set('landing', 'true')
+            link.id = 'workbench-initial'
+            link.href = '/api/workbench/initial?' + params
+          } else if (!volume) {
+            // 尚未选择考试时仍然保留空选择，同时读取最近考试。
+            const recent = document.createElement('link')
+            recent.rel = 'preload'
+            recent.as = 'fetch'
+            recent.crossOrigin = 'anonymous'
+            recent.href = '/api/workbench/overview?recent_limit=5&landing=true'
+            document.head.append(recent)
+          }
+        }
+        document.head.append(link)
+        for (const href of [
+          '/api/jobs?status=queued&status=running&status=paused&page_size=50',
+          '/api/question-bank/curriculum?include_knowledge_points=false',
+        ]) {
+          const preload = document.createElement('link')
+          preload.rel = 'preload'
+          preload.as = 'fetch'
+          preload.crossOrigin = 'anonymous'
+          preload.href = href
+          document.head.append(preload)
+        }
+      }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/src/assets/brand-mark.svg" />
     <title>阅知 · 阅卷与教学</title>
   </head>

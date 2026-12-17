@@ -1,0 +1,55 @@
+/* 阅知控件与浮层共用根变量，密度选项仅用于设计系统展示。 */
+:root {
+  --yz-score-full: var(--color-teacher-subtle);
+  --yz-score-partial: var(--color-warning-subtle);
+  --yz-score-zero: var(--color-danger-subtle);
+  --yz-row-height: 40px;
+  --yz-cell-font: var(--font-size-dense);
+  --yz-panel-pad: var(--space-4);
+  --yz-chart-axis: var(--color-text-muted);
+  --yz-chart-grid: var(--color-border-subtle);
+  --yz-chart-peak: var(--color-accent);
+  --yz-chart-bar: var(--color-chart-soft);
+}
+:root:has([data-yz-density="regular"]) {
+  --yz-row-height: 46px;
+  --yz-cell-font: var(--font-size-body);
+  --yz-panel-pad: var(--space-5);
+}
+:root:has([data-yz-density="reading"]) {
+  --yz-row-height: 54px;
+  --yz-cell-font: var(--font-size-question);
+  --yz-panel-pad: var(--space-6);
+}
+
+:root {
+  & .app-button[data-variant="primary"]:not(:disabled) { box-shadow: var(--fx-shadow-primary-rest); }
+  & .app-button[data-variant="primary"]:hover:not(:disabled) { box-shadow: var(--fx-shadow-primary-hover); }
+  & .app-field :is(.app-field__hint, .app-field__error) { font-size: var(--font-size-dense); }
+  & .status-badge.t-tag { border-radius: var(--radius-tag); }
+  & .app-select .t-input, & .app-input:not(:focus):not([aria-invalid="true"]) {
+    border-color: var(--color-border-default);
+  }
+  & .app-select .t-input:focus-within { border-color: var(--field-focus-border); }
+  & .app-dialog, & [data-slot="sheet-content"] { box-shadow: var(--shadow-overlay); }
+  & [data-slot="sheet-content"] { border-radius: var(--radius-overlay) 0 0 var(--radius-overlay); }
+  & .app-dialog__footer { background: var(--color-bg-subtle); }
+  & .app-dialog__title { font-size: var(--font-size-h3); }
+  & .app-segmented { border-radius: var(--radius-control); }
+  & .app-shell .page-header { border-bottom-color: var(--color-border-default); }
+  & .step-progress .is-current { color: var(--color-accent); }
+  & .app-help-tooltip__content { border-radius: var(--radius-control); }
+  & .feedback-banner { border-radius: var(--radius-control); }
+  & .app-table th, & .app-table td { border-inline-start: 0; }
+  & .app-table thead th { border-bottom-width: var(--border-width); }
+  & .app-table thead th:first-child { border-start-start-radius: var(--radius-control); }
+  & .app-table thead th:last-child { border-start-end-radius: var(--radius-control); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: var(--duration-reduced);
+    --duration-base: var(--duration-reduced);
+    --duration-drawer: var(--duration-reduced);
+    --duration-page: var(--duration-reduced);
+  }
+}

@@ -11,7 +11,7 @@ from hashlib import blake2b
 from itertools import chain
 from pathlib import Path
 
-from integration.data_generation import read_live_row, source_file_write_state
+from integration.data_generation import read_live_row, read_live_rows, source_file_write_state
 from question_bank.mastery.current import (
     CURRENT_MASTERY_PARAMETERS, CurrentMastery, CurrentMasteryCalculator, mastery_fit_basis, training_scope,
 )
@@ -22,7 +22,7 @@ from question_bank.stored_json import encode_stored_blob, stored_blob
 _VALUE_PREFIX = b"SMV1\0"
 _KEY_STEP_EVIDENCE = "key-step-evidence-v5:"
 # Bump when the published projections change. Fitting uses the model's formula version.
-_PUBLICATION_VERSION = "semester-mastery-v12"
+_PUBLICATION_VERSION = "semester-mastery-v14"
 _PAGE_PREFIX = b"SMP1\0"
 _SCOPE_FIELD = b'"scope_revision":'
 
@@ -103,9 +103,10 @@ def _key_step_responses(profile, key_step_data, *, header_only=False):
                            for student in key_step_data["students"]],
               "score_profiles": profile["scope"].get("student_score_profiles") or {}}
     traces = key_step_data.get("traces") or {}
+    mastery = key_step_data.get("step_mastery") or {}
     rows = () if header_only else (
-        (sid, (key_step_data["rows"].get(sid, []), traces.get(sid, [])))
-        for sid in key_step_data["rows"].keys() | traces.keys())
+        (sid, (key_step_data["rows"].get(sid, []), traces.get(sid, []), mastery.get(sid, [])))
+        for sid in key_step_data["rows"].keys() | traces.keys() | mastery.keys())
     for student, value in chain((("", header),), rows):
         yield (_KEY_STEP_EVIDENCE + str(student), "key-step-evidence",
                pickle.dumps(value, pickle.HIGHEST_PROTOCOL))
@@ -214,35 +215,64 @@ def _cause_revision(directory: Path) -> str:
     return blake2b(json.dumps(states).encode(), digest_size=16).hexdigest()
 
 
-def source_revision(service, volume_id=None, *, for_display=False) -> str:
-    from integration.diagnosis_profile_service import _QB_VERSION_DOMAINS, _session_error_file_state
+def _database_revision(grading_path, bank_path, *, snapshot=None):
+    from integration.diagnosis_profile_service import _QB_VERSION_DOMAINS
 
-    # Publications survive processes. Read durable domain revisions from the
-    # same pinned connections as the evidence, never a monitor's local commits.
+    # 发布时从已固定的事务读取。浏览名单只需在已有只读连接上核对相同的持久版本。
+    query = "SELECT domain,version FROM data_versions WHERE domain IN (SELECT value FROM json_each(?))"
     identity = []
+    files = []
     with ExitStack() as stack:
         for path, domains, connection in (
-            (service.grading_db_path, ("results",),
-             service.db._connect() if hasattr(service, "db") else None),
-            (service.question_bank_db_path, _QB_VERSION_DOMAINS,
-             getattr(service, "question_bank_connection", None)),
+            (grading_path, ("results",), snapshot.db._connect() if hasattr(snapshot, "db") else None),
+            (bank_path, _QB_VERSION_DOMAINS, getattr(snapshot, "question_bank_connection", None)),
         ):
-            if connection is None:
-                connection = stack.enter_context(closing(sqlite3.connect(
-                    path.resolve().as_uri() + "?mode=ro", uri=True)))
-            elif path == service.grading_db_path:
-                connection = stack.enter_context(closing(connection))
-            versions = dict(connection.execute(
-                "SELECT domain,version FROM data_versions WHERE domain IN "
-                "(SELECT value FROM json_each(?))", (json.dumps(domains),)))
+            params = (json.dumps(domains),)
+            if snapshot is None:
+                versions = dict(read_live_rows(path, query, params))
+            else:
+                if connection is None:
+                    connection = stack.enter_context(closing(sqlite3.connect(
+                        path.resolve().as_uri() + "?mode=ro", uri=True)))
+                elif path == grading_path:
+                    connection = stack.enter_context(closing(connection))
+                versions = dict(connection.execute(query, params))
             identity.append((str(path.resolve()),
                              [(domain, int(versions.get(domain, 0))) for domain in domains]))
-    files = []
-    for path in (service.grading_db_path, service.question_bank_db_path):
-        stat = path.stat()
-        files.append((stat.st_dev, stat.st_ino))
+            stat = path.stat()
+            files.append((stat.st_dev, stat.st_ino))
+    return json.dumps((_PUBLICATION_VERSION, identity, files), separators=(",", ":"))
+
+
+def _observation_matches(raw, database_revision, directory, *, verify_files=False):
+    from integration.diagnosis_profile_service import _session_error_file_state
+
+    try:
+        observed = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(observed, list) or len(observed) != 3 or observed[0] != database_revision:
+        return False
+    if not isinstance(observed[2], dict) or "cause_files" not in observed[2]:
+        return False
+    files = observed[2]["cause_files"]
+    if verify_files:
+        if "portrait_files" not in observed[2]:
+            return False
+        files = chain(files, observed[2]["portrait_files"])
+    else:
+        watched, file_write = source_file_write_state(directory)
+        if watched or file_write is not None:
+            return file_write is None
+    return all(
+        _session_error_file_state(Path(state[0])) == tuple(state)
+        for state in files
+    )
+
+
+def source_revision(service, volume_id=None, *, for_display=False) -> str:
     directory = service.data_root / "reports" / ".class_analysis"
-    database_revision = json.dumps((_PUBLICATION_VERSION, identity, files), separators=(",", ":"))
+    database_revision = _database_revision(service.grading_db_path, service.question_bank_db_path, snapshot=service)
     if volume_id is None:
         return json.dumps((database_revision, _cause_revision(directory)), separators=(",", ":"))
     # Display follows the last classified target. Exact historical reads also
@@ -253,22 +283,8 @@ def source_revision(service, volume_id=None, *, for_display=False) -> str:
         row = connection.execute(
             "SELECT source_revision,observed_revision FROM semester_mastery_updates WHERE volume_id=?",
             (str(volume_id),)).fetchone()
-    if row is not None:
-        if for_display:
-            return str(row[0])
-        try:
-            observed = json.loads(row[1])
-        except (TypeError, ValueError):
-            observed = None
-        if isinstance(observed, list) and observed and observed[0] == database_revision:
-            watched, file_write = source_file_write_state(directory)
-            # Offline readers have no in-process signal. Check only files in
-            # this saved semester target, with no directory enumeration.
-            if len(observed) == 3 and file_write is None and (watched or all(
-                _session_error_file_state(Path(state[0])) == tuple(state)
-                for state in observed[2]["cause_files"]
-            )):
-                return str(row[0])
+    if row is not None and (for_display or _observation_matches(row[1], database_revision, directory)):
+        return str(row[0])
     return json.dumps(("unclassified", database_revision), separators=(",", ":"))
 
 
@@ -279,6 +295,8 @@ def _digest(value):
 
 def _exam_source(service, sid, name, occurred_at):
     """Capture the assessment and display fields consumed by the publication."""
+    from backend.class_analysis import ClassAnalysisStateStore
+
     scores = {str(row["student_id"]): [row["student_score"], row["total_score"]]
               for row in service.db.results.get_session_results(sid, include_raw_json=False)}
     attendance = {str(row["student_id"]): row["attendance_status"]
@@ -293,22 +311,25 @@ def _exam_source(service, sid, name, occurred_at):
         }}
         record["teacher_final"] = row.get("teacher_final_revision") is not None
         assessments[str(row["student_id"])].append(record)
-    projection = service._tag_projections([sid])[sid] if scores else None
+    projection = service._tag_projections([sid], include_learning_features=True)[sid] if scores else None
     students = scores.keys() | attendance.keys() | assessments.keys()
     people = {student: [_digest([scores.get(student), attendance.get(student)]), _digest(assessments.get(student))]
               for student in sorted(students)}
     causes = defaultdict(list)
+    history = None
     if scores:
+        history = (ClassAnalysisStateStore(service.data_root / "reports").load(sid) or {}).get("mechanism_history")
         for (_sid, student, qid), records in sorted(service._error_cause_index([sid]).items()):
             causes[str(student)].append([qid, records])
     availability = sorted(service._compute_assembly_cause_availability_index([sid]).items()) if scores else []
     return [name, occurred_at, bool(scores), _digest(asdict(projection)) if projection else None,
-            people, {student: _digest(rows) for student, rows in causes.items()}, _digest(availability)]
+            people, {student: _digest(rows) for student, rows in causes.items()}, _digest([availability, history])]
 
 
 def semester_source_revisions(service, volumes, previous, observed_revision):
     """Advance a target only for evidence or display inputs that have changed."""
     from integration.diagnosis_profile_service import _session_error_file_state
+    from path_manager import resolve_stored_file_path
     from question_bank.current_knowledge import CurrentKnowledgeResolver
     from question_bank.solution_evidence.evidence_snapshot import snapshot_path
 
@@ -382,13 +403,18 @@ def semester_source_revisions(service, volumes, previous, observed_revision):
                           and len(prior) == 3)
             previous_hints = prior[2] if compatible else {}
             previous_exams = dict(old_source[3]) if compatible else {}
-            exams, hints, cause_files = [], {}, []
+            exams, hints, cause_files, portrait_files = [], {}, [], []
             for sid, name, date, rubric in graded[volume]:
                 cause_file = list(_session_error_file_state(directory / f"{sid}.json"))
                 cause_files.append(cause_file)
                 snapshot_file = snapshot_path(service.data_root / "config" / "uploaded", sid)
+                files = [snapshot_file, service.data_root / "templates" / f"session_{sid}" / "import_context.json"]
+                if rubric:
+                    files.append(resolve_stored_file_path(rubric, data_root=service.data_root))
+                states = [list(_session_error_file_state(path)) for path in files]
+                portrait_files.extend(states)
                 hint = [active_graph, name, date, rubric, grading_versions.get(f"mastery-students:{sid}", 0),
-                        list(_session_error_file_state(snapshot_file)), linked[sid], cause_file]
+                        states, linked[sid], cause_file]
                 key = str(sid)
                 hints[key] = hint
                 inputs = (previous_exams[sid] if sid in previous_exams and hint == previous_hints.get("exams", {}).get(key)
@@ -412,7 +438,7 @@ def semester_source_revisions(service, volumes, previous, observed_revision):
                 separators=(",", ":"))
             classified[volume] = json.dumps(
                 [*global_observation, {"exams": hints, "training": training_hint, "cause_files": cause_files,
-                                       "bank_difficulty": bank_difficulty}],
+                                       "portrait_files": portrait_files, "bank_difficulty": bank_difficulty}],
                 separators=(",", ":"))
         return revisions, classified
 
@@ -540,7 +566,8 @@ class SemesterMasteryStore:
             if row is None or row[0] is None:
                 return None, None
             saved = pickle.loads(stored_blob(row[0]))
-            if saved is None or mastery_fit_basis(saved) != mastery_fit_basis(inputs):
+            if (saved is None or not row[1].startswith('["' + _PUBLICATION_VERSION + '",')
+                    or mastery_fit_basis(saved) != mastery_fit_basis(inputs)):
                 return saved, None
             contexts = _value_contexts(row[5])
             values = {(str(student), str(key)): _read_value(blob, contexts) for student, key, blob in connection.execute(
@@ -686,6 +713,7 @@ class SemesterMasteryStore:
                     (volume_id, json.dumps([_KEY_STEP_EVIDENCE + student for student in sorted(selected)])))}
             metadata["rows"] = {key: value[0] for key, value in packed.items()}
             metadata["traces"] = {key: value[1] for key, value in packed.items()}
+            metadata["step_mastery"] = {key: value[2] for key, value in packed.items() if len(value) > 2}
             return metadata, stale
 
     def read_display_response(self, volume_id, request_key):
@@ -701,6 +729,23 @@ class SemesterMasteryStore:
             return None
         stale = not _matches_target(row, row[5], CURRENT_MASTERY_PARAMETERS.version)
         return _response_body(row[6], row[4]), row[3], stale, row[7]
+
+    def read_standing_portrait(self, grading_path, volume_id, student_id, scope):
+        """The inspector has no stale indicator of its own. Only serve a fully current row."""
+        row = read_live_row(self.db_path,
+            "SELECT u.observed_revision,r.content FROM semester_mastery_publications p "
+            "JOIN semester_mastery_updates u USING(volume_id) JOIN semester_mastery_responses r USING(volume_id) "
+            "WHERE p.volume_id=? AND r.request_key=? AND r.validity=? "
+            "AND p.source_revision=u.source_revision AND p.parameter_version=?",
+            (volume_id, f"standing-portrait:{student_id}", scope, CURRENT_MASTERY_PARAMETERS.version))
+        if row is None:
+            return None
+        revision = _database_revision(Path(grading_path), self.db_path)
+        directory = self.db_path.parent.parent / "reports" / ".class_analysis"
+        # 启动时监听器还在核对各册。逐场比对本册错因文件即可确认当前数据。
+        if not _observation_matches(row[0], revision, directory, verify_files=True):
+            return None
+        return stored_blob(row[1])
 
     def read_response(self, volume_id, request_key, revision, *, allow_stale=True, validity=None):
         """((content, validity), stale) like read/read_profile, or None."""
@@ -836,7 +881,7 @@ class SemesterMasteryStore:
             )
             prefixes, obsolete = None, obsolete_pages
             if changes is not None:
-                prefixes = ["assembly-"]
+                prefixes = ["assembly-", "standing-portrait:"]
                 if not changes.keep_step_rows:
                     prefixes.append(_KEY_STEP_EVIDENCE)
                 obsolete = chain(obsolete_pages, (prefix + sid for sid in changes.removed

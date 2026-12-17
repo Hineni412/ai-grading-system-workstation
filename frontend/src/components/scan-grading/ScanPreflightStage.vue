@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowRight, ChevronLeft, ChevronRight, FolderOpen, Maximize2, Upload } from '@lucide/vue'
+import { ArrowDown, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, CircleCheck, FileText, FolderOpen, Info, Maximize2, Minus, Plus, Search, Upload } from '@lucide/vue'
 import { Checkbox as TCheckbox, Option as TOption } from 'tdesign-vue-next'
 import { vSelectInput } from '../../lib/utils'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
@@ -9,9 +9,12 @@ import AppDialog from '../design-system/AppDialog.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import StatusBadge from '../design-system/StatusBadge.vue'
+import { Input } from '../ui/input'
+import { formatClassName } from '../../utils/class-label'
 import PaperAssignmentTools from '../results-center/PaperAssignmentTools.vue'
 import ScanPaperImage from './ScanPaperImage.vue'
+import ScanPaperHeader from './ScanPaperHeader.vue'
+import { useScanHeaderFrame } from './useScanHeaderFrame'
 import ScanConflictComparison from './ScanConflictComparison.vue'
 import StudentMatchSelect from './StudentMatchSelect.vue'
 import type { ScanStageId } from './scan-stage'
@@ -46,6 +49,7 @@ const {
   pendingCount,
   preflightPageAssignment,
   reviewFilter,
+  reviewSearch,
   selectedRow,
   selectedRowIndex,
   filteredReviewRows,
@@ -65,6 +69,7 @@ const {
   setReviewFilter,
   onReviewListKeydown,
   rowDisplayName,
+  rowStudent,
   rowStatusLabel,
   pendingPickName,
   rowSuggestions,
@@ -78,7 +83,6 @@ const {
   submitDecisions,
   saveDecision,
   conflictMessages,
-  classEvidence,
   transferMatch,
   keepConflictTarget,
   openViewer,
@@ -92,6 +96,38 @@ const batchOpen = ref(false)
 const mountedSession = store.sessionId
 const reviewList = ref<HTMLElement>()
 const reviewDetail = ref<HTMLElement>()
+const canvas = ref<HTMLElement>()
+const zoom = ref(100)
+const headerFrame = useScanHeaderFrame(() => reviewRows.value.length ? store.sessionId : null)
+const hasQuery = computed(() => Boolean(reviewSearch.value.trim()))
+const detectedName = computed(() => {
+  const row = selectedRow.value
+  if (!row) return ''
+  const name = itemText(row.item, 'detected_name')
+  return name.replace(/\s/g, '') === rowDisplayName(row).replace(/\s/g, '') ? '' : name
+})
+const checked = computed(() => store.preflight && store.matchReady && !pendingCount.value
+  && !store.preflight.summary.conflicting_papers && !store.replacementBatch && !preflightActive.value && !inputChanged.value)
+
+const sourcePage = computed(() => {
+  if (!selectedRow.value) return ''
+  const label = itemSourceLabel(selectedRow.value.item)
+  // 来源页按正、反面排序，扫描文件里可能是倒序页码。
+  return label.replace(/第\s*(\d+)\s*-\s*(\d+)\s*页$/, detailSide.value === 'front' ? '第 $1 页' : '第 $2 页')
+})
+function focusSelection(event: KeyboardEvent) {
+  if (!event.isComposing) reviewList.value?.querySelector<HTMLElement>('[aria-current="true"]')?.focus()
+}
+async function setZoom(next: number) {
+  const area = canvas.value
+  if (!area) return
+  const factor = next / zoom.value
+  const left = (area.scrollLeft + area.clientWidth / 2) * factor - area.clientWidth / 2
+  const top = area.scrollTop * factor
+  zoom.value = next
+  await nextTick()
+  area.scrollTo({ left, top })
+}
 const hasEditableRows = computed(() => reviewRows.value.some(row =>
   row.item.back_media_url && !row.item.assignment_locked && row.item.assignment_paper_id == null))
 
@@ -105,19 +141,21 @@ function revealSelection(): void {
   if (row.top < bounds.top + padding) list.scrollTop += row.top - bounds.top - padding
   else if (row.bottom > bounds.bottom) list.scrollTop += row.bottom - bounds.bottom
 }
-watch([reviewFilter, () => selectedRow.value?.key], ([, key], [, previous]) => {
+watch([reviewFilter, () => selectedRow.value?.key, reviewSearch], ([, key], [, previous]) => {
   revealSelection()
   if (key !== previous && reviewDetail.value) reviewDetail.value.scrollTop = 0
 }, { flush: 'post' })
+watch(detailImageUrl, () => canvas.value?.scrollTo(0, 0), { flush: 'post' })
+watch(() => store.sessionId, () => { zoom.value = 100 })
 onMounted(() => {
   if (reviewList.value) reviewList.value.scrollTop = scrollPosition.list
-  if (reviewDetail.value) reviewDetail.value.scrollTop = scrollPosition.detail
+  if (canvas.value) canvas.value.scrollTop = scrollPosition.detail
   revealSelection()
 })
 onBeforeUnmount(() => {
   if (mountedSession !== store.sessionId) return
   scrollPosition.list = reviewList.value?.scrollTop ?? 0
-  scrollPosition.detail = reviewDetail.value?.scrollTop ?? 0
+  scrollPosition.detail = canvas.value?.scrollTop ?? 0
 })
 const batchTab = ref<'overview' | 'files'>('overview')
 const appendInput = ref<HTMLInputElement>()
@@ -171,10 +209,11 @@ function selectStage(id: ScanStageId): void {
 </script>
 
 <template>
-  <section class="scan-stage" aria-labelledby="prepare-title">
+  <section class="scan-stage scan-preflight" aria-labelledby="prepare-title">
     <div class="scan-stage__heading">
-      <div>
+      <div class="scan-preflight__summary">
         <h2 id="prepare-title">
+          <CircleCheck v-if="checked" :size="28" aria-hidden="true" />
           <template v-if="store.preflight && !store.replacementBatch && !preflightActive && !inputChanged">
             {{ store.preflight.summary.conflicting_papers ? '先核对答卷归属冲突'
               : pendingCount ? '还有 ' + pendingCount + ' 份答卷待核对'
@@ -191,6 +230,9 @@ function selectStage(id: ScanStageId): void {
           <span v-if="pendingCount" class="scan-stats__warn">{{ store.matchReady ? '可稍后处理' : '待核对' }} <strong>{{ pendingCount }}</strong> 份</span>
           <span v-if="selectedMatches.length">已选未保存 <strong>{{ selectedMatches.length }}</strong> 份</span>
         </div>
+        <span v-if="checked && store.uploadBlocker && !store.replacementRecovery" class="scan-preflight__notice" role="status">
+          <Info :size="15" aria-hidden="true" />{{ store.uploadBlocker }}
+        </span>
       </div>
       <div class="scan-stage__side">
         <AppButton v-if="showBatch" ref="batchTrigger" size="small" aria-haspopup="dialog"
@@ -213,7 +255,7 @@ function selectStage(id: ScanStageId): void {
       :action-label="store.busyAction ? undefined : '刷新工作区'"
       @action="store.refreshPreflight"
     />
-    <p v-else-if="store.uploadBlocker && !preflightActive" class="scan-warning app-notice" role="status">{{ store.uploadBlocker }}</p>
+    <p v-else-if="store.uploadBlocker && !preflightActive && !checked" class="scan-warning app-notice" role="status">{{ store.uploadBlocker }}</p>
     <label v-if="!uploadFrozen" class="scan-drop" :data-disabled="!store.canUploadAction(store.draftUploadAction)">
       <input class="sr-only" type="file" multiple accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
         :disabled="!store.canUploadAction(store.draftUploadAction)" @change="chooseFiles">
@@ -298,8 +340,13 @@ function selectStage(id: ScanStageId): void {
                 :label="`${filter.label} · ${reviewCounts[filter.key]} ${filter.key === 'auto' || filter.key === 'discarded' ? '份' : '项'}`" />
             </AppSelect>
           </div>
+          <div class="scan-review-search">
+            <Search :size="15" aria-hidden="true" />
+            <Input v-model="reviewSearch" type="search" placeholder="姓名、学号或班级" aria-label="搜索当前列表答卷"
+              autocomplete="off" @keydown.enter="focusSelection" @keydown.down="focusSelection" @keydown.esc="reviewSearch = ''" />
+          </div>
           <div ref="reviewList" class="scan-review-list" @keydown="onReviewListKeydown">
-            <template v-for="entry in reviewListItems" :key="entry.key">
+            <template v-for="(entry, index) in reviewListItems" :key="entry.key">
               <div v-if="entry.type === 'subheader'" class="scan-review-subheader">{{ entry.text }}</div>
               <button
                 v-else-if="entry.row" type="button" class="scan-review-item"
@@ -309,9 +356,14 @@ function selectStage(id: ScanStageId): void {
                 :aria-current="selectedRow?.key === entry.row.key ? 'true' : undefined"
                 @click="selectRow(entry.row)"
               >
+                <span v-if="reviewFilter !== 'todo'" class="scan-review-item__number">{{ String(index + 1).padStart(2, '0') }}</span>
                 <span class="scan-review-item__line">
                   <strong>{{ rowDisplayName(entry.row) }}</strong>
-                  <span class="scan-review-item__tag" :data-kind="entry.row.item.discarded ? 'discarded' : entry.row.bucket">{{ rowStatusLabel(entry.row) }}</span>
+                  <span v-if="(reviewFilter === 'done' || reviewFilter === 'auto') && rowStudent(entry.row)" class="scan-review-item__class"
+                    :title="formatClassName(rowStudent(entry.row)?.class_name)">
+                    {{ formatClassName(rowStudent(entry.row)?.class_name) }}
+                  </span>
+                  <span v-else class="scan-review-item__tag" :data-kind="entry.row.item.discarded ? 'discarded' : entry.row.bucket">{{ rowStatusLabel(entry.row) }}</span>
                 </span>
                 <span class="scan-review-item__meta-line">
                   <small class="scan-review-item__meta">
@@ -322,7 +374,7 @@ function selectStage(id: ScanStageId): void {
               </button>
             </template>
           </div>
-          <div v-if="hasEditableRows || decisionNotice || savingDecisionCount" class="scan-review-footer">
+          <div class="scan-review-footer">
             <div v-if="hasEditableRows" class="scan-match-actions">
               <AppButton variant="secondary" size="small" data-match-selected
                 :loading="store.busyAction === 'decisions'" loading-label="正在保存匹配结果"
@@ -335,52 +387,47 @@ function selectStage(id: ScanStageId): void {
               <p v-if="savingDecisionCount" class="scan-decision-state" role="status">正在保存 {{ savingDecisionCount }} 项，请稍候…</p>
               <p v-else-if="decisionNotice" data-match-result :class="decisionFailed ? 'scan-match-conflict' : 'scan-decision-state'" :role="decisionFailed ? 'alert' : 'status'">{{ decisionNotice }}</p>
               <p v-else-if="selectedMatches.length" role="status">已选 {{ selectedMatches.length }} 份，尚未保存。</p>
-              <p v-else>在列表用 ↑ ↓ 切换答卷</p>
+              <p v-else class="scan-review-count">
+                <span>{{ hasQuery ? '找到' : '共' }} {{ filteredReviewRows.length }} 份</span>
+                <kbd><ArrowUp :size="12" /></kbd><kbd><ArrowDown :size="12" /></kbd> 切换答卷
+              </p>
             </div>
           </div>
         </nav>
         <section ref="reviewDetail" class="scan-review-detail" aria-label="当前答卷">
           <template v-if="selectedRow">
-            <header class="scan-review-detail__header">
-              <div class="scan-review-detail__title">
-                <h3 aria-live="polite">{{ rowDisplayName(selectedRow) }}
-                  <StatusBadge :label="rowStatusLabel(selectedRow)"
-                    :tone="selectedRow.bucket === 'conflict' ? 'danger' : selectedRow.bucket === 'unmatched' ? 'warning' : 'neutral'" />
-                </h3>
-                <small :title="itemText(selectedRow.item, 'source_label') || undefined">
-                  {{ itemSourceLabel(selectedRow.item) || (selectedRow.targetType === 'group' ? '答卷' : '异常答卷') }}<template v-if="selectedRow.targetType === 'group' && !selectedRow.item.assignment_locked"> · {{ matchMethodLabel(selectedRow.item) }}</template>
-                </small>
-              </div>
-              <div v-if="selectedPaperId !== null" class="scan-review-detail__pager">
+            <ScanPaperHeader :key="selectedRow.key + ':' + selectedRow.item.front_media_url" :row="selectedRow"
+              :student="rowStudent(selectedRow)" :name="rowDisplayName(selectedRow)" :status="rowStatusLabel(selectedRow)"
+              :frame="headerFrame" :session-id="store.sessionId">
+              <template v-if="selectedPaperId !== null">
                 <AppButton v-if="selectedRow.item.discarded" size="small" :disabled="assignmentDisabled" @click="changeDisposition(false)">恢复为待认领</AppButton>
                 <template v-else>
                   <AppButton size="small" :disabled="assignmentDisabled" @click="assignmentTools?.openPending(selectedPaperId)">认领答卷</AppButton>
                   <AppButton variant="ghost" class="is-danger" size="small" :disabled="assignmentDisabled" @click="changeDisposition(true)">弃用答卷</AppButton>
                 </template>
-              </div>
-            </header>
+              </template>
+            </ScanPaperHeader>
             <div v-if="selectedPaperId !== null" class="scan-review-detail__summary">
               {{ selectedRow.item.discarded ? '原卷、逐题批改和教师确认分已保留。' : '已解除错误关联，当前未计入学生成绩或学情。' }}
             </div>
             <div v-else class="scan-review-detail__decision">
               <div class="scan-review-detail__messages">
-                <small v-if="selectedRow.item.detected_name && selectedRow.item.detected_name !== rowDisplayName(selectedRow)">识别姓名：{{ selectedRow.item.detected_name }}</small>
+                <small v-if="detectedName">识别姓名：{{ detectedName }}</small>
                 <small v-if="selectedRow.item.issue_type === 'ambiguous_name'">名单中有重名，请按学号和班级选择。</small>
                 <small v-if="selectedRow.targetType === 'issue' && !selectedRow.item.back_media_url" class="scan-match-conflict">
                   {{ itemText(selectedRow.item, 'message') || '请核对原卷页码，补齐答卷后重新预检。' }}
                 </small>
-                <small v-if="classEvidence(selectedRow.item, selectedRow.targetType)">{{ classEvidence(selectedRow.item, selectedRow.targetType) }}</small>
                 <small v-if="conflictMessages(selectedRow.targetType, String(selectedRow.item.id))" class="scan-match-conflict">{{ conflictMessages(selectedRow.targetType, String(selectedRow.item.id)) }}</small>
                 <small v-else-if="selectedRow.targetType === 'group' && !selectedRow.item.assignment_locked && !decisionFor('group', String(selectedRow.item.id))" class="scan-decision-state">
                   {{ selectedRow.item.student_id == null ? '请按学号和班级确认学生。' : '已自动匹配，如有误可更正。' }}
                 </small>
-                <small v-if="decisionFor(selectedRow.targetType, String(selectedRow.item.id))"
+                <small v-if="!selectedRow.item.assignment_locked && decisionFor(selectedRow.targetType, String(selectedRow.item.id))"
                   :data-saved-decision="selectedRow.key" class="scan-decision-state">
                   {{ decisionStatus(decisionFor(selectedRow.targetType, String(selectedRow.item.id))) }}
                 </small>
               </div>
               <ScanConflictComparison v-if="selectedConflict && selectedConflict.card.targets.length > 1 && store.sessionId"
-                :session-id="store.sessionId" :conflict="selectedConflict" :disabled="assignmentDisabled"
+                :frame="headerFrame" :conflict="selectedConflict" :disabled="assignmentDisabled"
                 @jump="jumpToRow"
                 @view="target => target.item && openViewer(target.targetType, target.item, 'front')"
                 @keep="target => selectedConflict && keepConflictTarget(selectedConflict.card, target)" />
@@ -395,11 +442,7 @@ function selectStage(id: ScanStageId): void {
                   @click="applySuggestion(selectedRow, suggestion)"
                 >{{ suggestionLabel(suggestion) }}</button>
               </div>
-              <p v-if="selectedRow.item.assignment_locked" class="scan-decision-state">
-                {{ selectedRow.item.unclaimed ? '这份答卷已解除学生关联，原卷和批改结果保留待认领。' : '这份答卷已有批改结果。' }}
-                <RouterLink :to="{ path: '/results', query: { session: String(store.sessionId), tab: 'details' } }">到成绩中心调整归属</RouterLink>
-              </p>
-              <div v-else class="scan-review-detail__controls">
+              <div v-if="!selectedRow.item.assignment_locked" class="scan-review-detail__controls">
                 <StudentMatchSelect
                   v-if="selectedRow.item.back_media_url"
                   :key="selectedRow.key"
@@ -432,33 +475,44 @@ function selectStage(id: ScanStageId): void {
             </div>
             <div class="scan-review-detail__image">
               <div class="scan-review-detail__toolbar">
-                <strong>原卷预览 <span v-if="filteredReviewRows.length > 1" class="scan-paper-index">{{ selectedRowIndex + 1 }} / {{ filteredReviewRows.length }}</span></strong>
+                <div class="scan-review-source">
+                  <strong>原卷预览</strong>
+                  <FileText v-if="sourcePage" :size="15" aria-hidden="true" />
+                  <span :title="itemSourceLabel(selectedRow.item)">{{ sourcePage }}</span>
+                </div>
                 <div class="scan-review-detail__pager">
-                  <template v-if="filteredReviewRows.length > 1">
-                    <AppIconButton label="上一份" size="small" :disabled="selectedRowIndex <= 0" @click="stepRow(-1)">
-                      <ChevronLeft aria-hidden="true" :size="16" />
-                    </AppIconButton>
-                    <AppIconButton label="下一份" size="small" :disabled="selectedRowIndex < 0 || selectedRowIndex >= filteredReviewRows.length - 1" @click="stepRow(1)">
-                      <ChevronRight aria-hidden="true" :size="16" />
-                    </AppIconButton>
-                  </template>
+                  <div class="scan-paper-index">
+                    <AppIconButton label="上一份" size="small" :icon="ChevronLeft" :disabled="selectedRowIndex <= 0" @click="stepRow(-1)" />
+                    <span>{{ selectedRowIndex + 1 }} / {{ filteredReviewRows.length }}</span>
+                    <AppIconButton label="下一份" size="small" :icon="ChevronRight" :disabled="selectedRowIndex >= filteredReviewRows.length - 1" @click="stepRow(1)" />
+                  </div>
                   <div v-if="selectedRow.item.back_media_url" class="app-segmented" role="group" aria-label="正反面">
                     <button type="button" :aria-pressed="detailSide === 'front'" @click="detailSide = 'front'">正面</button>
                     <button type="button" :aria-pressed="detailSide === 'back'" @click="detailSide = 'back'">反面</button>
+                  </div>
+                  <div v-if="detailImageUrl" class="scan-paper-zoom">
+                    <AppIconButton label="缩小" :icon="Minus" size="small" :disabled="zoom <= 50" @click="setZoom(zoom - 10)" />
+                    <button type="button" class="scan-paper-zoom__reset" title="恢复原卷宽度" aria-label="恢复原卷宽度" @click="setZoom(100)">{{ zoom }}%</button>
+                    <AppIconButton label="放大" :icon="Plus" size="small" :disabled="zoom >= 200" @click="setZoom(zoom + 10)" />
                   </div>
                   <AppIconButton label="全屏查看" :icon="Maximize2" size="small" aria-haspopup="dialog" :disabled="!selectedRow.item.front_media_url"
                     @click="openViewer(selectedRow.targetType, selectedRow.item, detailSide)" />
                 </div>
               </div>
-              <ScanPaperImage
-                v-if="detailImageUrl"
-                :key="detailImageUrl"
-                :src="detailImageUrl"
-                :alt="`${itemSourceLabel(selectedRow.item) || '答卷'}${selectedRow.item.back_media_url ? (detailSide === 'front' ? '正面' : '反面') : ''}`"
-              />
-              <p v-else class="scan-review-detail__missing">暂无{{ detailSide === 'front' ? '正面' : '反面' }}图片</p>
+              <div ref="canvas" class="scan-review-canvas" tabindex="0" role="region" aria-label="原卷预览">
+                <ScanPaperImage
+                  v-if="detailImageUrl"
+                  :key="detailImageUrl" :zoom="zoom / 100"
+                  :src="detailImageUrl"
+                  :alt="`${itemSourceLabel(selectedRow.item) || '答卷'}${selectedRow.item.back_media_url ? (detailSide === 'front' ? '正面' : '反面') : ''}`"
+                />
+                <p v-else class="scan-review-detail__missing">暂无{{ detailSide === 'front' ? '正面' : '反面' }}图片</p>
+              </div>
             </div>
           </template>
+          <StatePanel v-else-if="hasQuery" compact kind="empty" title="当前列表没有符合条件的答卷">
+            <template #actions><AppButton size="small" @click="reviewSearch = ''">清空搜索</AppButton></template>
+          </StatePanel>
           <StatePanel v-else compact kind="empty" class="scan-review-detail__empty"
             :title="reviewFilter === 'todo' ? '当前没有需处理的答卷' : '当前筛选下没有答卷'">
             <template #actions>

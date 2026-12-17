@@ -1,4 +1,6 @@
 .workbench-view { min-width: 0; --workbench-gutter: clamp(16px, 2vw, 32px); --page-inset-x: var(--workbench-gutter); }
+.workbench-view.page-enter-from { opacity: 1; }
+.workbench-view.page-enter-active { transition: none; }
 .workbench-content { container-type: inline-size; padding: var(--page-inset-top) var(--page-inset-x) var(--space-4); }
 .workbench-content :is(button, [tabindex]) { scroll-margin-block-start: calc(var(--page-header-height) + var(--space-3)); }
 .workbench-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3) var(--space-4); }

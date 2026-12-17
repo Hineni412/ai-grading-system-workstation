@@ -212,16 +212,17 @@ def build_session_step_diagnosis(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
     assessment_rows=None, use_saved_step_history: bool = False,
-    question_projection=None,
+    question_projection=None, cause_sources=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
 
-    if assessment_rows is not None or question_projection is not None:
+    if assessment_rows is not None or question_projection is not None or cause_sources is not None:
         return _build_session_step_diagnosis_uncached(
             db, session_id, student_ids=student_ids, question_bank_path=question_bank_path,
             include_patterns=include_patterns, assessment_rows=assessment_rows,
-            use_saved_step_history=use_saved_step_history, question_projection=question_projection)
+            use_saved_step_history=use_saved_step_history, question_projection=question_projection,
+            cause_sources=cause_sources)
     bank_source = question_bank_path or question_bank_db_path(Path(db.db_path))
     try:
         normalized_student_ids = tuple(int(value) for value in student_ids)
@@ -437,7 +438,7 @@ def _saved_item_points(bank, session_id, cutoff, item, question, old_part):
              for step in steps])
 
 
-def _saved_step_history(grading, bank, session, root, rubric, items, rows, *, individual_pages):
+def _saved_step_history(grading, bank, session, root, rubric, items, rows, *, individual_pages, cause_sources=None):
     """Recover legacy scan step identities for the on-screen diagnosis."""
     raw_path = session.get("rubric_path")
     if not raw_path:
@@ -475,6 +476,8 @@ def _saved_step_history(grading, bank, session, root, rubric, items, rows, *, in
             continue
         archive = {}
         if source is not None:
+            if cause_sources is not None:
+                cause_sources.setdefault("files", {})[source[0]] = file_state(source[0])
             try:
                 payload = json.loads(source[0].read_text(encoding="utf-8"))
                 if isinstance(payload, Mapping):
@@ -525,7 +528,7 @@ def _build_session_step_diagnosis_uncached(
     db, session_id: int, *, student_ids: Sequence[int],
     question_bank_path: Path | None = None, include_patterns: bool = False,
     assessment_rows=None, use_saved_step_history: bool = False,
-    question_projection=None,
+    question_projection=None, cause_sources=None,
 ) -> SessionStepDiagnosis:
     """Current exam display only. No mastery updates, model calls or saved state."""
     from backend.session_analysis import question_bank_db_path
@@ -565,6 +568,11 @@ def _build_session_step_diagnosis_uncached(
         items = {item.item_ref: item for item in projection.items
                  if question_types.get(item.parent_ref) not in OBJECTIVE_TYPES}
         active_sk, replacements, active_release_id = _release_skill_key_rules(bank)
+        if cause_sources is not None:
+            # Private provenance stays out of the grade report and its shared cache.
+            cause_sources.update(active=active_sk, replacements=replacements, records={},
+                                 versions={str(q.get("question_id")): q.get("source_evidence_version_id")
+                                           for q in rubric.get("questions") or ()})
 
         def frozen_skill_keys(frozen: dict[str, Any], pid: str) -> list[str]:
             return _resolved_skill_keys((frozen.get("links") or {}).get(pid, ()), active_sk, replacements)
@@ -699,7 +707,7 @@ def _build_session_step_diagnosis_uncached(
                 )
             } if locked_details else {}
             history = (_saved_step_history(grading, bank, session, root, rubric, items, rows,
-                                           individual_pages=assessment_rows is not None)
+                                           individual_pages=assessment_rows is not None, cause_sources=cause_sources)
                        if use_saved_step_history else {})
         result.changed_step_questions = {ref for _, ref in history}
         buckets = defaultdict(lambda: defaultdict(set))
@@ -778,6 +786,23 @@ def _build_session_step_diagnosis_uncached(
                 if source in {"ai", "teacher_confirmed_ai"} and ai_record is not None:
                     brief = str(ai_record.get("brief") or "").strip()
                 record = by_step.get(sid) or {}
+                if cause_sources is not None:
+                    frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
+                    current = next(s for s in item.steps if str(s["step_id"]) == display_id)
+                    points = current.get("evidence_point_ids") or ()
+                    version = frozen.get("source_evidence_version_id")
+                    expected = cause_sources["versions"].get(item.parent_ref)
+                    valid = bool(frozen.get("usable") and version and (not expected or expected == version)
+                                 and points and all(p in item.evidence_points for p in points))
+                    direct = {link.get("stable_key") or link.get("term_id") for p in points
+                              for link in (frozen.get("links") or {}).get(str(p), ())
+                              if link.get("role") == "direct" and link.get("resolution_status") == "resolved"}
+                    cause_sources["records"][student_id, qid, display_id] = dict(
+                        record=record, original=sid, valid=valid, single=item.is_single_result, direct=direct,
+                        points=points, version=version, part=step_parts.get(sid, ""),
+                        remapped=display_ids is not None,
+                        refs=[item.evidence_points[p].get("answer_anchor") for p in points
+                              if valid and item.evidence_points[p].get("answer_anchor")])
                 entries.append({"step_id": display_id, "goal": step_info["goal"], "state": status,
                     "key_steps": step_info["key_steps"],
                     "mechanism": record.get("mechanism"),
@@ -786,12 +811,27 @@ def _build_session_step_diagnosis_uncached(
                     "max_score": assessed_scores[sid],
                     "score_awarded": record.get("score_awarded"),
                     "brief": brief})
-                if status == "independent" and (
-                    record.get("carried_error_from") or record.get("learning_impact") == "unknown"
-                    or (source == "ai" and state.get("need_review"))
-                    or (teacher is None and state.get("answer_discarded_by_smudge"))
-                ):
+                # Preserve verified actions separately from the awarded step. A teacher
+                # step replaces the AI judgement, including its operation annotations.
+                if (record.get("carried_error_from") or record.get("achievement") == "uncertain"
+                        or (status == "independent" and record.get("learning_impact") == "unknown")
+                        or (teacher is None and any(state.get(flag) for flag in (
+                            "need_review", "needs_human_review", "answer_only_correct",
+                            "answer_discarded_by_smudge", "prompt_injection_detected")))):
                     entries[-1]["process_unconfirmed"] = True
+                if not entries[-1].get("process_unconfirmed") and status in {"independent", "met"}:
+                    entries[-1]["operation_checks"] = record.get("operation_checks") or []
+                    entries[-1]["teacher_step"] = source == "teacher"
+                    entries[-1]["explicit_step"] = (
+                        not item.is_single_result and len(step_info["key_steps"]) == 1
+                        and record.get("achievement") in {"full", "none"}
+                        and (source == "teacher" or bool(str(record.get("student_evidence") or "").strip())))
+                    if entries[-1]["explicit_step"] and status == "met" and source != "teacher":
+                        from question_bank.taxonomy.step_observation import release_step_index, shows_action
+                        key = step_info["key_steps"][0]["key"]
+                        entries[-1]["explicit_step"] = shows_action(
+                            release_step_index(knowledge), key, record["student_evidence"])
+                    entries[-1]["learning_impact"] = record.get("learning_impact")
                 for target in step_info["key_steps"]:
                     bucket = buckets[target["key"]]
                     bucket[status].add(student_id)
@@ -805,7 +845,9 @@ def _build_session_step_diagnosis_uncached(
             if source == "teacher_confirmed_ai":
                 result.summary["confirmed_ai_rows"] += 1
             observed_students.add(student_id)
-            student_items[qid] = {"availability": "available", "scope": "key_steps", "source": source, "steps": entries}
+            student_items[qid] = {"availability": "available", "scope": "key_steps", "source": source,
+                                  "type_keys": [k for k in item.tags.get("knowledge_point", ()) if is_type_key(k)],
+                                  "steps": entries}
         result.summary["students"] = len(observed_students)
         for key, bucket in buckets.items():
             if not bucket["observed"]:
@@ -885,7 +927,7 @@ def collect_student_key_step_repeats(
     diagnoses: Sequence[SessionStepDiagnosis], student_id: int,
 ) -> dict[str, list[dict[str, Any]]]:
     """Aggregate one student's repeated key-step losses without changing scoring state."""
-    from backend.step_trace import trace_targets
+    from backend.step_trace import trace_outcomes
 
     stats: dict[str, dict[str, Any]] = {}
     for diagnosis in diagnoses:
@@ -894,7 +936,7 @@ def collect_student_key_step_repeats(
                 state = str(step.get("state") or "")
                 if state not in {"independent", "met", "carried", "blank", "uncertain"}:
                     continue
-                for target in trace_targets(step):
+                for target, state in trace_outcomes(step):
                     key = str(target.get("key") or "")
                     if not key.startswith("sk_"):
                         continue

@@ -15,6 +15,7 @@ withDefaults(defineProps<{
 }>(), {
   pressed: null,
   label: '加入试卷篮',
+  variant: 'secondary',
 })
 </script>
 
@@ -32,8 +33,9 @@ withDefaults(defineProps<{
 </template>
 
 <style scoped>
-.question-basket-button.app-icon-button[aria-pressed='true'] {
+.question-basket-button.app-icon-button[data-variant][aria-pressed='true'] {
   color: var(--color-accent);
+  border-color: var(--color-accent);
   background: var(--color-accent-subtle);
 }
 </style>

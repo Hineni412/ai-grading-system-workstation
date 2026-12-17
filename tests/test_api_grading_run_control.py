@@ -1193,7 +1193,7 @@ def _check_model_alternatives_against_canonical_answer():
     from copy import deepcopy
 
     from backend.config_generation.normalization import normalize_new_generated_config_payload
-    from backend.scan_grading.assistant_grading import _objective_record
+    from backend.scan_grading.answer_normalizer import match_fill_blank_answer
     from backend.scan_grading.objective_batch_recognition_service import build_objective_question_specs
 
     generated_config = {
@@ -1233,10 +1233,8 @@ def _check_model_alternatives_against_canonical_answer():
         grading_step = by_id["Q1"].rubric["parts"][0]["steps"][0]
         assert grading_step["equivalent_rules"] == ["4/2=x"]
         for qid, recognized, expected_score in expected:
-            item = {"recognized_answer": recognized, "answer_state": "clear", "confidence": 1,
-                    "candidate_readings": []}
-            grade = _objective_record(item, by_id[qid], "TEST-objective", {"solution_variable": ""})
-            assert grade["score_awarded"] == expected_score, (qid, recognized, by_id[qid].standard_answer)
+            matched = match_fill_blank_answer(recognized, by_id[qid].standard_answer)["matched"]
+            assert bool(matched) == bool(expected_score), (qid, recognized, by_id[qid].standard_answer)
 
 
 def _check_system_solution_grading():
@@ -1532,6 +1530,308 @@ def _check_system_solution_grading():
     assert assess_writing(application, partial, 3, rubric_steps=parallel) == (0, [], [])
 
 
+def _check_step_selection():
+    from backend.scan_grading.ai_batch_grading_service import MajorQuestionSpec
+    from backend.scan_grading.compact_grading_prompt import compact_plan
+    from backend.scan_grading.operation_evidence import retain_operations
+    from question_bank.taxonomy.key_step_aspects import ASPECTS, match_aspect
+    from question_bank.taxonomy.key_step_matching import StepIndex, public_index
+
+    prefix = "sk_bnu24_math_"
+
+    def select(text, *, index=None, tags=None):
+        spec = MajorQuestionSpec("Q", ["Q"], {"stem_summary": text}, {}, 1)
+        plan = compact_plan(spec, tags, index=index)
+        assert len(plan.operations) == len(set(plan.operations)) <= 8
+        return {key.removeprefix(prefix) for key in plan.operations}
+
+    for task, expected in (
+        ("区分样本与总体，判断抽样代表性", "g7_upper_6_2_971"),
+        ("树状图求两次抽取的概率", "g7_lower_3_3_101"),
+        ("用尺规作线段的垂直平分线", "g7_lower_5_2_201"),
+        ("两种票价和总收入，列出等量关系", "g8_upper_5_3_201"),
+        ("根据图像求一次函数的解析式", "g8_upper_4_3_206"),
+        ("用样本估计总体人数", "g8_upper_6_3_203"),
+        ("解分式方程并排除增根", "g8_lower_5_3_902"),
+        ("不等式两边同除以负数", "g8_lower_2_1_901"),
+        ("用配方法求抛物线的顶点", "g9_upper_5_2_901"),
+        ("说明为什么这条直线是圆的切线", "g9_lower_3_3_903"),
+    ):
+        assert expected in select(task)
+    forward = select("已知两直线平行，证明同位角相等")
+    reverse = select("根据角的关系证明两直线互相平行")
+    assert "g7_lower_2_3_101" in forward and "g8_upper_7_3_201" not in forward
+    assert "g8_upper_7_3_201" in reverse and "g7_lower_2_3_101" not in reverse
+    assert "g8_upper_4_3_206" not in select("用待定系数法求二次函数解析式")
+    assert "g7_lower_5_2_103" not in select("尺规作线段垂直平分线")
+    assert not select("独立完成下列问题", tags={"Q": {"error_type": ["移项"], "prerequisite": ["去分母"]}})
+    index = public_index()
+    extra = prefix + "g8_lower_4_3_x2b9c0"
+    current = StepIndex({**index.names, extra: "用十字相乘分解二次三项式"})
+    assert "g8_lower_4_3_x2b9c0" in select("十字相乘法", index=current)
+    assert extra in current.select([("A", 16, extra + " " + prefix + "g7_upper_3_2_201")])
+    assert not select("十字相乘法")
+    assert not select(extra + "0", index=current)
+    # 不同小问的两个字眼不得拼成一个条件，公共标签也不能淹没小问的独有目标。
+    assert "g8_upper_5_3_201" not in select("票价", tags={"Q": {"method": ["总收入"]}})
+    a = "设未知数，列方程组，去分母，去括号，移项，合并同类项，加减消元，回代"
+    mixed = index.select([("a", 16, a)] * 8 + [("b", 16, "作树状图")])
+    assert len(mixed) == 8 and prefix + "g7_lower_3_3_201" in mixed
+    # 同一步可以有已完成的消元和未能确定的符号错误。没有笔迹的推测不进入诊断。
+    plan = compact_plan(MajorQuestionSpec("Q", ["Q"], {"stem_summary": "代入消元、移项、有理数加法"}, {}, 1))
+    step = dict(step_id="S", achievement="none", student_evidence="①代入②得2u-8=1，2u=-7",
+                evidence_box={"x1": 1, "y1": 2, "x2": 100, "y2": 200}, score_awarded=0,
+                missing_or_error="移项未变号或有理数加法出错")
+    no_ink = dict(step, student_evidence="")
+    raw = dict(step, ops=["对代入消元", "错移项", "错有理数加法"])
+    retain_operations([step, no_ink], [raw, raw], plan)
+    assert [c["state"] for c in step["operation_checks"]] == ["met", "uncertain", "uncertain"]
+    assert "operation_checks" not in no_ink and step["score_awarded"] == 0
+    assert {key[len(prefix):].rsplit("_", 3)[0] for key in ASPECTS} == {
+        f"g{g}_{v}" for g in (7, 8, 9) for v in ("upper", "lower")
+    }
+    for key, aspects in ASPECTS.items():
+        for action, _ in aspects:
+            assert index.match_action(action, (key,)) == key and match_aspect(key, action) == action
+    assert match_aspect(prefix + "g7_lower_5_2_201", "垂直平分线的性质") is None
+    assert {"g7_upper_5_2_101", "g7_upper_5_2_202"} <= select("由车费方程解得里程")
+    assert "g7_upper_5_2_202" in select("联立两条直线求交点")
+    assert "g7_upper_5_2_202" not in select("已知里程代入关系式求车费")
+    assert "g7_upper_5_2_202" not in select("联立一次函数与反比例函数求交点")
+
+    def check(goal, ink, actions, error=""):
+        spec = MajorQuestionSpec("Q", ["Q"], {"parts": [{"part_id": "Q", "task_requirements": [goal]}]}, {}, 1)
+        item = dict(part_id="Q", step_id="S", achievement="none" if error else "full",
+                    student_evidence=ink, evidence_box=step["evidence_box"], score_awarded=int(not error),
+                    missing_or_error=error, learning_impact="local" if error else None)
+        original = item.copy()
+        retain_operations([item], [dict(item, ops=actions)], compact_plan(spec))
+        assert all(item[k] == v for k, v in original.items())
+        return item.get("operation_checks", []), item.get("aspect_checks", [])
+
+    move = prefix + "g7_upper_5_2_202"
+    expand, clear = prefix + "g7_upper_3_2_202", prefix + "g7_upper_5_2_201"
+    from backend.step_trace import verified_actions
+    def observed(goal, ink, actions, error=""):
+        ops, _ = check(goal, ink, actions, error)
+        return verified_actions(dict(operation_checks=ops, state="independent" if error else "met"))
+
+    # 评分点失分时可独立认定有算式证明的正确操作，反向冲突不能成为改善。
+    assert observed("去括号并移项", "2(x+1)=8，2x+2=8，2x=8+2", ["对去括号", "错移项"],
+                    "移项未变号") == {expand: "met", move: "independent"}
+    assert not observed("去括号", "2(x+1)=8，2x+1=8", ["对去括号"], "去括号漏乘常数项")
+    assert not observed("去括号", "x=3", ["对去括号"])
+    assert observed("去分母", "x/2+3=5，x+6=10", ["对去分母"]) == {clear: "met"}
+    assert not observed("去分母", "x/2+3=5，x+3=10", ["对去分母"], "漏乘整数项")
+    assert observed("解方程组，参考加减消元", "x=3-y，2(3-y)+y=5", ["对代入消元"]) == {
+        prefix + "g8_upper_5_2_201": "met"}
+    assert observed("解方程组，参考代入消元", "①-②得2x=6", ["对加减消元"]) == {
+        prefix + "g8_upper_5_2_202": "met"}
+    assert not observed("解方程组，参考代入消元", "x=2，y=1", ["对代入消元"])
+    assert not observed("解方程组，参考代入消元", "①-②得2x=6", ["对代入消元"])
+    assert not observed("解方程组，参考加减消元", "x=2，y=1", ["对加减消元"])
+    assert not observed("解方程组，参考加减消元", "加减消元，x=2，y=1", ["对加减消元"])
+    # 作差后两个变量仍在，按实际代入动作判定；不据末尾的解或“代入”字样推断。
+    sub = prefix + "g8_upper_5_2_201"
+    assert observed("解方程组", "②−①得2x+4y=7，x=7/2-2y，将x=7/2-2y代入①得7-3y=1", ["对代入消元"]) == {sub: "met"}
+    assert observed("解方程组", "①−②得a−b=3，b=a−3③，将③代入②得a=4", ["对代入消元"]) == {sub: "met"}
+    for work in ("①−②得a−b=3，b=a−3，a=4", "①−②得x=3，代入②得y=2",
+                 "①−②得a−b=3，b=a−3③，将③代入②得b=2", "①−②得a−b=3，b=a+3③，将③代入②得a=4",
+                 "①−②得x−y=3，b=a−3③，将③代入②得a=4"):
+        assert not observed("解方程组", work, ["对代入消元"])
+    assert observed("去分母", "(3x-1)/4-1=(1-y)/2，3x+2y=7", ["对去分母"]) == {clear: "met"}
+    for wrong in ("3x+2y=4", "3x-2y=7", "3x+2y=8", "x=2"):
+        assert not observed("去分母", "(3x-1)/4-1=(1-y)/2，" + wrong, ["对去分母"])
+    original = r"（1）$\begin{cases}\frac{3x-1}{4}-1=\frac{1-y}{2}\\x+y=3\end{cases}$"
+    for num, note, confirmed in ((1, "由①得3x+2y=7", True), (2, "由①得3x+2y=7", False),
+                                 (1, "由②得3x+2y=7", False), (1, "由①得3x+2y=6", False)):
+        qid = f"Q8(P{num})"
+        scoped = MajorQuestionSpec("Q8", [qid], {"stem_summary": original, "parts": [
+            {"part_id": qid, "task_requirements": ["去分母"]}]}, {}, 1)
+        row = dict(part_id=qid, step_id="S", student_evidence=note, evidence_box=step["evidence_box"],
+                   achievement="full", score_awarded=1)
+        retain_operations([row], [dict(row, ops=["对去分母"])], compact_plan(scoped))
+        assert (verified_actions(dict(row, state="met")) == {clear: "met"}) == confirmed
+    from backend.step_trace import trace_outcomes
+    actual, expected = prefix + "g8_upper_5_2_201", prefix + "g8_upper_5_2_202"
+    row = dict(state="met", explicit_step=True, key_steps=[{"key": expected}],
+               operation_checks=[dict(stable_key=actual, state="met")])
+    assert verified_actions(row) == {actual: "met"}
+    assert [(r["key"], state) for r, state in trace_outcomes(row)] == [(actual, "met")]
+    row["operation_checks"].append(dict(stable_key=actual, state="independent"))
+    assert not verified_actions(row) and not list(trace_outcomes(row))
+    # 旧记录未保存动作时，保留原有教师确认的步骤。
+    del row["operation_checks"]
+    assert verified_actions(dict(row, teacher_step=True)) == {expected: "met"}
+    assert check("由水费方程解得用量", "80=2x-4，84=2x，x=42", [])[0] == [{"stable_key": move, "state": "met"}]
+    assert not check("解一元一次方程", "x=42", ["对移项"])[0]
+    assert check("移项", "3x-6=2，3x=-4", ["错移项"], "计算错误")[0][0]["state"] == "uncertain"
+    for part, box, expected in (("P", True, True), ("P", False, False), ("Q", True, False)):
+        first = dict(part_id=part, step_id="S1", achievement="none", missing_or_error="未说明所属档位",
+                     student_evidence="80=2x-4", evidence_box=step["evidence_box"] if box else None, score_awarded=0)
+        second = dict(part_id="P", step_id="S2", achievement="full", student_evidence="84=2x，x=42",
+                      evidence_box=step["evidence_box"], score_awarded=2)
+        retain_operations([first, second], [dict(first), dict(second)], plan)
+        assert second.get("operation_checks", []) == (
+            [{"stable_key": move, "state": "met", "previous_step_id": "S1"}] if expected else [])
+        assert first["score_awarded"] == 0 and second["score_awarded"] == 2
+    assert not check("读点写坐标", "A(2,-3)", ["错坐标"], "坐标错误")[0]
+    assert not check("读点写坐标", "x=2,y=-3,A(2,-3)", ["错横纵坐标"], "纵坐标错误")[0]
+    assert check("读点写坐标", "x=2,y=-3,A(-3,2)", ["错横纵坐标"], "顺序颠倒")[0][0]["state"] == "independent"
+    for ink, action, expected in (
+        ("射线OS，未见作图痕迹", "对作角平分线", "核对成图"),
+        ("两组圆弧相交于R", "对作弧", "作相交圆弧"),
+    ):
+        whole, aspects = check("尺规作角平分线", ink, [action])
+        assert not whole and [c["aspect"] for c in aspects] == [expected]
+    _, events = check("求概率并写出有利结果", "只列(2,4)", ["错漏列有利结果"], "漏列有利结果")
+    assert [(s["aspect"], s["state"]) for s in events] == [("列全有利结果", "independent")]
+    for goal, action, expected in (
+        ("验根并排除增根", "对排除增根", "舍去增根"),
+        ("判别式与求根公式", "对计算判别式", "计算判别式"),
+        ("联立一次函数与反比例函数求交点并检验", "对检验交点", "检验交点"),
+    ):
+        assert check(goal, action[1:], [action])[1][0]["aspect"] == expected
+    # 数量关系式可以用笔迹和目标相互印证。残缺式子、只写数值、非线性关系均不能当作一次函数建模。
+    model_spec = MajorQuestionSpec("Q", ["Q"], {"parts": [
+        dict(part_id="Q", steps=[dict(step_id="S", core_goal="建立一次函数表示路程与时间的关系式")])
+    ]}, {}, 2)
+    for ink, credited in (("s=4.5t+12", True), ("s=4.5t²+12", False), ("s=30", False), ("s=4t+", False)):
+        s = dict(part_id="Q", step_id="S", achievement="full", student_evidence=ink, evidence_box=step["evidence_box"])
+        retain_operations([s], [dict(s, ops=[])], compact_plan(model_spec))
+        assert any(c["stable_key"] == prefix + "g8_upper_4_4_201" for c in s.get("operation_checks", ())) == credited
+    # 仅判结果时，直接写出的关系式仍能核实，不信任原始 ops 或反推其余运算。
+    from backend.scan_grading.ai_batch_grading_service import _detail_from_ai_item
+    part = model_spec.rubric["parts"][0]
+    part.update(response_mode="short_answer_points", part_score=2)
+    part["steps"][0]["step_score"] = 2
+    for ink, expected in (("s=4.5t+12", 1), ("s=30", 0)):
+        s = dict(part_id="Q", step_id="S", achievement="full", student_evidence=ink,
+                 reason="结果达成", score_awarded=2, evidence_box=step["evidence_box"], ops=["对建立一次函数"])
+        detail = dict(question_id="Q", score_awarded=2, observed_answer=ink, confidence_score=97,
+                      step_assessments=[s])
+        page = dict(page="front", composite_bbox=dict(x=0, y=0, w=900, h=1400))
+        scored, error, meta = _detail_from_ai_item(detail, {"Q"}, 80, spec=model_spec, manifest=dict(pages=[page]),
+                                                   operation_plan=compact_plan(model_spec))
+        assert not error and scored.score_awarded == 2 and not meta["needs_human_review"]
+        checks = meta["step_assessments"][0].get("operation_checks", [])
+        assert len(checks) == expected
+
+    goal = "根据点在直线上确定参数，列出7=3a+b"
+    model_spec.rubric["parts"][0]["steps"][0]["core_goal"] = goal
+    for ink, credited in (("7=3a+b", True), ("a=2，b=1", False), ("作答体现：" + goal, False)):
+        s = dict(part_id="Q", step_id="S", achievement="full", student_evidence=ink, evidence_box=step["evidence_box"])
+        retain_operations([s], [dict(s, ops=["对代入"])], compact_plan(model_spec))
+        assert any(c["stable_key"] == prefix + "g8_upper_4_3_208" for c in s.get("operation_checks", ())) == credited
+
+    draw = compact_plan(MajorQuestionSpec("Q", ["A", "B"], {"parts": [
+        dict(part_id=p, task_requirements=["尺规作垂直平分线"]) for p in ("A", "B")
+    ]}, {}, 4))
+    rows = [dict(part_id=p, step_id=sid, achievement="full", score_awarded=1, evidence_box=step["evidence_box"],
+                 student_evidence="圆弧相交于两点，连接两点作直线") for p, sid in (("A", "U"), ("A", "V"), ("B", "U"))]
+    originals = [dict(s, ops=["对作弧", "对连接两点"]) for s in rows]
+    for _ in range(2):
+        retain_operations(rows, originals, draw)
+        assert [(c["aspect"], c["source_step_ids"]) for c in rows[0]["aspect_checks"]] == [
+            ("作相交圆弧", ["U", "V"]), ("连接或作射线", ["U", "V"])]
+        assert "aspect_checks" not in rows[1] and len(rows[2]["aspect_checks"]) == 2
+    rows[1].update(achievement="none", score_awarded=0, missing_or_error="两弧没有交点")
+    originals[1]["ops"] = ["错作弧"]
+    retain_operations(rows, originals, draw)
+    assert rows[0]["aspect_checks"][0]["state"] == "uncertain"
+
+
+def _check_omission_preserves_grade():
+    from copy import deepcopy
+    from backend.scan_grading.ai_batch_grading_service import _detail_from_ai_item, MajorQuestionSpec
+    from backend.scan_grading.compact_grading_prompt import compact_plan
+
+    p = "Q1(P1)"
+    steps = [dict(step_id="R", core_goal="写出最终结果", step_score=2),
+             dict(step_id="T", core_goal="使用等价变形求值", step_score=3)]
+    part = dict(part_id=p, response_mode="process_required", part_score=5, steps=steps)
+    rubric = dict(question_id="Q1", question_type="calculation", max_score=5, parts=[part])
+    spec = MajorQuestionSpec("Q1", [p], rubric, {}, 5)
+    box = dict(x1=100, y1=100, x2=300, y2=250)
+    result = dict(part_id=p, step_id="R", score_awarded=2, achievement="full",
+                  student_evidence="t=5", reason="结果正确", missing_or_error="", evidence_box=box)
+    loss = dict(part_id=p, step_id="T", score_awarded=0, achievement="none", student_evidence="2(t+1)=12，2t=10",
+                reason="省写了中间化简", missing_or_error="未展示全部过程", evidence_box=box)
+    detail = dict(question_id=p, score_awarded=2, observed_answer="2(t+1)=12，2t=10，t=5",
+                  confidence_score=99, step_assessments=[result, loss])
+    manifest = dict(pages=[dict(page="front", composite_bbox=dict(x=0, y=0, w=900, h=1400))])
+    # 结果正确且有推导笔迹时，过程失分过半本身不改变分数或复核状态。
+    plan = compact_plan(spec)
+    for flagged in (False, True):
+        answer = deepcopy(detail)
+        answer["needs_human_review"] = flagged
+        graded, error, meta = _detail_from_ai_item(answer, {p}, 80, spec=spec, manifest=manifest,
+                                                  operation_plan=plan)
+        assert not error and graded.score_awarded == 2
+        assert meta["needs_human_review"] == flagged and not meta["scoring_conflicts"]
+    answer = deepcopy(detail)
+    answer["score_awarded"] = 3
+    answer["step_assessments"][1].update(achievement="partial", score_awarded=1)
+    graded, error, _ = _detail_from_ai_item(answer, {p}, 80, spec=spec, manifest=manifest, operation_plan=plan)
+    assert graded is None and error == "score_contract_error:step_assessments"
+
+    # 评分点明确要求推导时，“承认省写但给分”只转复核，不改分或重试。
+    steps[1]["core_goal"] = "由直线位置关系推出系数"
+    for mode, reason, expected in (
+        ("process_required", "虽省写平行条件，直接得到系数", True),
+        ("process_required", "前文已给出平行条件，本步省略推导", False),
+        ("process_required", "由联立方程无解得到系数，省略中间化简", False),
+        ("short_answer_points", "只写结论", False),
+    ):
+        part["response_mode"] = mode
+        submitted = deepcopy(detail)
+        submitted["score_awarded"] = 5
+        submitted["step_assessments"][1].update(
+            score_awarded=3, achievement="equivalent", missing_or_error="", reason=reason)
+        graded, error, meta = _detail_from_ai_item(submitted, {p}, 80, spec=spec, manifest=manifest)
+        assert not error and graded.score_awarded == 5 and meta["needs_human_review"] is expected
+        assert bool(meta["scoring_conflicts"]) is expected
+    assert "连接前提与结论" in compact_plan(spec).instructions
+
+
+def _check_alternative_point_scores():
+    from backend.scan_grading.ai_batch_grading_service import MajorQuestionSpec, _detail_from_ai_item
+    from backend.scan_grading.compact_grading_prompt import compact_plan
+    from backend.scan_grading.scoring_prompt_rules import MAJOR_GRADING_RULES
+
+    q = "Q1(P1)"
+    steps = [dict(step_id="A", core_goal="求出两个候选根", step_score=2),
+             dict(step_id="B", core_goal="排除增根，写出原方程的解", step_score=1)]
+    part = dict(part_id=q, response_mode="process_required", allow_alternative_methods=True,
+                part_score=3, steps=steps)
+    rubric = dict(question_id="Q1", question_type="calculation", max_score=3, parts=[part])
+    spec = MajorQuestionSpec("Q1", [q], rubric, {}, 3)
+    compact = compact_plan(spec)
+    for instructions in (MAJOR_GRADING_RULES, compact.instructions):
+        assert "方法可行或答案正确均不能代替过程证据" in instructions
+        assert "一处笔迹支持多点时分别说明" in instructions
+
+    # 同样用配方法解 √(2x+3)=x，结论也相同，仅第二份写出了排除增根的依据。
+    work = "x²=2x+3，(x-1)²=4，x=3或-1"
+    for plan in (None, compact):
+        for checked in (False, True):
+            end = "x≥0，舍去-1，故x=3" if checked else "故x=3"
+            answer = dict(question_id=q, observed_answer=work + "，" + end, confidence_score=99,
+                          score_awarded=2 + int(checked), alternative_solution_detected=True,
+                          alternative_solution_summary="用配方法代替因式分解", step_assessments=[
+                dict(part_id=q, step_id="A", achievement="equivalent", score_awarded=2,
+                     student_evidence=work, reason="配方后取正负两支得到两个候选根"),
+                dict(part_id=q, step_id="B", achievement="full" if checked else "none",
+                     score_awarded=int(checked), student_evidence=end,
+                     reason="非负性排除负根" if checked else "只报结论，未说明为何舍去负根",
+                     missing_or_error="" if checked else "缺少排除负根的依据"),
+            ])
+            graded, error, meta = _detail_from_ai_item(answer, {q}, 80, spec=spec, operation_plan=plan)
+            assert not error and graded.score_awarded == (3 if checked else 2)
+            assert meta["alternative_solution_detected"] and not meta["needs_human_review"]
+            assert [s["score_awarded"] for s in meta["step_assessments"]] == [2, int(checked)]
+
+
 def _check_compact_solution_prompt(group, regions, rubric, answers):
     from copy import deepcopy
     from types import SimpleNamespace
@@ -1546,7 +1846,12 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     spec.answer_key["parts"] = [dict(part_id=q, answer="13", analysis="13") for q in spec.detail_question_ids]
     before = deepcopy(spec)
     plan = compact_plan(spec, tags)
-    assert 4 <= len(plan.operations) <= 8 and "去分母漏乘" not in plan.guidance
+    from question_bank.taxonomy.key_step_matching import StepIndex
+    other = compact_plan(spec, tags, index=StepIndex({}))
+    assert other.operations != plan.operations and (other.guidance, other.instructions) == (plan.guidance, plan.instructions)
+    from backend.scan_grading.scoring_prompt_rules import MECHANISM_RULE
+    assert 4 <= len(plan.operations) <= 8 and MECHANISM_RULE in plan.guidance
+    assert "移项与有理数加减无法区分" not in plan.guidance
     assert "缺少的前提" in plan.guidance and "大括号联立" not in plan.instructions
     assert "大括号联立" in compact_plan(spec, {spec.detail_question_ids[0]: {"method": ["消元"]}}).instructions
     attempts = []
@@ -1572,10 +1877,10 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
             validate({"step": dict(raw, score_awarded="1")})
         details = []
         for i, q in enumerate(spec.detail_question_ids):
-            steps = [dict(raw, part_id=q, ops=["2对", "2对", "1错", "9错", "3对", "3错", "未知"]),
+            steps = [dict(raw, part_id=q, ops=["对确认直角条件", "对确认直角条件", "错勾股定理", "9错", "未知"]),
                      dict(raw, part_id=q, step_id="S2", score_awarded=0, achievement="none",
                           student_evidence="5²+12²=13", missing_or_error="斜边未平方", reason="等式右边未平方",
-                          learning_impact="local", ops=["1错", "2对"])]
+                          learning_impact="local", ops=["错勾股等式", "对直角条件"])]
             details.append(dict(question_id=q, score_awarded=1, observed_answer="直角在A，5²+12²=13",
                                 confidence_score=98, needs_human_review=bool(i), step_assessments=steps))
         return dict(question_id="Q33", items=[dict(paper_key="test", student_id=1, grading_details=details)])
@@ -1590,14 +1895,105 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     assert [d.score_awarded for d in item["details"]] == [1, 1]
     first, reviewed = item["metadata"]
     a, b = first["step_assessments"]
-    assert a["operation_checks"] == [{"stable_key": plan.operations[1], "state": "met"}]
-    assert [c["state"] for c in b["operation_checks"]] == ["independent", "met"]
+    assert a["operation_checks"] == [{"stable_key": "sk_bnu24_math_g8_upper_1_1_101", "state": "met",
+                                      "source_step_ids": ["S1", "S2"]}]
+    assert [c["state"] for c in b["operation_checks"]] == ["independent"]
     assert reviewed["needs_human_review"] and all("operation_checks" not in s for s in reviewed["step_assessments"])
+    assert all("ops" not in s for m in item["metadata"] for s in m["step_assessments"])
+
+    # 对照统计只保留结构和计量，不泄漏笔迹、原图或身份；费用未知不能记作免费。
+    from backend.scan_grading.grading_comparison import GradingComparison, differences
+
+    def measured(prompt, images, **kwargs):
+        answer = respond(prompt, images, **kwargs)
+        manifest = json.loads(kwargs["dynamic_prompt"].split("BATCH_MANIFEST_JSON)】：\n")[-1])
+        record = manifest["items"][0]
+        answer["items"][0].update(paper_key=record["paper_key"], student_id=record["student_id"])
+        kwargs["usage_callback"]({"model": "gpt-test", "usage": {"input_tokens": 17, "output_tokens": 3,
+                                   "total_tokens": 20}}, {"secret": "TEST_SECRET"})
+        return answer
+
+    experiment = GradingComparison()
+    batch = experiment.grade(1, session_id=1, paper_groups=[group], answer_regions=regions, include_objective_local=False,
+                             rubric={"questions": [spec.rubric]}, answer_key={"questions": [spec.answer_key]},
+                             llm_client=SimpleNamespace(json_from_images_once=measured), grading_model="TEST",
+                             question_tag_context=tags)
+    assert not batch.fallback_items
+    snapshot = experiment.snapshot()
+    sample, = snapshot["samples"]
+    receipt, = sample["requests"]
+    assert receipt["cost"] is None and receipt["tokens"]["total_tokens"] == 20 and receipt["model"] == "gpt-test"
+    assert [u["review"] for u in sample["units"]] == [False, True]
+    encoded = json.dumps(snapshot, ensure_ascii=False)
+    assert all(secret not in encoded for secret in ("TEST_SECRET", "直角在A", "13²", "Q33", "student_id",
+                                                      "paper_key", "evidence_box", "prompt_file", "5²+12²"))
+    copy = experiment.snapshot()
+    copy["samples"][0]["units"][0]["steps"][1]["actions"] = []
+    assert snapshot == experiment.snapshot()
+    assert differences(snapshot, copy) == [{"sample": 1, "unit": 1, "fields": [], "steps": {2: ["actions"]}}]
+    copy["samples"][0]["requests"][0]["material"] = "different"
+    with pytest.raises(ValueError):
+        differences(snapshot, copy)
+
+    # 旧版请求与旧返回照常核对已有笔迹，保留整点分和原始失分性质。
+    from integration.diagnosis_profile_service import _targeted_step_records, _observed_step_points, _local_loss_assessment
+    move = "sk_bnu24_math_g7_upper_5_2_202"
+    def regular(prompt, images, **kwargs):
+        assert '"ops"' not in json.dumps(kwargs["response_format"])
+        details = []
+        for q, ink in zip(spec.detail_question_ids, ("3x+5=11，3x=11+5", "x=2")):
+            unit = dict(part_id=q, step_id="S1", score_awarded=1, achievement="full",
+                        student_evidence="3x+5=11，3x=11-5" if ink == "x=2" else "3x+5=11",
+                        reason="列式正确", missing_or_error="",
+                        evidence_box=dict(x1=540, y1=600, x2=640, y2=640))
+            steps = [unit, dict(unit, step_id="S2", score_awarded=0, achievement="none",
+                                student_evidence=ink, missing_or_error="变形错误",
+                                reason="计算错误", learning_impact="local")]
+            details.append(dict(question_id=q, score_awarded=1, observed_answer=ink,
+                                confidence_score=98, needs_human_review=False, step_assessments=steps))
+        return dict(question_id="Q33", items=[dict(paper_key="test", student_id=1, grading_details=details)])
+
+    def legacy(**options):
+        return grade_major_question_batch(
+            session_id=1, spec=spec, paper_entries=[PaperEntry("test", 1, "TEST", group)],
+            answer_regions=regions, llm_client=SimpleNamespace(json_from_images_once=regular), grading_model="TEST",
+            batch_index=1, question_tag_context={q: {"method": ["解一元一次方程", "移项"]}
+                                                  for q in spec.detail_question_ids}, **options)
+    regular_result = legacy()
+    without_ops = legacy(compact_prompt=True, request_ops=False)
+    assert without_ops["accepted"] == regular_result["accepted"]
+    assert " ops" not in compact_plan(spec, tags, with_ops=False).guidance
+    graded, = regular_result["accepted"]
+    assert [d.score_awarded for d in graded["details"]] == [1, 1]
+    shown, skipped = (m["step_assessments"] for m in graded["metadata"])
+    assert shown[1]["operation_checks"] == [{"stable_key": move, "state": "independent"}]
+    assert skipped[0]["operation_checks"] == [{"stable_key": move, "state": "met"}]
+    assert not skipped[1].get("operation_checks")
+    from backend.step_trace import verified_actions
+    assert verified_actions({**shown[1], "state": "independent"}) == {move: "independent"}
+    assert verified_actions({**skipped[0], "state": "met"}) == {move: "met"}
+    assert not verified_actions({**skipped[1], "state": "independent"})
+    goal = SimpleNamespace(
+        steps=[dict(part_id=s["part_id"], step_id=s["step_id"], step_score=1, evidence_point_ids=[pid])
+               for s, pid in zip(shown, ("a", "p"))],
+        evidence_points={"a": {}, "p": {"depends_on": ["a"]}},
+        source_practice_metadata={"frozen_step_keys": {"a": [move], "p": [move]}})
+    targeted = _targeted_step_records(goal, shown)
+    assert _observed_step_points(goal, targeted)["p"] == (0.0, 1.0, "method")
+    assert _local_loss_assessment(goal, targeted, 1)["loss_scope"] == "other"
+    assert _targeted_step_records(goal, [{**shown[1], "part_id": "elsewhere"}])[0]["learning_impact"] == "local"
+    assert _targeted_step_records(goal, skipped)[1]["learning_impact"] == "local"
+    goal.source_practice_metadata["frozen_step_keys"]["a"] = ["sk_bnu24_math_g8_upper_4_4_201"]
+    assert _targeted_step_records(goal, shown)[1]["learning_impact"] == shown[1]["learning_impact"] == "local"
+    assert _local_loss_assessment(goal, shown, 1)["loss_scope"] == "local_only"
 
 
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
     _check_model_alternatives_against_canonical_answer()
     _check_system_solution_grading()
+    _check_step_selection()
+    _check_omission_preserves_grade()
+    _check_alternative_point_scores()
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
     # A fresh paper uses the production grading path with synthetic model
     # replies. Review disagreements stay candidates without extra requests.
@@ -1631,7 +2027,12 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
             {"part_id": "Q33(P2)", "part_score": 3, "response_mode": "process_required", "steps": [
                 premise_steps[0], {**premise_steps[1], "core_goal": "5²+12²=169"}]},
         ]},
-        {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"}},
+        {"question_id": "Q34", "question_type": "choice", "max_score": 3, "options": {"A": "甲", "B": "乙", "C": "丙", "D": "丁"},
+         "parts": [{"part_id": "Q34", "response_mode": "exact_objective", "part_score": 3, "steps": [{
+             "step_id": "S1", "step_score": 3, "core_goal": "作答为B", "required_elements": ["作答仅选择B。"],
+             "equivalent_rules": ["选B", "小写 b 也可"], "counterexamples": ["A", "C", "D", "多选未改正"],
+             "deduction_rules": ["A", "C", "D", "多选未改正"],
+         }]}]},
         {"question_id": "Q35", "question_type": "choice", "max_score": 3, "option_labels": ["A", "B", "C", "D"]},
         {"question_id": "Q37", "question_type": "fill_blank", "max_score": 3, "stem_summary": "写出 x 的取值范围。"},
         {"question_id": "Q36", "question_type": "calculation", "max_score": 3,
@@ -1710,6 +2111,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
                      "final_answer_simplification": {"required": True, "equivalent": True, "simplified": False,
                                                      "student_evidence": "√18", "requirement_evidence": "计算"}}
         elif qid == "Q36":
+            assert '"ops"' not in json.dumps(kwargs["response_format"])
             grade = {"question_id": "Q36(P1)", "score_awarded": 2, "confidence_score": 98,
                      "observed_answer": "3，-2", "step_assessments": [
                          {"step_id": "part-1-step-1", "achievement": "full", "score_awarded": 1,
@@ -1741,6 +2143,10 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
             assert "mechanism" in str(kwargs["response_format"])
             grade["step_assessments"][0]["mechanism"] = "缺少推理依据或前提"
             grade["step_assessments"][1]["mechanism"] = "SC_UNKNOWN"
+            if '"ops"' in json.dumps(fmt):
+                grade["step_assessments"][1].update(
+                    part_id="Q33(P1)", ops=["对勾股等式"],
+                    evidence_box=dict(x1=540, y1=600, x2=640, y2=640))
             grades.append({
                 "question_id": "Q33(P2)", "score_awarded": 3, "confidence_score": 98,
                 "observed_answer": "5²+12²=169，边长13", "alternative_solution_detected": True,
@@ -1767,7 +2173,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     from backend.scan_grading.ai_grader import _normalize_question_tag_context
     batch_args = dict(session_id=session_id, paper_groups=[group], answer_regions=regions,
         rubric=grading_rubric, answer_key=grading_answers, llm_client=model,
-        question_tag_context=_normalize_question_tag_context({"Q33(P1)": {"standard_causes": [
+        question_tag_context=_normalize_question_tag_context({"Q33(P1)": {"method": ["勾股定理"], "standard_causes": [
             {"id": "SC_TEST", "category": "过程与依据", "name": "未交代前提", "step_ids": ["S1"]}]}}),
         grading_model="TEST-no-network", batch_workers=1)
     graded = run_ai_batch_grading(**batch_args)
@@ -1805,6 +2211,12 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         "question_id": "Q31", "canonical_answer": "3√2",
         "parts": [{"part_id": "Q31(P1)", "answer": "3√2", "analysis": "TEST-mathematics"}]}
     assert [q["option_labels"] for q in request_material["objective"] if q["question_type"] == "choice"] == [[], ["A", "B", "C", "D"], ["A", "B", "C", "D"]]
+    choice = next(q for q in request_material["objective"] if q["question_id"] == "Q34")
+    assert choice["standard_answer"] == ["B"] and choice["max_score"] == 3
+    assert choice["rubric"]["parts"][0]["steps"] == [{
+        "step_id": "S1", "step_score": 3, "equivalent_rules": ["小写 b 也可"], "deduction_rules": ["多选未改正"],
+    }]
+    assert grading_rubric["questions"][3]["parts"][0]["steps"][0]["deduction_rules"] == ["A", "C", "D", "多选未改正"]
     assert grading_answers == unchanged_answers
     saved_session = db.sessions.create_grading_session("TEST-general-grading", "rubric.json", "answer.json")
     with db._connect() as connection:
@@ -1817,6 +2229,9 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     reopened = open_grading_repositories(db.db_path).results.get_session_results(saved_session)[0]
     assert reopened["student_score"] == 17 and reopened["needs_human_review"] == 1
     assert reopened["raw_json"]["detail_metadata"] == metadata
+    saved_step = reopened["raw_json"]["detail_metadata"]["Q33(P1)"]["step_assessments"][1]
+    assert saved_step["operation_checks"] == [{"stable_key": "sk_bnu24_math_g8_upper_1_1_102", "state": "met"}]
+    assert "ops" not in saved_step and saved_step["score_awarded"] == 2
     review = reopened["raw_json"]["detail_metadata"]["Q33(P2)"]
     assert review["needs_human_review"] is True
     assert [(step["achievement"], step["score_awarded"]) for step in review["step_assessments"]] == [

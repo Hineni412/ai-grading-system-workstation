@@ -27,25 +27,16 @@ def build_question_tag_graph_rows(profile: Mapping[str, Any]) -> list[dict[str, 
             knowledge_key = str(
                 weak_point.get("knowledge_key") or f"knowledge_point:{knowledge_point}"
             ).strip()
-            mastery = _number(weak_point.get("mastery"))
-            reasons = weak_point.get("actionable_reasons")
-            reason_values = reasons if isinstance(reasons, list) else []
             source_refs = weak_point.get("source_question_refs")
             tag_context = weak_point.get("tag_context")
             error_counts = weak_point.get("error_counts")
             rows.append(
                 {
                     "student_id": student_id,
-                    "student_code": str(student.get("student_code") or ""),
-                    "student_name": str(student.get("student_name") or ""),
                     "knowledge_key": knowledge_key,
                     "knowledge_label": knowledge_point,
-                    "weighted_score_rate": round(mastery * 100, 2),
                     "deduction_count": _integer(weak_point.get("deduction_count")),
                     "item_count": _integer(weak_point.get("evidence_count")),
-                    "sample_reasons": "；".join(
-                        _unique_text(str(value or "").strip() for value in reason_values)
-                    ),
                     "source_question_refs": [
                         _public_source_reference(value)
                         for value in source_refs
@@ -84,32 +75,23 @@ def build_question_tag_graph_nodes(
                 "student_ids": set(),
                 "item_count": 0,
                 "deduction_count": 0,
-                "weighted_mastery_sum": 0.0,
-                "weight_sum": 0,
                 "tag_context": {},
                 "error_counts": {"primary": {}, "secondary": {}},
             },
         )
         bucket["student_ids"].add(student_id)
         item_count = max(_integer(row.get("item_count")), 0)
-        mastery_weight = max(item_count, 1)
         bucket["item_count"] += item_count
         bucket["deduction_count"] += max(
             _integer(row.get("deduction_count")),
             0,
         )
-        bucket["weighted_mastery_sum"] += (
-            max(min(_number(row.get("weighted_score_rate")) / 100.0, 1.0), 0.0)
-            * mastery_weight
-        )
-        bucket["weight_sum"] += mastery_weight
         _merge_tag_context(bucket["tag_context"], row.get("tag_context"))
         _merge_error_counts(bucket["error_counts"], row.get("error_counts"))
 
     nodes: list[dict[str, Any]] = []
     for knowledge_key in sorted(grouped):
         bucket = grouped[knowledge_key]
-        weight_sum = int(bucket["weight_sum"])
         nodes.append(
             {
                 "knowledge_key": knowledge_key,
@@ -117,25 +99,11 @@ def build_question_tag_graph_nodes(
                 "student_count": len(bucket["student_ids"]),
                 "item_count": int(bucket["item_count"]),
                 "deduction_count": int(bucket["deduction_count"]),
-                "average_mastery": round(
-                    float(bucket["weighted_mastery_sum"]) / weight_sum,
-                    4,
-                )
-                if weight_sum
-                else 0.0,
                 "tag_context": bucket["tag_context"],
                 "error_counts": bucket["error_counts"],
             }
         )
     return nodes
-
-
-def build_question_tag_graph_evidence(
-    profile: Mapping[str, Any],
-    knowledge_key: str,
-) -> list[dict[str, Any]]:
-    items, _ = question_tag_evidence_page(profile, (knowledge_key,))
-    return items
 
 
 def question_tag_evidence_page(
@@ -317,7 +285,6 @@ def _unique_text(values: Iterable[str]) -> list[str]:
 
 
 __all__ = [
-    "build_question_tag_graph_evidence",
     "build_question_tag_graph_nodes",
     "build_question_tag_graph_rows",
     "question_tag_evidence_page",

@@ -195,8 +195,8 @@ onBeforeUnmount(() => controller?.abort())
 </template>
 
 <style scoped>
-:global([data-slot="sheet-overlay"].bank-question-sheet-overlay) { z-index: 1200; }
-:global([data-slot="sheet-content"].bank-question-sheet) { z-index: 1201; width: min(560px, 92vw); max-width: 100%; overflow: hidden; gap: 0; }
+:global([data-slot="sheet-overlay"].bank-question-sheet-overlay) { z-index: var(--layer-student-sheet-mask); }
+:global([data-slot="sheet-content"].bank-question-sheet) { z-index: var(--layer-student-sheet); width: min(560px, 92vw); max-width: 100%; overflow: hidden; gap: 0; }
 .question-panel__heading { display: flex; flex-direction: row; align-items: center; gap: var(--space-2); padding: var(--space-2) calc(var(--control-height-large) + var(--space-5)) var(--space-2) var(--space-5); border-bottom: 1px solid var(--color-border-subtle); }
 .question-panel__heading h2 { margin: 0; overflow-wrap: anywhere; font-size: var(--font-size-h3); font-weight: var(--font-weight-semibold); }
 .question-panel__body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; }

@@ -33,6 +33,7 @@ class WorkbenchService:
         workspace: ScanGradingWorkspace | None = None,
         curriculum_volume_id: str | None = None,
         reports_dir: Path | None = None,
+        include_recent_jobs: bool = True,
     ) -> dict[str, Any]:
         """Aggregate existing read models without internal HTTP calls."""
         recent_sessions = []
@@ -74,11 +75,12 @@ class WorkbenchService:
                     "scan_issue_students": progress["scan_issue_students"],
                     "failed_papers": len(self.db.papers.list_failed_papers(int(session_id))),
                 }
-                jobs, _total = self.job_manager.list(
-                    session_id=int(session_id),
-                    limit=5,
-                )
-                recent_jobs = [_job_summary(job) for job in jobs]
+                if include_recent_jobs:
+                    jobs, _total = self.job_manager.list(
+                        session_id=int(session_id),
+                        limit=5,
+                    )
+                    recent_jobs = [_job_summary(job) for job in jobs]
                 if reports_dir is not None:
                     from backend.personal_reports import personal_report_summary
                     try:

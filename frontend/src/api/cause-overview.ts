@@ -175,18 +175,12 @@ export function getCauseOverview(
 }
 
 export interface PortraitDimension {
-  comparison?: {
+  comparison: {
     count: number; exams: number; own: number | null; expected: number | null; gap: number | null
     status: 'strong' | 'weak' | 'mixed' | 'limited'
   }
   dimension: string
   mechanisms: string[]
-  score: number | null
-  class_score: number | null
-  delta: number | null
-  sufficient: boolean
-  class_sufficient: boolean
-  opportunity_count: number
   error_count: number
   error_share: number
 }
@@ -229,13 +223,7 @@ function percent(v: unknown): v is number {
 }
 function isDimension(d: unknown): d is PortraitDimension {
   return isRecord(d) && isString(d.dimension) && Array.isArray(d.mechanisms) && d.mechanisms.every(isString)
-    && (d.comparison === undefined || isComparison(d.comparison))
-    && isNonnegInt(d.opportunity_count) && isNonnegInt(d.error_count)
-    && (d.delta === null || (typeof d.delta === 'number' && Math.abs(d.delta) <= 100))
-    && percent(d.error_share) && d.sufficient === (d.opportunity_count >= 3)
-    && (percent(d.score) || (!d.sufficient && d.score === null))
-    && typeof d.class_sufficient === 'boolean'
-    && (percent(d.class_score) || (!d.class_sufficient && d.class_score === null))
+    && isComparison(d.comparison) && isNonnegInt(d.error_count) && percent(d.error_share)
 }
 
 export interface RelatedLoss extends PortraitSession {
@@ -250,7 +238,7 @@ export interface PortraitView {
   practice?: PortraitPractice[]
   session_count: number
   summary: string
-  scale_start: 0 | 20 | 50
+  radar_span: number
   focus_index: number
   related_losses: RelatedLoss[]
   dimensions: PortraitDimension[]
@@ -273,7 +261,7 @@ function isPortraitView(v: unknown): v is PortraitView {
   if (!isRecord(v) || !isString(v.summary) || !isNonnegInt(v.session_count)
     || (v.practice !== undefined && (!Array.isArray(v.practice) || !v.practice.every(isPractice)))
     || !isNonnegInt(v.focus_index) || v.focus_index >= 6
-    || (v.scale_start !== 0 && v.scale_start !== 20 && v.scale_start !== 50)
+    || !isNonnegInt(v.radar_span) || v.radar_span < 10 || v.radar_span > 100
     || !Array.isArray(v.dimensions) || v.dimensions.length !== 6 || !v.dimensions.every(isDimension)
     || !isRecord(v.honest_states) || !isNonnegInt(v.honest_states.blank_count)
     || !isNonnegInt(v.honest_states.unknown_count) || !Array.isArray(v.honest_states.unlabeled_sessions)
@@ -286,13 +274,16 @@ function isPortraitView(v: unknown): v is PortraitView {
     && typeof r.max_score === 'number' && Array.isArray(r.dimensions) && r.dimensions.every(isString))
 }
 
-export function getMechanismProfile(studentId: number, ids: number[], signal: AbortSignal, inspector = false): Promise<MechanismProfile> {
+export function getMechanismProfile(studentId: number, ids: number[], signal: AbortSignal,
+  inspector = false, publishedOnly = false): Promise<MechanismProfile | null> {
   const params = new URLSearchParams()
   if (inspector) params.set('inspector', 'true')
+  if (publishedOnly) params.set('published_only', 'true')
   for (const id of ids) params.append('session_ids', String(id))
   return apiClient.request('/api/students/' + studentId + '/mechanisms?' + params, {
     signal,
     decode(v) {
+      if (publishedOnly && v === null) return null
       if (!isRecord(v) || v.student_id !== studentId || !Array.isArray(v.spectrum)
         || !isPortraitView(v) || !isRecord(v.session_views) || !Object.values(v.session_views).every(isPortraitView)
         || !Array.isArray(v.sessions) || !v.sessions.every(isPortraitSession)

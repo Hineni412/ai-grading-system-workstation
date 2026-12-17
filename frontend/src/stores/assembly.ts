@@ -15,6 +15,7 @@ import {
 import { ApiError } from '../api/errors'
 import type { JobResponse } from '../api/jobs'
 import { useJobStore } from './jobs'
+import { basketRead } from '../components/question-assembly/entry-reads'
 
 export type AssemblyLoadState = 'idle' | 'loading' | 'ready' | 'empty' | 'error'
 export type AssemblySaveState = 'idle' | 'saving' | 'conflict' | 'error'
@@ -121,10 +122,12 @@ export const useAssemblyStore = defineStore('assembly', () => {
 
   async function load(next?: Partial<AssemblyStoreDependencies>): Promise<void> {
     configure(next)
+    const first = loadState.value === 'idle' && !next
     loadState.value = 'loading'
     message.value = ''
     try {
-      draft.value = await dependencies.api.getDraft()
+      draft.value = first ? basketRead.take() ?? await basketRead.read() : await dependencies.api.getDraft()
+      if (saveState.value !== 'saving') saveState.value = 'idle'
       loadState.value = draft.value.order_ids.length ? 'ready' : 'empty'
       await Promise.all([loadQuestions(true), loadRecords()])
     } catch (error) {
@@ -133,7 +136,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     }
   }
 
-  async function loadQuestions(force = false): Promise<void> {
+  async function loadQuestions(force = false, preview?: AssemblyQuestion): Promise<void> {
     const ids = [...draft.value.order_ids]
     const generation = ++questionGeneration
     if (!ids.length) {
@@ -142,37 +145,37 @@ export const useAssemblyStore = defineStore('assembly', () => {
       questionsState.value = 'empty'
       return
     }
-    questionsState.value = 'loading'
     // 增量合并：只抓取尚未解析过的题目 id。题目内容在一次编辑会话内是
     // 稳定的，进入页面或恢复记录时的 force=true 才做全量刷新，避免每次
     // 保存都重拉全部（最多 500 题）富文本 payload。
     const keep = new Set(ids)
-    const knownIds = new Set(questions.value.map((item) => item.id))
-    const fetchIds = force
-      ? [...new Set(ids)]
-      : [...new Set(ids.filter((id) => !knownIds.has(id)))]
+    const known = new Map(questions.value.filter(item => keep.has(item.id)).map(item => [item.id, item]))
+    // 班级组卷已通过同一接口读取候选题。复用题面，保存和冲突恢复仍以服务端为准。
+    if (!force && preview && keep.has(preview.id) && !known.has(preview.id)) {
+      known.set(preview.id, preview)
+    }
+    const fetchIds = [...keep].filter(id => force || !known.has(id))
     try {
-      let merged = questions.value.filter((item) => keep.has(item.id))
       let missing: number[] = []
       if (fetchIds.length) {
+        questionsState.value = 'loading'
+        if (!force && preview) questions.value = [...known.values()]
         const result = await dependencies.api.resolveQuestions(fetchIds)
         if (
           generation !== questionGeneration ||
           ids.join(',') !== draft.value.order_ids.join(',')
         ) return
-        const byId = new Map(merged.map((item) => [item.id, item]))
-        for (const item of result.items) byId.set(item.id, item)
+        for (const item of result.items) if (keep.has(item.id)) known.set(item.id, item)
         missing = result.missing_question_ids
-        for (const id of missing) byId.delete(id)
-        merged = [...byId.values()].filter((item) => keep.has(item.id))
+        for (const id of missing) known.delete(id)
       }
       if (
         generation !== questionGeneration ||
         ids.join(',') !== draft.value.order_ids.join(',')
       ) return
-      questions.value = merged
+      questions.value = [...known.values()]
       missingQuestionIds.value = missing
-      questionsState.value = merged.length ? 'ready' : 'empty'
+      questionsState.value = known.size ? 'ready' : 'empty'
     } catch (error) {
       if (
         generation !== questionGeneration ||
@@ -272,17 +275,25 @@ export const useAssemblyStore = defineStore('assembly', () => {
           for (const done of waiters) done(true)
         } catch (error) {
           saveQueued = false
+          let restored = false
           // A failed edit reverts to the authoritative draft; nothing stays
           // half-applied and the message explains what happened.
           try {
             draft.value = await dependencies.api.getDraft()
+            restored = true
             loadState.value = draft.value.order_ids.length ? 'ready' : 'empty'
             void loadQuestions(true)
           } catch { /* Keep the local draft when even the reload fails. */ }
-          saveState.value = error instanceof ApiError && error.code === 'assembly_draft_conflict'
-            ? 'conflict'
-            : 'error'
-          message.value = safeMessage(error)
+          // 规则拒绝发生在写入前。仅在已恢复服务端草稿后解除未保存状态，调用者仍收到 false。
+          if (restored && error instanceof ApiError && error.code === 'assembly_practice_rule') {
+            saveState.value = 'idle'
+            message.value = '本次选题未加入试卷篮。' + safeMessage(error)
+          } else {
+            saveState.value = error instanceof ApiError && error.code === 'assembly_draft_conflict'
+              ? 'conflict'
+              : 'error'
+            message.value = safeMessage(error)
+          }
           for (const done of waiters) done(false)
           for (const done of saveWaiters.splice(0)) done(false)
           // Edits queued during the reload were reverted and already failed.
@@ -298,6 +309,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
   async function persistDraft(
     nextDraft: AssemblyDraft,
     skipQuestionReloadWhenOrderUnchanged: boolean,
+    preview?: AssemblyQuestion,
   ): Promise<boolean> {
     const previousOrderIds = [...draft.value.order_ids]
     // Apply the edit immediately; the server stays the owner of revision and
@@ -311,12 +323,12 @@ export const useAssemblyStore = defineStore('assembly', () => {
     if (
       !skipQuestionReloadWhenOrderUnchanged
       || !sameQuestionOrder(previousOrderIds, draft.value.order_ids)
-    ) void loadQuestions()
+    ) void loadQuestions(false, preview)
     return enqueueSave()
   }
 
-  async function save(nextDraft = draft.value): Promise<boolean> {
-    return persistDraft(nextDraft, false)
+  async function save(nextDraft = draft.value, preview?: AssemblyQuestion): Promise<boolean> {
+    return persistDraft(nextDraft, false, preview)
   }
 
   async function addQuestions(questionIds: readonly number[], practiceRules = false): Promise<boolean> {

@@ -2,14 +2,20 @@ import { computed, ref, shallowRef, watch, type ComputedRef } from 'vue'
 import { fetchReviewQuestions, type ReviewQuestionSummary } from '../../api/review'
 import { fetchResultsCenter } from '../../api/results-center'
 import { fetchWorkbenchFindings, type TrainingCheck } from '../../api/workbench'
+import { useSessionStore } from '../../stores/session'
+import { useWorkbenchStore } from '../../stores/workbench'
 import { taskSessionId } from '../shell/task-center-format'
 import { finishedExam, highlights, reportFor, type ExamReport, type Highlights } from './workbench-report'
 import type { HomeInputs } from './workbench-home'
+import { canReadScores, type InitialWorkbench } from './initial-workbench'
 
-export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: ComputedRef<boolean>) {
+export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: ComputedRef<boolean>,
+  restored?: { report: ExamReport; causes?: Highlights }, initial?: InitialWorkbench['reads']) {
+  const sessions = useSessionStore()
+  const store = useWorkbenchStore()
   const overview = computed(() => fresh.value ? inputs.value.overview : null)
   const exam = computed(() => overview.value?.current_session)
-  const busy = computed(() => inputs.value.jobs.some(job => taskSessionId(job) === exam.value?.id
+  const busy = computed(() => inputs.value.jobs.some(job => taskSessionId(job) === inputs.value.sessionId
     && ['grading_run', 'grading', 'scan_analysis'].includes(job.job_type)))
   const finished = computed(() => {
     const session = exam.value, p = overview.value?.progress, r = overview.value?.review
@@ -29,22 +35,17 @@ export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: Compu
   })
   const pending = shallowRef<ReviewQuestionSummary[]>([])
   const pendingIssue = ref(false)
-  const report = shallowRef<ExamReport>()
-  const causes = shallowRef<Highlights>()
+  const report = shallowRef<ExamReport | undefined>(restored?.report)
+  const causes = shallowRef<Highlights | undefined>(restored?.causes)
   const follow = shallowRef<TrainingCheck[]>([])
   const issue = ref('')
   const loading = ref(false)
-  watch([overview, finished, previous], ([home, done, prior], _, onCleanup) => {
+  watch([overview, finished], ([home, done], _, onCleanup) => {
     const controller = new AbortController()
     const { signal } = controller
     onCleanup(() => controller.abort())
-    report.value = undefined
-    causes.value = undefined
-    follow.value = []
-    issue.value = ''
     pending.value = []
     pendingIssue.value = false
-    loading.value = false
     const session = home?.current_session
     if (!session || session.id !== inputs.value.sessionId) return
     if (!done && home.review?.item_count) {
@@ -58,19 +59,40 @@ export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: Compu
         pending.value = rows.filter(q => q.needs_review_count).sort((a, b) => b.needs_review_count - a.needs_review_count)
       }).catch(() => { if (!signal.aborted) pendingIssue.value = true })
     }
+  })
 
-    const source = done ? session : prior
-    if (!source) return
+  // 已有完成信号就与概览并行读取。概览仍决定能否展示，以及是否应改读上一场。
+  const source = computed(() => {
+    if (overview.value) return finished.value ? exam.value : previous.value
+    const selected = sessions.currentSession
+    if (store.overviewState !== 'loading' || !selected || busy.value) return undefined
+    return canReadScores(selected) ? selected : undefined
+  })
+  const priorExam = computed(() => !!previous.value)
+  const request = [() => store.overviewGeneration, () => source.value?.id, () => source.value?.kind, priorExam] as const
+  watch(request, ([, id, kind, prior], _, onCleanup) => {
+    const first = prior ? undefined : initial
+    initial = undefined
+    report.value = undefined
+    causes.value = undefined
+    follow.value = []
+    issue.value = ''
+    loading.value = false
+    if (!id) return
+    const controller = new AbortController()
+    const { signal } = controller
+    onCleanup(() => controller.abort())
     loading.value = true
     async function read(id: number, scan: boolean) {
       try {
-        const data = await fetchResultsCenter(id, signal)
+        const findings = scan && !first?.findings ? fetchWorkbenchFindings(id, prior, signal).catch(() => null) : null
+        const data = first?.results ?? await fetchResultsCenter(id, signal)
         if (signal.aborted) return
         if (data.session_id !== id) throw new Error('考试已变化')
         // 两次请求之间可能重批或撤销确认，不能展示过期的成绩轮播。
         if (scan && (data.summary.needs_review_item_count || data.summary.ungraded_item_count
           || data.summary.failed_item_count || data.students.some(s => s.status !== 'complete'))) {
-          issue.value = done ? '评分状态有变化，请重新读取本场进度' : '上次考试的评分状态有变化，请重新读取'
+          issue.value = prior ? '上次考试的评分状态有变化，请重新读取' : '评分状态有变化，请重新读取本场进度'
           return
         }
         const scores = reportFor(data)
@@ -80,19 +102,28 @@ export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: Compu
         }
         report.value = scores
         if (!scan) return
-        const result = await fetchWorkbenchFindings(id, !done, signal)
+        const result = first?.findings ?? await findings
         if (signal.aborted) return
+        if (!result) throw new Error('无法读取讲评')
         causes.value = highlights(result, scores)
         follow.value = result.follow
       } catch {
-        if (!signal.aborted) issue.value = !done ? '上次讲评暂时无法读取'
+        if (!signal.aborted) issue.value = prior ? '上次讲评暂时无法读取'
           : report.value ? '本场错因暂时无法读取' : '本场成绩暂时无法读取'
       } finally {
         if (!signal.aborted) loading.value = false
       }
     }
-    void read(source.id, source.kind === 'scan')
-  }, { immediate: true })
+    void read(id, kind === 'scan')
+  })
+
+  watch([inputs, finished, report, causes, loading], ([input, done, scores, facts, reading]) => {
+    const { overview: home, readiness, analysis, training, jobs } = input
+    if (home && done && scores && !reading && !issue.value && (facts || exam.value?.kind === 'zhixue_import')
+      && readiness && analysis && training && !jobs.length) {
+      store.rememberCompleted(home, { report: scores, causes: facts, readiness, analysis, training })
+    }
+  })
 
   const currentReport = computed(() => finished.value ? report.value : undefined)
   const currentCauses = computed(() => finished.value ? causes.value : undefined)

@@ -11,6 +11,7 @@ from backend.repositories.access import GradingRepositoryAccess, as_grading_repo
 from backend.review.service import ReviewApplicationService
 from path_manager import resolve_stored_file_path
 from backend.question_id_contract import (
+    score_type_maps_from_rubric,
     QuestionIdContractError,
     canonicalize_question_document,
     question_id_coordinates,
@@ -133,9 +134,7 @@ class SessionAnalysisService:
                 scores[question_id] = scores.get(question_id, 0.0) + float(detail.get("score_awarded") or 0)
             for question_id, score_awarded in scores.items():
                 max_score = float(score_map.get(question_id) or 0)
-                if max_score <= 0:
-                    max_score = max(score_awarded, 0.0)
-                elif score_awarded > max_score:
+                if max_score > 0 and score_awarded > max_score:
                     score_awarded = max_score
                 key = (result_class_name, question_id)
                 if key not in buckets:
@@ -233,6 +232,7 @@ class SessionAnalysisService:
                 score_map,
                 question_ids,
                 selected=selected,
+                pending=pending,
             )
             direct_details: list[dict[str, Any]] = []
             for detail in normalized_details:
@@ -317,36 +317,6 @@ def load_session_score_type_maps(
     return score_type_maps_from_rubric(rubric)
 
 
-def score_type_maps_from_rubric(rubric: dict[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
-    score_map: dict[str, float] = {}
-    type_map: dict[str, str] = {}
-    questions = rubric.get("questions") if isinstance(rubric, dict) else []
-    if not isinstance(questions, list):
-        return score_map, type_map
-    for question in questions:
-        if not isinstance(question, dict):
-            continue
-        question_id = str(question.get("question_id") or "").strip()
-        question_type = str(question.get("question_type") or "").strip()
-        if question_id:
-            score_map[question_id] = _to_float(question.get("max_score"), 0.0)
-            type_map[question_id] = question_type
-        parts = question.get("parts")
-        if not isinstance(parts, list):
-            continue
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_id = str(part.get("part_id") or "").strip()
-            if part_id:
-                # A one-part question has the parent as its sole formal detail;
-                # do not let a missing part_score replace the parent maximum.
-                if part_id != question_id:
-                    score_map[part_id] = _to_float(part.get("part_score"), 0.0)
-                    type_map[part_id] = question_type
-    return score_map, type_map
-
-
 def _canonical_details(
     details: list[dict[str, Any]],
     score_map: dict[str, float],
@@ -378,6 +348,7 @@ def normalize_question_analysis_details(
     question_ids: dict[str, str] | None = None,
     *,
     selected: set[str | None] | None = None,
+    pending: set[int] | frozenset[int] = frozenset(),
 ) -> list[dict[str, Any]]:
     if question_ids is None:
         question_ids = {}
@@ -406,7 +377,10 @@ def normalize_question_analysis_details(
     normalized: list[dict[str, Any]] = []
     for question_id, item in merged.items():
         full_score = float(score_map.get(question_id) or 0)
-        if full_score > 0 and float(item.get("score_awarded") or 0) > full_score:
+        # 单条待复核明细保留原分，老师才能看见超出当前满分的记录。
+        ids = item["_source_detail_ids"]
+        awaiting_review = len(ids) == 1 and ids[0] in pending
+        if not awaiting_review and full_score > 0 and float(item.get("score_awarded") or 0) > full_score:
             item["score_awarded"] = full_score
         reasons: list[str] = []
         seen: set[str] = set()
@@ -482,10 +456,3 @@ def _data_root(db: GradingRepositoryAccess) -> Path | None:
 def _optional_text(value: Any) -> str | None:
     text = str(value or "").strip()
     return text or None
-
-
-def _to_float(value: Any, default: float) -> float:
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default

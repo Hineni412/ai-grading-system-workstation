@@ -1,5 +1,6 @@
 import type {
   MasteryFocusPriority,
+  MasteryResponseCounts,
   StandingTier,
   TrainingOverviewDistribution,
   TrainingOverviewNode,
@@ -43,7 +44,20 @@ export function tierClass(tier: string | null | undefined): string {
   return { stable: 'is-good', unsteady: 'is-mid', weak: 'is-low', insufficient: 'is-empty' }[tierOf(tier)]
 }
 
+export function responseSummary(counts: MasteryResponseCounts, trend?: string | null): string {
+  const failed = counts.failed_exams + counts.failed_trainings
+  const pattern = failed > 1 ? '跨场反复' : counts.lost_parts > 1 ? '同场多处' : '单场一次'
+  return [
+    `有效作答 ${counts.parts} 问`,
+    counts.lost_parts ? `${pattern}，独立失分 ${counts.lost_parts} 问` : '无独立失分',
+    counts.exams && `考过 ${counts.exams} 场，失分 ${counts.failed_exams} 场`,
+    counts.trainings && `训练 ${counts.trainings} 次，失分 ${counts.failed_trainings} 次`,
+    trend || (failed ? '尚无后续全对记录' : ''),
+  ].filter(Boolean).join(' · ')
+}
+
 export function masteryDetail(item: {
+  response_counts?: MasteryResponseCounts | null
   mastery?: number | null; value?: number | null; interval_low?: number | null; interval_high?: number | null
   observation_count?: number; full_correct_count?: number; recent_trend?: string | null; tier?: string
   reference_difficulty?: number | null; reason?: string | null
@@ -51,12 +65,12 @@ export function masteryDetail(item: {
   if (!item) return '证据不足'
   const range = item.interval_low != null && item.interval_high != null
     ? `（${formatPercent(item.interval_low)}–${formatPercent(item.interval_high)}）` : ''
-  const counts = item.observation_count !== undefined
-    ? ` · 作答 ${item.observation_count} 处、全对 ${item.full_correct_count ?? 0} 处` : ''
+  const counts = item.response_counts ? responseSummary(item.response_counts, item.recent_trend)
+    : item.observation_count !== undefined ? `作答 ${item.observation_count} 处、全对 ${item.full_correct_count ?? 0} 处` : ''
   const reason = item.reason || (typeof item.reference_difficulty === 'number'
     ? `常考难度 ${item.reference_difficulty.toFixed(1)}` : '')
-  return [`${TIER_LABELS[tierOf(item.tier)]} · 掌握度 ${formatPercent(item.mastery ?? item.value)}${range}${counts}`,
-    item.recent_trend, reason].filter(Boolean).join(' · ')
+  return [`${TIER_LABELS[tierOf(item.tier)]} · 掌握度 ${formatPercent(item.mastery ?? item.value)}${range}`,
+    counts, !item.response_counts && item.recent_trend, reason].filter(Boolean).join(' · ')
 }
 
 export function parentMasteryDetails(
@@ -135,21 +149,19 @@ export function priorityFocusCounts(
     hasFocus = true
     if (entry.focus_priority === 'priority') counts[entry.tier] += 1
   }
-  return hasFocus ? counts : undefined
+  return hasFocus ? counts : byTarget?.[node.knowledge_key]
 }
 
 export function focusScore(node: TrainingOverviewNode, byTarget?: PriorityCountsByTarget): number {
-  if (!node.evidence_student_count) return 0
-  const focus = priorityFocusCounts(node, byTarget)
-  const weightedCount = focus ? focus.weak + .45 * focus.unsteady : node.distribution.weak
-  return discussionPriority(weightedCount, node.evidence_student_count, referenceDifficulty(node),
+  return discussionPriority(priorityFocusCounts(node, byTarget), node.evidence_student_count, referenceDifficulty(node),
     nodeMastery(node), examSessionCount(node))
 }
 
 export function discussionPriority(
-  weightedCount: number, evidence: number, difficulty: number, mastery: number | null, sessions: number,
+  focus: TrainingOverviewPriorityCounts | undefined, evidence: number, difficulty: number, mastery: number | null, sessions: number,
 ): number {
-  if (!evidence) return 0
+  if (!evidence || !focus) return 0
+  const weightedCount = focus.weak + .45 * focus.unsteady
   const expected = Math.min(.85, Math.max(.45, .85 - .12 * (difficulty - 3)))
   const underperformance = Math.max(0, expected - (mastery ?? expected))
   const frequency = .65 + .35 * Math.min(sessions, 4) / 2

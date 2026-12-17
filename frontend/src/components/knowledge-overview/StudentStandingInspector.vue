@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { formatClassName } from '../../utils/class-label'
-import { vContentChange } from '../../lib/utils'
 import StudentMechanisms from './StudentMechanisms.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import { computed, nextTick, ref, useTemplateRef, watch } from 'vue'
@@ -9,8 +8,8 @@ import type { TrainingOverviewNode, TrainingOverviewStanding, TrainingOverviewSt
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import OverviewTierBar from './OverviewTierBar.vue'
-import { FOCUS_LABELS, STANDING_TIER_META, TIER_LABELS, formatPercent, masteryDetail, shortNodeName, type MasteryTier, type StandingTarget, type StudentStandingTargets } from './model'
-import { standingDetailChart, type StandingChartPoint } from './standing-chart'
+import { FOCUS_LABELS, STANDING_TIER_META, TIER_LABELS, formatPercent, masteryDetail, responseSummary, shortNodeName, type MasteryTier, type StandingTarget, type StudentStandingTargets } from './model'
+import { pointTitle, standingDetailChart, type StandingChartPoint } from './standing-chart'
 
 const props = defineProps<{
   student: TrainingOverviewStudent
@@ -71,29 +70,49 @@ const groups = computed(() => {
   return [...chapters.values()]
 })
 
-const currentPoint = computed(() => props.points.find(point => point.sessionId === sessionId.value) ?? props.points.at(-1))
+// 短暂停留只预览读数，离开后恢复教师点击选择的场次。
+const hoveredSession = ref<number>()
+const focusedSession = ref<number>()
+const selectedPoint = computed(() => props.points.find(point => point.sessionId === sessionId.value) ?? props.points.at(-1))
+const currentPoint = computed(() => {
+  const preview = hoveredSession.value ?? focusedSession.value
+  return preview == null ? selectedPoint.value
+    : props.points.find(point => point.sessionId === preview) ?? selectedPoint.value
+})
+function inspectGraph(event: MouseEvent) {
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const col = Math.floor((event.clientX - bounds.left) / bounds.width * props.points.length)
+  hoveredSession.value = props.points[col]?.sessionId
+}
+// 省去同一组场次共有的课程前缀，保留完整悬停标题和读屏名称。
+const coursePrefix = computed(() => {
+  if (props.points.length < 2) return ''
+  const prefix = props.points[0]?.name.match(/^.+?·\s*/)?.[0]
+  return prefix && props.points.every(p => p.name.startsWith(prefix) && p.name.length > prefix.length) ? prefix : ''
+})
 const currentPosition = computed(() => currentPoint.value?.position)
 const taken = computed(() => props.points.filter(point => point.position?.status === 'taken').length)
 const absent = computed(() => props.points.filter(point => point.position?.status === 'absent').length)
 const missing = computed(() => props.points.length - taken.value - absent.value)
 
-function examLabel(point: StandingChartPoint) {
-  if (point.position?.status === 'taken') return point.position.percentile == null ? '已参考' : formatPercent(point.position.percentile)
-  return point.position?.status === 'absent' ? '缺考' : '无成绩'
+function examScore(point: StandingChartPoint) {
+  const position = point.position
+  if (position?.status === 'taken') return position.score ?? '—'
+  return position?.status === 'absent' ? '缺考' : '无成绩'
 }
 
 async function toggleTargets() {
   expanded.value = !expanded.value
   filter.value = 'all'
   await nextTick()
-  if (expanded.value) targetSection.value?.scrollIntoView({ block: 'start' })
-  else if (body.value) body.value.scrollTop = 0
+  targetSection.value?.scrollIntoView({ block: 'start' })
 }
 
 watch(() => props.student.student_id, () => {
   expanded.value = false
   filter.value = 'all'
   sessionId.value = null
+  hoveredSession.value = focusedSession.value = undefined
   if (body.value) body.value.scrollTop = 0
 })
 </script>
@@ -110,9 +129,6 @@ watch(() => props.student.student_id, () => {
         <span class="standing-tier" :class="standing?.tier ? `is-${standing.tier}` : 'is-none'">{{ tierLabel }}</span>
       </div>
       <div class="standing-student-actions">
-        <AppButton variant="ghost" size="small" title="看卡点溯源" @click="emit('stuck')">
-          {{ stuckCount == null ? '看卡点溯源' : `反复卡点 ${stuckCount} 项` }}
-        </AppButton>
         <AppButton size="small" :disabled="index === 0" @click="emit('move', -1)">
           <template #leading><ChevronLeft :size="15" /></template>上一名
         </AppButton>
@@ -124,35 +140,56 @@ watch(() => props.student.student_id, () => {
       </div>
     </header>
 
-    <div ref="body" v-content-change="student.student_id" class="standing-inspector-body">
-      <StudentMechanisms :key="student.student_id" :student="student" :session-ids="mechanismSessions" inspector />
+    <div ref="body" class="standing-inspector-body">
+      <StudentMechanisms :student="student" :session-ids="mechanismSessions" inspector>
+        <template #step-actions>
+          <RouterLink class="app-text-action" :to="{ name: 'knowledge-overview', query: { view: 'steps', student: student.student_id } }">步骤记录</RouterLink>
+          <AppButton variant="ghost" size="small" title="看本学期卡点溯源" @click="emit('stuck')">
+            {{ stuckCount == null ? '看卡点溯源' : `反复卡点 ${stuckCount} 项` }}
+          </AppButton>
+        </template>
+      </StudentMechanisms>
       <div class="standing-inspector-breakdown">
-        <section class="standing-inspector-exams" aria-label="各场位置">
-          <div class="standing-inspector-section-head"><h4>各场位置</h4><small>同场位次百分位</small></div>
-          <template v-if="currentPoint">
-            <div class="standing-attendance">
+        <section class="standing-inspector-exams" aria-label="历次考试成绩与名次">
+          <div class="standing-inspector-section-head">
+            <h4>历次考试 <small>同场位次百分位</small></h4>
+            <div v-if="currentPoint" class="standing-attendance">
               <span>实考 <strong>{{ taken }} / {{ points.length }} 场</strong></span>
               <span v-if="absent" class="is-weak">缺考 {{ absent }} 场</span><span v-if="missing">无成绩 {{ missing }} 场</span>
             </div>
+          </div>
+          <template v-if="currentPoint">
             <div class="standing-plot-scroll">
               <div class="standing-plot-track" :style="{ '--standing-exam-count': points.length }">
                 <div v-if="taken" class="standing-plot-axis" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
-                <div v-if="taken" class="standing-plot-graph" v-html="standingDetailChart(points, currentPoint.sessionId)"></div>
+                <div v-if="taken" class="standing-plot-graph"
+                  @mousemove="inspectGraph" @mouseleave="hoveredSession = undefined"
+                  v-html="standingDetailChart(points, currentPoint.sessionId)"></div>
+                <div class="standing-exam-labels" aria-hidden="true">
+                  <span>场次</span><span>得分</span><span>同场名次</span><span>百分位</span>
+                </div>
                 <div class="standing-plot-sessions" role="group" aria-label="选择考试场次">
                   <button v-for="point in points" :key="point.sessionId" type="button" class="standing-exam-point"
-                    :aria-pressed="currentPoint.sessionId === point.sessionId" @click="sessionId = point.sessionId">
-                    <span>{{ point.name }}</span><strong :class="{ 'is-weak': point.position?.status === 'absent' }">{{ examLabel(point) }}</strong>
+                    :title="point.fullName" :aria-label="pointTitle(point)"
+                    :class="{ 'reading-session': currentPoint.sessionId === point.sessionId }"
+                    @mouseenter="hoveredSession = point.sessionId" @mouseleave="hoveredSession = undefined"
+                    @focus="hoveredSession = undefined; focusedSession = point.sessionId" @blur="focusedSession = undefined"
+                    :aria-pressed="selectedPoint?.sessionId === point.sessionId" @click="sessionId = point.sessionId">
+                    <span class="standing-exam-name">{{ point.name.slice(coursePrefix.length) }}</span>
+                    <strong :class="{ 'is-weak': point.position?.status === 'absent' }">{{ examScore(point) }}</strong>
+                    <span>{{ point.position?.status === 'taken' && point.position.rank != null ? `第${point.position.rank}名` : '—' }}</span>
+                    <span>{{ point.position?.status === 'taken' ? formatPercent(point.position.percentile) : '—' }}</span>
                   </button>
                 </div>
               </div>
             </div>
             <div class="standing-exam-readout" aria-live="polite">
-              <strong>{{ currentPoint.name }}</strong>
+              <strong>{{ currentPoint.fullName }}</strong>
               <template v-if="currentPosition?.status === 'taken'">
                 <span v-if="currentPosition.score != null">得分 {{ currentPosition.score }}<template v-if="currentPosition.full_score != null"> / {{ currentPosition.full_score }}</template></span>
                 <span v-if="currentPosition.rank != null">同场第 {{ currentPosition.rank }}<template v-if="currentPosition.participant_count != null"> / {{ currentPosition.participant_count }}</template> 名</span>
               </template>
-              <span v-else :class="{ 'is-weak': currentPosition?.status === 'absent' }">{{ examLabel(currentPoint) }}</span>
+              <span v-else :class="{ 'is-weak': currentPosition?.status === 'absent' }">{{ examScore(currentPoint) }}</span>
             </div>
           </template>
           <StatePanel v-else compact kind="empty" title="当前范围没有考试场次" />
@@ -161,7 +198,7 @@ watch(() => props.student.student_id, () => {
         <section ref="targetSection" class="standing-inspector-targets" :aria-label="`本册${targetLabel}`">
           <div class="standing-target-heading">
             <div class="standing-inspector-section-head">
-              <h4>本册{{ targetLabel }} <small v-if="targets.items.length">有作答 {{ targets.items.length }} 项</small></h4>
+              <h4>{{ expanded ? '本册' : '薄弱' }}{{ targetLabel }} <small v-if="targets.items.length">有作答 {{ targets.items.length }} 项</small></h4>
               <AppButton v-if="targets.items.length" variant="ghost" size="small" :aria-expanded="expanded" @click="toggleTargets">
                 {{ expanded ? '收起' : '全部' }}{{ targetLabel }}
               </AppButton>
@@ -193,7 +230,8 @@ watch(() => props.student.student_id, () => {
                       <small v-if="!expanded || item.evidence.observation_count != null || item.evidence.focus_priority">
                         <template v-if="!expanded">{{ item.chapter }}</template>
                         <template v-if="!expanded && item.evidence.observation_count != null"> · </template>
-                        <template v-if="item.evidence.observation_count != null">作答 {{ item.evidence.observation_count }} 处</template>
+                        <template v-if="item.evidence.response_counts">{{ responseSummary(item.evidence.response_counts, item.evidence.recent_trend) }}</template>
+                        <template v-else-if="item.evidence.observation_count != null">作答 {{ item.evidence.observation_count }} 处</template>
                         <span v-if="item.evidence.focus_priority" class="standing-target-focus" :data-focus="item.evidence.focus_priority">
                           {{ FOCUS_LABELS[item.evidence.focus_priority] }}
                         </span>

@@ -8,7 +8,7 @@ import { resolveReviewItem, type ReviewItemLike } from '../../api/review'
 import { aiStepFor, previousFailedSteps, stepNumber, useReviewDraftStore, type ReviewDraft } from '../../stores/review-drafts'
 import { stepExplanation } from '../../utils/grading-reasons'
 
-const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean; processRequired: boolean }>()
+const props = defineProps<{ item: ReviewItemLike; draft: ReviewDraft; index: number; disabled: boolean; impactOnly?: boolean; compact?: boolean; processRequired: boolean }>()
 const store = useReviewDraftStore()
 const step = computed(() => props.draft.stepScores![props.index]!)
 const ai = computed(() => aiStepFor(props.item, step.value))
@@ -44,10 +44,10 @@ function toggleCarry(checked: boolean): void {
     <p v-if="step.recheck" class="review-step-record__recheck app-notice">
       <QuestionHtmlBlock :text="step.recheck" inline wrap />
     </p>
-    <p v-if="record" :title="record" class="review-step-record__text">
+    <p v-if="record && !compact" :title="record" class="review-step-record__text">
       {{ disabled && saved ? '已记录' : '保存后记录' }} · <QuestionHtmlBlock :text="record" inline wrap />
     </p>
-    <label v-else-if="!aiFailed" class="review-step-record__note">
+    <label v-else-if="!record && !aiFailed" class="review-step-record__note">
       <span>扣分原因</span>
       <input :value="step.note" tabindex="-1" placeholder="人工复核扣分" aria-label="本步扣分原因"
         :disabled="disabled" @input="store.updateStep(draft.key, index, { note: ($event.target as HTMLInputElement).value })">

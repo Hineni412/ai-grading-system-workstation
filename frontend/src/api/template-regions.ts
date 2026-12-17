@@ -170,16 +170,15 @@ export function fetchRegionAutoProposal(id: number, signal?: AbortSignal): Promi
     },
   })
 }
+export function decodeRegionReadiness(value: unknown): RegionReadiness {
+  if (!isRecord(value) || !exact(value, ['session_id', 'scoring_configured', 'template_present', 'template_ready'])
+    || !positive(value.session_id) || typeof value.scoring_configured !== 'boolean'
+    || typeof value.template_present !== 'boolean' || typeof value.template_ready !== 'boolean') throw new Error('Invalid region readiness')
+  return value as unknown as RegionReadiness
+}
 export function fetchRegionReadiness(id: number, signal?: AbortSignal): Promise<RegionReadiness> {
   return apiClient.request(`/api/sessions/${requireSessionId(id)}/regions/readiness`, {
-    signal,
-    decode(value) {
-      if (!isRecord(value) || !exact(value, ['session_id', 'scoring_configured', 'template_present', 'template_ready'])
-        || !positive(value.session_id) || typeof value.scoring_configured !== 'boolean'
-        || typeof value.template_present !== 'boolean'
-        || typeof value.template_ready !== 'boolean') throw new Error('Invalid region readiness')
-      return value as unknown as RegionReadiness
-    },
+    signal, decode: decodeRegionReadiness,
   })
 }
 export async function uploadTemplate(id: number, file: File, firstPageRole: UploadPageRole): Promise<TemplateSummary> {

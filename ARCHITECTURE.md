@@ -57,7 +57,7 @@ API 路由通过契约连接领域服务。读取按考试、学生、班级与�
 
 考试与题库共用 `backend/llm/gateway.py`。任务给出业务结构，服务商配置和传输适配负责转换请求，收到回复后按原业务契约验收。模型调用、日志和资料边界见[安全与诊断](docs/security/SECURITY.md)。服务商地址、支持的模型与接口字段从配置和适配代码读取。
 
-扫描答卷的外部助手批改通过 `tools/assistant_tasks.py` 调用应用接口领取和提交，`backend/scan_grading/assistant_grading.py` 复用本场预检、评分依据和成绩写入。题库等模型任务由网关交给 `backend/llm/external_assistant.py`，应用与助手在 `user_data/assistant_tasks/` 通过文件交换请求和回执，网关继续校验结构化结果。具体操作见[助手说明](docs/maintenance/assistant-operations.md)。
+扫描答卷由正式批改服务统一生成模型请求并校验、保存成绩。API 直接执行请求。Codex 通过 `tools/assistant_tasks.py` 领取同一请求并交回回答，`AgentGradingClient` 与 `AgentQueue` 负责本次运行的排队和恢复。题库等通用模型任务仍可使用 `backend/llm/external_assistant.py` 的文件通道。具体操作见[正式批改操作](docs/maintenance/assistant-operations.md)。
 
 本地 OCR 与 Word、PDF 转换共用运行环境中的资源。考试与题库解析图文时保留来源身份和材料归属，转换成果作为独立材料保存。旧格式在对应加载边界兼容读取。
 

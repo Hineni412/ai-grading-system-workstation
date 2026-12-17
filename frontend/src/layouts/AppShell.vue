@@ -1,23 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
-import { RouterView, useRoute } from 'vue-router'
+import { readLocalPreference, writeLocalPreference } from '../lib/local-preferences'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
+import { RouterView, useRoute, useRouter } from 'vue-router'
+import { scheduleWarmup } from '../router/warmup'
 
 import AppSidebar from '../components/shell/AppSidebar.vue'
 import AppTopbar from '../components/shell/AppTopbar.vue'
 import CommandPalette from '../components/shell/CommandPalette.vue'
-import StudentStuckChainDialog from '../components/students/StudentStuckChainDialog.vue'
+import { studentStuckChainTarget } from '../features/student-stuck-chain/dialog'
 import TaskCenterDock from '../components/shell/TaskCenterDock.vue'
 import { gradingRunRouteDefinition } from '../navigation'
 import { useReviewDraftStore } from '../stores/review-drafts'
 import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useSessionStore } from '../stores/session'
+import { useWorkbenchStore } from '../stores/workbench'
 import { useJobStore } from '../stores/jobs'
 import { examPickerKey } from '../composables/useSessionSwitch'
+import { dockPanel } from '../composables/workspace-dock'
 
+const StudentStuckChainDialog = defineAsyncComponent(() => import('../components/students/StudentStuckChainDialog.vue'))
 const route = useRoute()
+const router = useRouter()
 const questionWorkspace = computed(() => ['/question-bank', '/question-assembly'].includes(route.path))
 const sessionStore = useSessionStore()
+const workbench = useWorkbenchStore()
 const draftStore = useReviewDraftStore()
 const configStore = useConfigWorkspaceStore()
 const curriculumScope = useCurriculumScopeStore()
@@ -43,13 +50,14 @@ async function hydrateConfigWorkspace(): Promise<void> {
   } finally { configHydration.value = null }
 }
 const navigationOpen = ref(false)
+watch(dockPanel, panel => { if (panel) navigationOpen.value = false })
 const narrowNavigation = ref(false)
 const paletteOpen = ref(false)
 const examPicker = ref(false)
 provide(examPickerKey, examPicker)
 watch(examPicker, open => { if (open && narrowNavigation.value) navigationOpen.value = true })
 /* 桌面默认自动收起，悬停展开不挤动正文；仅固定状态保存在浏览器。 */
-const sidebarPinned = ref(localStorage.getItem(SIDEBAR_PINNED_KEY) === '1')
+const sidebarPinned = ref(readLocalPreference(SIDEBAR_PINNED_KEY) === '1')
 const sidebarPreview = ref(false)
 let navigationMediaQuery: MediaQueryList | null = null
 const sidebarOpen = computed(() => !narrowNavigation.value || navigationOpen.value)
@@ -67,7 +75,7 @@ function syncNavigationMode(
 
 function toggleSidebarCollapse(): void {
   sidebarPinned.value = !sidebarPinned.value
-  localStorage.setItem(SIDEBAR_PINNED_KEY, sidebarPinned.value ? '1' : '0')
+  writeLocalPreference(SIDEBAR_PINNED_KEY, sidebarPinned.value ? '1' : '0')
 }
 
 function onBeforeUnload(event: BeforeUnloadEvent): void {
@@ -85,7 +93,12 @@ watch(
     /* 页面过渡期间旧视图仍挂在 DOM（page-leave-active 隐藏待卸载），跳过它取新页标题 */
     const headings = document.querySelectorAll<HTMLElement>('#main-workspace h1')
     const target = [...headings].find(heading => heading.closest('.page-leave-active') === null)
-    target?.focus()
+    const focused = document.activeElement
+    requestAnimationFrame(() => {
+      if (target?.isConnected && route.fullPath === _next && document.activeElement === focused) {
+        target.focus({ preventScroll: true })
+      }
+    })
   },
 )
 
@@ -95,7 +108,7 @@ onMounted(() => {
   navigationMediaQuery.addEventListener('change', syncNavigationMode)
   window.addEventListener('beforeunload', onBeforeUnload)
   void jobs.initialize()
-  void sessionStore.initialize().then(async () => {
+  void sessionStore.initializeOnce().then(async () => {
     if (sessionStore.loadState !== 'ready') return
     await configStore.hydrateSafeIndex(
       sessionStore.sessions.map(({ id }) => id),
@@ -118,8 +131,21 @@ onMounted(() => {
       sessionStore.clearSelection()
     }
     await hydrateConfigWorkspace()
-  }).finally(() => {
+  }).finally(async () => {
     hydratingWorkspace.value = false
+    await router.isReady()
+    if (route.path === '/workbench') scheduleWarmup(router)
+    // 直接刷新成绩页后还没有最近考试。空闲时只准备列表，实际进入仍重新读取。
+    if (route.path === '/results' && !workbench.overview) {
+      const selected = sessionStore.currentSession
+      const volume = curriculumScope.selectedVolumeId
+      setTimeout(() => {
+        if (!selected || sessionStore.currentSession !== selected || curriculumScope.selectedVolumeId !== volume
+          || document.hidden || route.path !== '/results' || workbench.overviewState !== 'idle'
+          || [...jobs.references.values()].some(job => !job.terminal)) return
+        void workbench.prepareRecent(selected.id, volume)
+      }, 180)
+    }
   })
 })
 
@@ -138,7 +164,11 @@ watch(
   },
 )
 
-watch(() => route.path, () => { void hydrateConfigWorkspace() })
+watch(() => route.path, path => {
+  void hydrateConfigWorkspace()
+  // 刷新配置、阅卷页后第一次返回工作台，也提前备好“看成绩”所需的页面和只读数据。
+  if (path === '/workbench' && !hydratingWorkspace.value) scheduleWarmup(router, true)
+})
 
 watch(
   () => Object.values(jobs.jobs)
@@ -179,9 +209,11 @@ onBeforeUnmount(() => {
       :navigation-open="navigationOpen"
       @toggle-navigation="navigationOpen = !navigationOpen"
     />
+    <TaskCenterDock />
     <main id="main-workspace" class="main-workspace" tabindex="-1">
+      <p v-if="!route.matched.length && sessionStore.loadState === 'loading'" class="workspace-startup" role="status">正在读取工作台…</p>
       <RouterView v-slot="{ Component }">
-        <Transition name="page">
+        <Transition name="page" :css="!['/workbench', '/results', '/grading'].includes(route.path)">
           <component
             :is="Component"
             v-if="Component"
@@ -193,7 +225,11 @@ onBeforeUnmount(() => {
       </RouterView>
     </main>
     <CommandPalette v-model:open="paletteOpen" />
-    <StudentStuckChainDialog />
-    <TaskCenterDock />
+    <StudentStuckChainDialog v-if="studentStuckChainTarget" />
   </div>
 </template>
+
+<style scoped>
+.workspace-startup { padding: var(--space-4); color: var(--color-text-secondary); animation: show-status 0s 400ms backwards; }
+@keyframes show-status { from { visibility: hidden; } }
+</style>

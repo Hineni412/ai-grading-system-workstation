@@ -186,6 +186,11 @@ class ResultsCenterService:
             student.current_score
             for student in complete_students
         ]
+        # 组条目可能是整组唯一的记录。按实际组员排除拆分项，合并分只计一次。
+        grouped_members = {
+            member for item in items if item.metadata.get("combined_group_id") is not None
+            for member in item.metadata["combined_group_members"]
+        }
         summary = ResultsCenterSummary(
             student_count=len(students),
             complete_student_count=len(complete_students),
@@ -193,8 +198,7 @@ class ResultsCenterService:
             average_score=_average(complete_scores),
             highest_score=max(complete_scores) if complete_scores else None,
             lowest_score=min(complete_scores) if complete_scores else None,
-            # 合并给分组满分已包含在成员评分项内，不再重复计入卷面总分。
-            max_score=sum(question.max_score for question in questions if not question.combined_group),
+            max_score=sum(q.max_score for q in questions if q.question_id not in grouped_members),
             ungraded_item_count=sum(q.ungraded_count for q in questions),
             failed_item_count=sum(q.failed_count for q in questions),
             needs_review_item_count=sum(q.needs_review_count for q in questions),

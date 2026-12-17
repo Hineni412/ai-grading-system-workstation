@@ -527,8 +527,8 @@ const tableMarkupByBlock = computed(() => {
 </template>
 
 <style>
-.app-dialog-overlay:has(+ .question-image-dialog) { z-index: 1220; }
-.app-dialog.question-image-dialog { z-index: 1221; }
+.app-dialog-overlay:has(+ .question-image-dialog) { z-index: var(--layer-image-mask); }
+.app-dialog.question-image-dialog { z-index: var(--layer-image); }
 </style>
 
 <style scoped>

@@ -1,0 +1,247 @@
+/* 试题诊断，两种视图共用同一题目的统计与作答。 */
+.class-analysis .app-segmented button,
+.diagnosis-keys,
+.diagnosis-list-footer,
+.diagnosis-cause-line,
+.diagnosis-mean,
+.diagnosis-percent,
+.diagnosis-stem-switch,
+.diagnosis-selected {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.class-analysis .diagnosis-view button[aria-pressed='true'] {
+  background: var(--color-accent);
+  color: var(--color-bg-surface);
+}
+
+.diagnosis-keys {
+  margin-inline-start: auto;
+  font-size: var(--font-size-caption);
+  color: var(--color-text-secondary);
+}
+
+.diagnosis-keys kbd {
+  padding: 1px 6px;
+  background: var(--card);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+}
+
+.diagnosis-filters {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.diagnosis-filters .class-analysis__note,
+.diagnosis-list-footer small,
+.diagnosis-roster small,
+.class-analysis__cause-paper-head small,
+.diagnosis-lost,
+.diagnosis-table small {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-secondary);
+  white-space: nowrap;
+}
+
+.diagnosis-filters .class-analysis__note { padding-inline: var(--space-2); }
+.class-analysis__list-row.is-selected strong { color: var(--color-accent); }
+.class-analysis__list-row + .class-analysis__list-row:not(:hover, .is-selected) {
+  border-top: 1px solid var(--color-border-subtle);
+}
+.diagnosis-list-footer {
+  justify-content: flex-end;
+  border-top: 1px solid var(--color-border-subtle);
+  padding: var(--space-2) var(--space-1) 0;
+}
+
+.diagnosis-list-footer > small:first-child { margin-inline-end: auto; }
+.diagnosis-list-footer button,
+.diagnosis-expand,
+.diagnosis-return,
+.diagnosis-question,
+.diagnosis-issue,
+.diagnosis-pair-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  min-height: var(--control-height-small);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-accent);
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diagnosis-list-footer button {
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-default);
+}
+.diagnosis-list-footer button:disabled { opacity: var(--opacity-disabled); cursor: default; }
+.diagnosis-list-footer button:hover:enabled,
+.diagnosis-expand:hover,
+.diagnosis-return:hover,
+.diagnosis-pair-action,
+.diagnosis-step {
+  background: var(--color-bg-selected);
+  color: var(--color-accent);
+}
+
+.diagnosis-expand { color: var(--color-text-secondary); }
+.diagnosis-expand.is-reading, .class-analysis__reference:empty + .diagnosis-expand { margin-inline-start: auto; }
+.diagnosis-content, .diagnosis-table__scroll { flex: 1; overflow: auto; min-height: 0; }
+.diagnosis-stem-switch, .diagnosis-selected {
+  justify-content: space-between;
+  font-size: var(--font-size-dense);
+}
+.diagnosis-stem-switch { margin-block-end: var(--space-2); }
+.diagnosis-stem-switch button { display: inline-flex; align-items: center; gap: var(--space-1); }
+.diagnosis-first-loss > section { padding: var(--space-4); border-top: 1px solid var(--color-border-subtle); }
+.diagnosis-first-loss .class-analysis__note { color: var(--color-text-secondary); }
+
+/* 右侧先呈现得分结构和错法，之后是作答状态和分数段。 */
+.class-analysis__outcome > section,
+.diagnosis-selected {
+  padding-block: var(--space-4);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.diagnosis-selected { order: -3; padding-block: var(--space-2); }
+.class-analysis__outcome > .class-analysis__structure { order: -2; }
+.class-analysis__outcome > :is(.diagnosis-causes, .is-answers) { order: -1; }
+.diagnosis-causes h3 { display: flex; justify-content: space-between; align-items: center; }
+.diagnosis-causes h3 small { color: var(--color-text-secondary); font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); }
+.diagnosis-brief {
+  max-height: 7.5em;
+  overflow-y: auto;
+  line-height: var(--line-height-body);
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding-bottom: var(--space-3);
+}
+.diagnosis-first-loss .class-analysis__score-list { margin-top: var(--space-2); }
+.is-answers .class-analysis__score-band:has(> .diagnosis-pair-action) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  padding-right: var(--space-1);
+}
+.is-answers .class-analysis__score-list { grid-column: 1 / -1; }
+.class-analysis__outcome h3 { font-size: var(--font-size-body); }
+.diagnosis-mean {
+  align-items: baseline;
+  flex: 0 0 100%;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--font-size-dense);
+  color: var(--color-text-secondary);
+}
+.diagnosis-mean strong { font-size: 32px; color: var(--color-accent); line-height: 1.2; }
+.diagnosis-mean > span { margin-inline-start: auto; }
+.diagnosis-mean b { color: var(--color-text-primary); }
+.class-analysis__structure .class-analysis__structure-counts { order: 1; }
+.diagnosis-cause-line .class-analysis__cause-summary { flex: 1; min-width: 0; }
+.diagnosis-cause-line .class-analysis__cause-summary b { white-space: nowrap; }
+.diagnosis-step {
+  display: inline-block;
+  padding: 0 var(--space-1);
+  margin-inline-end: var(--space-1);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-caption);
+}
+.diagnosis-snippet {
+  display: block;
+  overflow: hidden;
+  margin-top: var(--space-1);
+  max-height: 3em;
+  font-size: var(--font-size-dense);
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+.diagnosis-pair-action {
+  flex: none;
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+}
+.diagnosis-pair-action:hover,
+.diagnosis-pair-action[aria-pressed='true'] { background: var(--color-accent); color: var(--card); }
+.class-analysis__cause-paper-head h3 { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.class-analysis__cause-paper-head small, .diagnosis-roster small { margin-inline-start: var(--space-2); }
+.diagnosis-answers { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.diagnosis-answers.is-paired { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.diagnosis-answers.is-paired .diagnosis-answer { border-top: 2px solid var(--color-accent); }
+.diagnosis-answers.is-paired .diagnosis-answer + .diagnosis-answer { border-top-color: var(--color-success); }
+.diagnosis-roster { padding-top: var(--space-2); }
+.diagnosis-roster button[aria-pressed='true'] { box-shadow: inset 0 0 0 1px var(--color-accent); }
+
+/* 整卷时，统计栏位置不动，表格覆盖目录和题面。 */
+.class-analysis__body.is-table {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--diagnosis-side);
+  grid-template-rows: minmax(0, 1fr);
+}
+.is-table .class-analysis__detail, .is-table .class-analysis__detail-columns { display: contents; }
+.is-table .class-analysis__list { width: auto; }
+.is-table .diagnosis-filters { display: flex; align-items: center; flex-wrap: wrap; padding-inline: var(--space-2); }
+.is-table .class-analysis__sort button { padding-inline: var(--space-3); }
+.is-table .diagnosis-filters > button { margin-inline-start: auto; }
+.diagnosis-table {
+  width: 100%;
+  min-width: 720px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: var(--font-size-dense);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--line-height-body);
+  text-align: start;
+}
+.diagnosis-table th, .diagnosis-table td {
+  padding: 10px var(--space-2);
+  text-align: start;
+  border-bottom: 1px solid var(--color-border-subtle);
+  overflow-wrap: anywhere;
+}
+.diagnosis-table th {
+  color: var(--color-text-secondary);
+  background: var(--color-bg-subtle);
+  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-caption);
+}
+.diagnosis-table thead th { position: sticky; top: 0; z-index: 1; }
+.diagnosis-table thead th:nth-child(1) { width: 14%; }
+.diagnosis-table thead th:nth-child(2) { width: 21%; }
+.diagnosis-table thead th:nth-child(3) { width: 15%; }
+.diagnosis-table :is(th, td):is(:nth-child(4), :nth-child(5)) { width: 6%; text-align: center; }
+.diagnosis-table thead th:nth-child(7) { width: 84px; text-align: center; }
+.diagnosis-table tr[data-question-id] { cursor: pointer; }
+.diagnosis-table tr[data-question-id]:hover { background: var(--color-bg-subtle); }
+.diagnosis-table tr[aria-current='true'] td { background: var(--color-bg-selected); }
+.diagnosis-table tr[aria-current='true'] td:first-child { box-shadow: inset 3px 0 var(--color-accent); }
+.diagnosis-table td:last-child { text-align: center; }
+.diagnosis-table .class-analysis__ratebar { flex: 1; min-width: 20px; height: 6px; margin: 0; }
+.diagnosis-question, .diagnosis-issue { white-space: normal; padding-inline: 0; text-align: start; color: inherit; }
+.diagnosis-question { font-weight: var(--font-weight-semibold); }
+.diagnosis-question svg { flex: none; color: var(--color-text-muted); }
+.diagnosis-issue { width: 100%; justify-content: space-between; }
+.diagnosis-issue b { white-space: nowrap; }
+.diagnosis-question:hover, .diagnosis-issue:hover, [aria-current='true'] .diagnosis-question { color: var(--color-accent); }
+
+@media (max-width: 1100px) {
+  .class-analysis__body:not(.is-table) .class-analysis__list { width: 220px; }
+  .class-analysis__body .class-analysis__outcome { padding-inline: var(--space-3); }
+  .class-analysis__body { --diagnosis-side: 282px; }
+  .diagnosis-keys { display: none; }
+}
+@media (max-width: 960px) {
+  .class-analysis .class-analysis__body { display: flex; height: auto; flex-direction: column; }
+  .class-analysis .class-analysis__body .class-analysis__list { width: auto; max-height: 420px; }
+  .class-analysis .class-analysis__detail-columns { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; }
+  .diagnosis-answers.is-paired { grid-template-columns: minmax(0, 1fr); }
+  .diagnosis-list-footer { flex-wrap: wrap; }
+}

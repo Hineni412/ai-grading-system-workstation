@@ -15,7 +15,8 @@ import {
   ListboxRoot,
   VisuallyHidden,
 } from 'reka-ui'
-import { Search } from '@lucide/vue'
+import { ListChecks, Search } from '@lucide/vue'
+import { dockPanel } from '../../composables/workspace-dock'
 
 import type { SessionSummary } from '../../api/sessions'
 import { restoreOverlayFocus } from '../../lib/utils'
@@ -37,7 +38,8 @@ const query = ref('')
 const searchBox = ref<HTMLElement>()
 const navigating = ref(false)
 let opener: HTMLElement | null = null
-let pendingPage: PageCommand | null = null
+let pendingPage: PageCommand | 'tasks' | null = null
+const taskMatch = computed(() => ['任务中心', '已收起', '历史记录'].some(label => label.includes(query.value.trim())))
 const pageItems = computed(() => matchingPages(
   query.value, sessionStore.selectedSessionId, sessionStore.currentSession?.kind === 'zhixue_import',
 ))
@@ -50,14 +52,14 @@ const sessionItems = computed<SessionSummary[]>(() => {
   )
 })
 
-const hasResults = computed(() => pageItems.value.length + sessionItems.value.length > 0)
+const hasResults = computed(() => taskMatch.value || pageItems.value.length + sessionItems.value.length > 0)
 
 function clearSearch() {
   query.value = ''
   searchBox.value?.querySelector('input')?.focus()
 }
 
-function openPage(item: PageCommand) {
+function openPage(item: PageCommand | 'tasks') {
   if (navigating.value) return
   pendingPage = item
   open.value = false
@@ -69,6 +71,10 @@ async function onCloseAutoFocus(event: Event) {
   pendingPage = null
   if (!item) return restoreOverlayFocus(event, opener)
   event.preventDefault()
+  if (item === 'tasks') {
+    dockPanel.value = 'tasks'
+    return
+  }
   navigating.value = true
   try {
     const destination = router.resolve(item.path)
@@ -129,7 +135,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
         @close-auto-focus="onCloseAutoFocus">
         <VisuallyHidden><DialogTitle>快速跳转</DialogTitle></VisuallyHidden>
         <ListboxRoot class="command-palette__listbox" highlight-on-hover :aria-busy="navigating || undefined">
-          <div ref="searchBox" class="command-palette__search">
+          <div ref="searchBox" class="command-palette__search app-input-group">
             <Search :size="16" :stroke-width="1.8" aria-hidden="true" />
             <ListboxFilter
               v-model="query"
@@ -145,8 +151,13 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
             <AppIconButton v-if="query" label="清空搜索" size="compact" icon="close" @click="clearSearch" />
           </div>
           <ListboxContent id="quick-navigation-options" class="command-palette__content" aria-label="跳转结果">
-            <ListboxGroup v-if="pageItems.length">
+            <ListboxGroup v-if="taskMatch || pageItems.length">
               <ListboxGroupLabel class="command-palette__group-label">页面</ListboxGroupLabel>
+              <ListboxItem v-if="taskMatch" class="command-palette__item" value="tasks" text-value="任务中心"
+                @select="openPage('tasks')">
+                <ListChecks :size="16" aria-hidden="true" />
+                <span class="command-palette__item-copy"><strong>任务中心</strong><small>当前、已收起和历史记录</small></span>
+              </ListboxItem>
               <ListboxItem
                 v-for="item in pageItems"
                 :key="item.path"
@@ -202,7 +213,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
 .command-palette__overlay {
   position: fixed;
   inset: 0;
-  z-index: 1070;
+  z-index: var(--layer-command-mask);
   background: var(--color-overlay-mask);
   backdrop-filter: blur(2px);
 }
@@ -211,7 +222,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
   position: fixed;
   inset-inline: 0;
   top: 14vh;
-  z-index: 1071;
+  z-index: var(--layer-command);
   width: min(560px, calc(100vw - var(--space-6)));
   margin-inline: auto;
   overflow: hidden;
@@ -237,7 +248,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
 
 .command-palette__search:focus-within {
   color: var(--color-accent);
-  border-block-end-color: var(--color-accent);
 }
 
 .command-palette__input {
@@ -248,11 +258,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
   background: transparent;
   color: var(--color-text-primary);
   outline: none;
-}
-
-.command-palette__input:focus-visible {
-  outline: none;
-  box-shadow: none;
 }
 
 .command-palette__content {

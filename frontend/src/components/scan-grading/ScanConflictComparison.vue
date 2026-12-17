@@ -1,45 +1,16 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
-import { fetchRegionWorkspace } from '../../api/template-regions'
+import { computed } from 'vue'
+import type { ScanHeaderFrame } from './useScanHeaderFrame'
 import AppButton from '../design-system/AppButton.vue'
 import ScanPaperImage from './ScanPaperImage.vue'
 import type { ConflictTarget, ScanPreflightController } from './useScanPreflight'
 
 const props = defineProps<{
-  sessionId: number
+  frame: ScanHeaderFrame
   conflict: NonNullable<ScanPreflightController['selectedConflict']['value']>
   disabled: boolean
 }>()
 defineEmits<{ jump: [key: string]; keep: [target: ConflictTarget]; view: [target: ConflictTarget] }>()
-
-// 使用正式样卷坐标，只裁显示范围，不生成或保存新的答卷图片。
-const frame = shallowRef<Record<string, string> | null>(null)
-watch(() => props.sessionId, async (sessionId, _, onCleanup) => {
-  frame.value = null
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  try {
-    const workspace = await fetchRegionWorkspace(sessionId, controller.signal)
-    if (controller.signal.aborted || workspace.session_id !== sessionId || !workspace.template.is_confirmed) return
-    const name = workspace.formal_regions.find(region => region.page === 'front'
-      && ['__student_name__', 'student_name', 'name', '姓名', '姓名区域'].includes(region.mapped_question_id ?? ''))
-    if (!name || name.w <= 0 || name.h <= 0) return
-    const page = workspace.template.pages.front
-    const x = Math.max(0, name.x - name.w * 0.15)
-    const y = Math.max(0, name.y - name.h * 0.25)
-    const width = Math.min(page.width, name.x + name.w * 1.15) - x
-    const height = Math.min(page.height, name.y + name.h * 1.25) - y
-    if (width <= 0 || height <= 0) return
-    frame.value = {
-      aspectRatio: String(width / height),
-      width: Math.round(140 * width / height) + 'px',
-      '--paper-width': (page.width / width) * 100 + '%',
-      '--paper-height': (page.height / height) * 100 + '%',
-      '--paper-left': -(x / width) * 100 + '%',
-      '--paper-top': -(y / height) * 100 + '%',
-    }
-  } catch { /* 旧场次或样卷不可读时直接展示正面卷首。 */ }
-}, { immediate: true })
 
 const papers = computed(() => props.conflict.card.targets.map(target => ({
   target,
@@ -65,7 +36,7 @@ const papers = computed(() => props.conflict.card.targets.map(target => ({
           <AppButton variant="ghost" size="small" :disabled="!paper.src" @click="$emit('view', paper.target)">看原卷</AppButton>
         </header>
         <div v-if="paper.src" class="scan-conflict__crop" :class="{ 'has-frame': frame }"
-          :style="frame ?? undefined">
+          :style="frame ? { ...frame, width: Number(frame.aspectRatio) * 140 + 'px' } : undefined">
           <ScanPaperImage :key="paper.src" :src="paper.src" :alt="paper.target.label + ' 正面'" />
         </div>
         <p v-else>原卷图片不可用</p>

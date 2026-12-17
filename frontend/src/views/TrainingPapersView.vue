@@ -161,7 +161,7 @@ onBeforeUnmount(() => { listRequest.abort(); detailRequest?.abort() })
     </PageHeader>
     <StatePanel v-if="loading" kind="loading" title="正在读取训练卷列表…" />
     <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList" />
-    <StatePanel v-else-if="emptyList" kind="empty" title="还没有训练卷" description="选好学生和训练范围后，可以在这里查看出卷和回收进度。">
+    <StatePanel v-else-if="emptyList" kind="empty" title="还没有训练卷" description="新建训练卷后，可查看出卷和回收进度。">
       <template #actions><AppButton variant="primary" @click="newPaper">新建训练卷</AppButton></template>
     </StatePanel>
     <div v-else class="tps__layout">

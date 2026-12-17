@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.error_causes import CAUSE_CATEGORIES, MECHANISMS
-from backend.learning_portrait import load_exams, profile
+from backend.learning_portrait import load_exams, student_views
 
 
 def _natural_key(value: Any) -> list[Any]:
@@ -59,7 +59,7 @@ def earlier_sessions(repositories: Any, session_id: int) -> list[dict[str, Any]]
         key=lambda r: (str(r.get("created_at") or ""), int(r["id"])))
 
 
-def student_profile(db, reports_dir, session_ids, student_id, *, data_root=None, inspector=False):
+def student_profile(db, reports_dir, session_ids, student_id, *, data_root=None, inspector=False, published_only=False):
     """按所选考试、同班、同题、同机制去重。只返回当前学生自己的证据定位。"""
     selected = set(session_ids)
     exams = sorted((r for r in _sessions_table(db) if r["id"] in selected and not r["is_deleted"]),
@@ -68,17 +68,14 @@ def student_profile(db, reports_dir, session_ids, student_id, *, data_root=None,
     if inspector:
         from backend.student_insights import inspector_profile
 
-        return inspector_profile(db, reports_dir, sessions, student_id, data_root)
+        volumes = {row.get("curriculum_volume_id") for row in exams}
+        volume = volumes.pop() if len(volumes) == 1 and len(sessions) == len(selected) else None
+        return inspector_profile(db, reports_dir, sessions, student_id, data_root,
+                                 volume=volume, published_only=published_only)
+    if published_only:
+        return None
     results = load_exams(db, reports_dir, sessions, {student_id}, data_root=data_root)
-    personal = results[student_id]
-    by_id = {exam.session_id: exam for exam in personal}
-    single = {}
-    for sid in sessions:
-        view = profile(student_id, [by_id[sid]] if sid in by_id else [])
-        # 历次明细在主视图只发一次，单场按场次筛选，保留跨场复现标记。
-        single[str(sid)] = {k: v for k, v in view.items() if k not in {"student_id", "spectrum", "timelines"}}
-    return {**profile(student_id, personal), "session_views": single,
-            "sessions": [{"session_id": sid, "session_name": name} for sid, name in sessions.items()]}
+    return student_views(sessions, student_id, results[student_id])
 
 
 def build_cause_overview(repositories: Any, session_id: int,

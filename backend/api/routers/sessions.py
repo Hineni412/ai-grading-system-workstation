@@ -635,10 +635,28 @@ def list_sessions(
     review_service: ReviewApplicationService = Depends(get_review_application_service),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_read_workspace),
 ) -> SessionListResponse:
+    return _session_index(include_deleted, sessions, templates_dir, db, review_service, workspace, {})
+
+
+def _session_index(
+    include_deleted: bool,
+    sessions: SessionRepositoryGateway,
+    templates_dir: Path,
+    db: GradingRepositoryAccess,
+    review_service: ReviewApplicationService,
+    workspace: ScanGradingWorkspace,
+    checked: dict[int, SessionSummary],
+) -> SessionListResponse:
     rows = sessions.list_grading_sessions(include_deleted)
-    states = exam_grading_states(db.db_path, [row["id"] for row in rows])
+    remaining = [row["id"] for row in rows if row["id"] not in checked
+                 or checked[row["id"]].updated_at != row.get("updated_at")]
+    states = exam_grading_states(db.db_path, remaining)
     items = []
     for row in rows:
+        summary = checked.get(row["id"])
+        if summary is not None and summary.updated_at == row.get("updated_at"):
+            items.append(summary)
+            continue
         item = _session_summary(row, templates_dir, states.get(row["id"]))
         _apply_exam_grading_state(item, row, db, review_service, workspace)
         items.append(item)

@@ -37,19 +37,9 @@ def _connect_ro(path: Path) -> sqlite3.Connection:
 
 
 def _item_max_scores(rubric: Mapping[str, Any]) -> dict[str, float]:
-    """item_ref -> max score, mirroring db_manager._load_rubric_maps_for_session."""
-    from backend.config_generation.contract import iter_effective_rubric_item_refs
+    from backend.grading_workflow import rubric_scoring_item_scores
 
-    scores: dict[str, float] = {}
-    for item_ref, _parent, question, item in iter_effective_rubric_item_refs(rubric):
-        raw = item.get("part_score")
-        if raw is None:
-            raw = item.get("max_score") or question.get("max_score")
-        try:
-            scores[item_ref] = float(raw or 0.0)
-        except (TypeError, ValueError):
-            continue
-    return scores
+    return rubric_scoring_item_scores(rubric.get("rubric", rubric))
 
 
 def collect_rows(

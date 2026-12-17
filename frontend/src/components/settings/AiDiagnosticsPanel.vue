@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
         </button>
       </div>
       <div class="call-query">
-        <label class="call-search"><Search :size="16" />
+        <label class="call-search app-input-group"><Search :size="16" />
           <input v-model="query" type="search" placeholder="搜索用途、模型或时间" aria-label="搜索用途、模型或时间">
         </label>
         <AppSelect v-model="kind" class="call-kind" :options="kinds" :popup-props="{ overlayInnerStyle: { minWidth: '190px' } }" aria-label="用途筛选" />

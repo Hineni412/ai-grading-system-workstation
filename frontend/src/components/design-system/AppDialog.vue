@@ -107,13 +107,13 @@ function onInteractOutside(event: Event) {
 .app-dialog-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1100;
+  z-index: var(--layer-dialog-mask);
   background: var(--color-overlay-mask);
 }
 
 .app-dialog.app-dialog {
   position: fixed;
-  z-index: 1101;
+  z-index: var(--layer-dialog);
   display: flex;
   flex-direction: column;
   background: var(--color-bg-surface);

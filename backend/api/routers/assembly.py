@@ -4,6 +4,7 @@ import json
 import pickle
 import re
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -28,6 +29,8 @@ from backend.api.schemas.assembly import (
     AssemblyAddabilityRequest,
     AssemblyAddabilityResponse,
     AssemblyAssistantRequest,
+    AssemblyCandidatePagesRequest,
+    AssemblyCandidatePagesResponse,
     AssemblyExamQuestionsRequest,
     AssemblyQuickDraftRequest,
     AssemblyAssistantResponse,
@@ -43,7 +46,7 @@ from backend.api.schemas.assembly import (
 from backend.api.schemas.jobs import JobResponse
 from backend.api.schemas.training import RecommendationRulesRequest
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
-from integration.data_generation import commit_generation, data_version_token
+from integration.data_generation import commit_generation, data_version_token, database_generation
 from integration.diagnosis_profile_service import (
     DiagnosisProfileService,
     _ASSEMBLY_QB_VERSION_DOMAINS,
@@ -53,7 +56,7 @@ from integration.result_cache import ResultCache, get_or_compute_versioned
 from integration.semester_mastery_store import SemesterMasteryStore, publication_identity
 from question_bank.question_types import training_keys
 from question_bank.recommendation.personalized import PersonalizedRecommendationModule, PersonalizedRecommendationError, _candidate_training_keys
-from question_bank.services.assembly_assistant import compose_class_paper, shortlist_candidates
+from question_bank.services.assembly_assistant import CandidateBatch, compose_class_paper, shortlist_candidates
 from question_bank.services.assembly_coverage import DraftPool, build_draft_pool, exam_loss_counts
 from question_bank.services.assembly_optimizer import optimize_paper
 from question_bank.services.assembly_workspace_service import (
@@ -65,7 +68,7 @@ from question_bank.services.assembly_workspace_service import (
     AssemblyRecordFileTypeError,
     AssemblyWorkspaceService,
 )
-from question_bank.services.question_projection import PROJECTION_RULES
+from question_bank.services.question_projection import PROJECTION_RULES, projection_path
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
     QuestionBankSnapshotError,
@@ -78,11 +81,14 @@ _LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 _ASSISTANT_CACHE = ResultCache(limit=16)
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8, max_bytes=32 * 1024 * 1024)
 _COVERAGE_CACHE = ResultCache(limit=8, max_bytes=16 * 1024 * 1024)
+_PAPER_CANDIDATES = ResultCache(limit=2, max_bytes=8 * 1024 * 1024)
 _PUBLISHED_EXAM_BASIS = "assembly-exam-basis-v4"
 _PUBLISHED_EXAM_BATCH = "assembly-exam-batch-v1"
 _EXAM_BATCH_JSON = TypeAdapter(dict[str, Any])
 _PUBLISHED_DEFAULT_CANDIDATES = "assembly-default-candidates-v5"
 _DEFAULT_ASSEMBLY_SELECTION = (1, 8, 3, "handout")
+_PAGE_PRIORITY = threading.Condition()
+_FOREGROUND_PAGES = 0
 
 
 def _uploaded_generation(service) -> tuple:
@@ -208,6 +214,55 @@ def get_assistant_candidates(
     return response
 
 
+@router.post("/assistant/candidate-pages", response_model=AssemblyCandidatePagesResponse)
+def get_candidate_pages(
+    body: AssemblyCandidatePagesRequest,
+    diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
+    read_service: QuestionBankReadService = Depends(get_question_bank_read_service),
+    recommendations: PersonalizedRecommendationModule = Depends(get_request_personalized_recommendation_module),
+) -> Response:
+    """One foreground page or a small lookahead, with a single read of the visible stems."""
+    global _FOREGROUND_PAGES
+    foreground = len(body.selections) == 1
+    scope = body.model_dump(exclude={"publication", "selections", "preview_count"})
+    pages = []
+    batch = None
+    if not foreground and all(len(s.target_keys or ()) == 1 for s in body.selections):
+        batch = CandidateBatch(tuple(s.target_keys[0] for s in body.selections))
+    if foreground:
+        with _PAGE_PRIORITY:
+            _FOREGROUND_PAGES += 1
+    try:
+        for selection in body.selections:
+            if not foreground:
+                # Let a click interrupt lookahead between targets. Bound the
+                # pause because this request holds a read transaction.
+                with _PAGE_PRIORITY:
+                    _PAGE_PRIORITY.wait_for(lambda: not _FOREGROUND_PAGES, timeout=0.5)
+            source = selection.source_exam_item
+            result = compute_assistant_candidates(
+                diagnosis_service=diagnosis_service, read_service=read_service, recommendations=recommendations,
+                **scope, expected_publication=body.publication, target_keys=selection.target_keys,
+                source_exam_item=(source.session_id, source.question_id) if source else None, batch=batch,
+            )
+            pages.append(AssemblyAssistantResponse.model_validate(result))
+        ids = list(dict.fromkeys(item.question_id for page in pages for item in page.candidates[:body.preview_count]))
+        previews = (resolve_assembly_questions(ids, read_service) if ids
+                    else AssemblyQuestionListResponse(items=[], missing_question_ids=[]))
+    except ValueError as exc:
+        raise ApiError(422, "assembly_assistant_scope_invalid", "Class evidence or candidate filters changed") from exc
+    except (OSError, sqlite3.Error, QuestionBankSnapshotError, RequestReadContextCleanupError) as exc:
+        raise ApiError(503, "assembly_assistant_unavailable", "Class evidence or question bank is temporarily unavailable") from exc
+    finally:
+        if foreground:
+            with _PAGE_PRIORITY:
+                _FOREGROUND_PAGES -= 1
+                _PAGE_PRIORITY.notify_all()
+    response = AssemblyCandidatePagesResponse(pages=pages, previews=previews)
+    return Response(response.model_dump_json(), media_type="application/json",
+                    headers=_refresh_headers(getattr(diagnosis_service, "stale_semester_publication", False)))
+
+
 def compute_assistant_candidates(
     *,
     diagnosis_service: DiagnosisProfileService,
@@ -232,6 +287,7 @@ def compute_assistant_candidates(
     recent_activity_count: int = 3, purpose: str = "training",
     prepared: tuple | None = None,
     prepared_recent: tuple | None = None,
+    batch: CandidateBatch | None = None,
 ) -> dict:
     """Shared per-request candidate compute path."""
     difficulty_min = float(difficulty_min)
@@ -249,21 +305,37 @@ def compute_assistant_candidates(
                   "curriculum_volume_id": curriculum_volume_id}
 
     def _compute() -> dict:
-        if prepared is None:
+        recent = prepared_recent
+        if batch is not None and batch.profile is not None:
+            diagnosis, mastery = batch.profile
+            recent = batch.recent
+            if batch.stale:
+                diagnosis_service.stale_semester_publication = True
+        elif prepared is None:
             build = getattr(diagnosis_service, "build_assembly_profiles", diagnosis_service.build_profiles)
             diagnosis = build(scope=scope, exam_scope=exam_scope)
             published = getattr(diagnosis_service, "published_mastery_for", None)
             mastery = published(diagnosis) if callable(published) else None
+            if batch is not None:
+                # Request-local only. Keep the base profile untouched: each selection
+                # binds its own exam question's frozen step evidence below.
+                ids = tuple(str(item["student_id"]) for item in diagnosis.get("students", []))
+                recent = recommendations.assembly_recent(
+                    ids, diagnosis=diagnosis, graded_activities=diagnosis_service.graded_activities(list(ids)),
+                    recent_activity_count=recent_activity_count, purpose=purpose,
+                )
+                batch.profile = diagnosis, mastery
+                batch.recent = recent
         else:
             diagnosis, mastery = prepared
         if source_exam_item is not None and isinstance(diagnosis_service, DiagnosisProfileService):
             diagnosis = diagnosis_service.with_assembly_exam_steps(diagnosis, source_exam_item)
-        graded_activities = None if prepared_recent is not None else diagnosis_service.graded_activities(
+        graded_activities = None if recent is not None else diagnosis_service.graded_activities(
             [str(item["student_id"]) for item in diagnosis.get("students", [])]
         )
-        return shortlist_candidates(
+        result = shortlist_candidates(
             diagnosis=diagnosis, read_service=read_service,
-            published_mastery=mastery, prepared_recent=prepared_recent,
+            published_mastery=mastery, prepared_recent=recent, batch=batch,
             volume_id=curriculum_volume_id, chapter_id=chapter_id,
             teaching_progress_chapter_id=teaching_progress_chapter_id,
             target_keys=target_keys, question_type=question_type,
@@ -276,6 +348,9 @@ def compute_assistant_candidates(
             graded_activities=graded_activities,
             recent_activity_count=recent_activity_count, purpose=purpose,
         )
+        if batch is not None:
+            batch.stale = getattr(diagnosis_service, "stale_semester_publication", False)
+        return result
     key_fn = getattr(diagnosis_service, "tag_profile_cache_key", None)
     if prepared is not None or not callable(key_fn):
         return _compute()
@@ -290,6 +365,12 @@ def compute_assistant_candidates(
     selection = (difficulty_min, difficulty_max, recent_activity_count, purpose)
     data_version = _candidate_data_version(read_service.db_path, purpose=purpose,
                                            recent_activity_count=recent_activity_count)
+    if batch is not None:
+        if batch.data_version is None:
+            batch.data_version = data_version
+        elif batch.data_version != data_version:
+            # Never cache an earlier recent-activity window under a later generation.
+            batch = None
     conditions = _candidate_conditions(diagnosis_key, uploaded, data_version, selection, target_keys, source_exam_item)
     if (isinstance(diagnosis_service, DiagnosisProfileService)
             and not (session_ids or chapter_id or teaching_progress_chapter_id or question_type
@@ -727,8 +808,12 @@ def assistant_addability(
         # fetches inside paper_rule_violations would cost one round-trip each.
         cache = {qid: None for qid in [*base, *check_ids]}
         if cache:
-            descriptors, _, _ = recommendations._source_snapshot(question_ids=list(cache))
+            version = _paper_source_version(recommendations)
+            descriptors, _, _ = recommendations._source_snapshot(question_ids=list(cache), include_relations=False)
             cache.update((item['question_id'], item) for item in descriptors)
+            # Only share usable source material, never the add verdict or pupil history.
+            if version == _paper_source_version(recommendations):
+                _PAPER_CANDIDATES.put(version, {item['question_id']: item for item in descriptors})
         items = []
         for qid in check_ids:
             violations = recommendations.paper_rule_violations(
@@ -804,7 +889,9 @@ def save_assembly_draft(
         body.draft.practice_rules = RecommendationRulesRequest.model_validate(previous.practice_rules)
     rules = body.draft.practice_rules.model_dump() if hasattr(body.draft.practice_rules, 'model_dump') else body.draft.practice_rules
     # Changing limits or removing questions must remain possible on an invalid paper.
-    violations = _assembly_violations({**body.draft.model_dump(), 'practice_rules': rules}, db_path, service.data_root, diagnosis_service)
+    violations = _assembly_violations(
+        {**body.draft.model_dump(), 'practice_rules': rules}, db_path, service.data_root,
+        diagnosis_service, reuse_preflight=True)
     if violations and set(body.draft.basket_ids) - set(previous.basket_ids):
         raise ApiError(422, 'assembly_practice_rule', violations[0]['message'])
     try:
@@ -881,7 +968,14 @@ def submit_assembly_export(
     return _job_response(job)
 
 
-def _assembly_violations(draft, db_path: Path, data_root: Path, diagnosis_service) -> list[dict]:
+def _paper_source_version(module: PersonalizedRecommendationModule) -> tuple:
+    return (database_generation(module.db_path),
+            database_generation(projection_path(module.db_path, module.data_root)),
+            module.current_knowledge.release_id)
+
+
+def _assembly_violations(draft, db_path: Path, data_root: Path, diagnosis_service, *,
+                         reuse_preflight: bool = False) -> list[dict]:
     rules = draft.get('practice_rules')
     if not rules or not draft.get('order_ids'):
         return []
@@ -889,7 +983,11 @@ def _assembly_violations(draft, db_path: Path, data_root: Path, diagnosis_servic
         module = PersonalizedRecommendationModule(db_path=db_path, data_root=data_root)
         context = draft.get('assembly_context') or {}
         recent = diagnosis_service.assembly_recent_question_ids(module, context, rules) if context.get('class_ids') else set()
-        return module.paper_rule_violations(draft['order_ids'], rules, recent_question_ids=recent)
+        # Missing or changed sources are loaded by paper_rule_violations. Export
+        # and draft recovery always read their own snapshot.
+        cache = _PAPER_CANDIDATES.get_or_compute(_paper_source_version(module), dict) if reuse_preflight else None
+        return module.paper_rule_violations(draft['order_ids'], rules, recent_question_ids=recent,
+                                            _candidate_cache=cache)
     except ValueError as exc:
         raise ApiError(422, "assembly_practice_rule", str(exc)) from exc
 

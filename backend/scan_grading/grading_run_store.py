@@ -185,6 +185,12 @@ class GradingRun:
     grading_mode: str
     state: str
 
+    @property
+    def executor(self) -> str:
+        from .grading_run_identity import AGENT_FINGERPRINT_PREFIX
+
+        return "external_agent" if self.config_fingerprint.startswith(AGENT_FINGERPRINT_PREFIX) else "configured"
+
 
 class GradingRunStore:
     def __init__(self, db_path: str | Path) -> None:
@@ -280,8 +286,11 @@ class GradingRunStore:
 
     def recover_interrupted(self, run: GradingRun, *, cancelled: bool = False) -> None:
         """Release the abandoned session. Unknown work requires explicit retry."""
-        status = "pending" if cancelled else "failed"
-        reason = None if cancelled else "批改中途被异常中断，请核对后重试"
+        # For a paid request the delivery outcome is unknown. A durable external
+        # exchange can safely look up the same receipt by run and exact input.
+        reusable = cancelled or run.executor == "external_agent"
+        status = "pending" if reusable else "failed"
+        reason = None if reusable else "批改中途被异常中断，请核对后重试"
         with closing(self._connect()) as conn:
             conn.execute("BEGIN IMMEDIATE")
             try:

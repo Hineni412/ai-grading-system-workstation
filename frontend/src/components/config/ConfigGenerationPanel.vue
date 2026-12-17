@@ -39,6 +39,7 @@ import { useJobStore } from '../../stores/jobs'
 import { useConfigQuestionFocus } from '../../composables/useConfigQuestionFocus'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import ConfigAnalysisFailureReview from './ConfigAnalysisFailureReview.vue'
 import { taskDetail } from '../shell/task-center-format'
 import { Check, LoaderCircle, CircleAlert, CircleCheck } from '@lucide/vue'
@@ -137,6 +138,14 @@ const job = computed(() => configStore.jobId === null ? null : jobStore.jobs[con
 const [DefineAnalysisFees, AnalysisFees] = createReusableTemplate()
 const retryAnalysis = ref(true)
 const retryLinks = ref(true)
+function requestLimits(plan: ExamAnalysisPreview) {
+  const attempts = retryLinks.value ? 3 : 1
+  return {
+    analysis: plan.analysis_request_estimate * (retryAnalysis.value ? 3 : 1),
+    links: plan.link_plan.request_limit * attempts,
+    catalog: plan.link_plan.classification_request_limit * attempts,
+  }
+}
 const estimateRetry = ref(0)
 const estimateError = ref('')
 const estimateInput = computed(() => {
@@ -146,6 +155,7 @@ const estimateInput = computed(() => {
   return { sessionId, request: configStore.sourceRequest('batched', true, volume) }
 })
 const estimate = shallowRef<ExamAnalysisPreview | null>(null)
+const limits = computed(() => estimate.value && requestLimits(estimate.value))
 watch([estimateInput, estimateRetry], async ([input], _, onCleanup) => {
   estimate.value = null
   estimateError.value = ''
@@ -703,12 +713,10 @@ async function startGeneration(): Promise<void> {
   try {
     if (initial && plan) {
       if (!props.importLayout) {
-        const analysisLimit = plan.analysis_request_estimate * (retryAnalysis.value ? 3 : 1)
-        const linkAttempts = retryLinks.value ? 3 : 1
-        const links = plan.link_plan
+        const { analysis, links, catalog } = requestLimits(plan)
         if (!await confirm({
           title: '发送前确认', confirmLabel: '确认发送',
-          message: `共 ${links.question_count} 道题，首次分析最多 ${analysisLimit} 次，补关联最多 ${links.request_limit * linkAttempts} 次，查六册词表最多 ${links.classification_request_limit * linkAttempts} 次。${exampleReviewNote(plan)}${chapterTypeCostNote(plan)}${examScoreNote}按实际请求计费。`,
+          message: `共 ${plan.link_plan.question_count} 道题，首次分析最多 ${analysis} 次，补关联最多 ${links} 次，查六册词表最多 ${catalog} 次。${exampleReviewNote(plan)}${chapterTypeCostNote(plan)}${examScoreNote}按实际请求计费。`,
           option: originalScoreOption(request),
         })) return
         request.score_allocation_request_limit = request.use_printed_scores ? 1 : 0
@@ -918,12 +926,47 @@ watch(
 <template>
   <DefineAnalysisFees>
     <div v-if="estimateInput" class="config-generation__fees">
-      <template v-if="estimate">
+      <template v-if="estimate && limits">
         <p v-if="estimate.duplicate_reanalysis_question_ids.length">{{ duplicateReanalysisNote(estimate.duplicate_reanalysis_question_ids, retryAnalysis ? 3 : 1) }}</p>
         <p v-if="reanalysisIds.length">按本卷重新分析 {{ reanalysisIds.join('、') }}，其他可复用题沿用已有分析。</p>
-        <p>按实际请求计费，重试也可能计费。首次分析最多 {{ estimate.analysis_request_estimate * (retryAnalysis ? 3 : 1) }} 次，补关联最多 {{ estimate.link_plan.request_limit * (retryLinks ? 3 : 1) }} 次，查六册词表最多 {{ estimate.link_plan.classification_request_limit * (retryLinks ? 3 : 1) }} 次。{{ exampleReviewNote(estimate) }}{{ chapterTypeCostNote(estimate) }}</p>
-        <label><input v-model="retryAnalysis" type="checkbox"> 首次分析遇到超时或临时服务错误（含 HTTP 520），每批最多重试 2 次</label>
-        <label v-if="estimate.link_plan.request_limit"><input v-model="retryLinks" type="checkbox"> 补关联和查六册词表遇到超时，每批最多重试 2 次</label>
+        <template v-if="importLayout">
+          <p>按实际请求计费，重试也可能计费。首次分析最多 {{ limits.analysis }} 次，补关联最多 {{ limits.links }} 次，查六册词表最多 {{ limits.catalog }} 次。{{ exampleReviewNote(estimate) }}{{ chapterTypeCostNote(estimate) }}</p>
+          <label><input v-model="retryAnalysis" type="checkbox"> 首次分析遇到超时或临时服务错误（含 HTTP 520），每批最多重试 2 次</label>
+          <label v-if="estimate.link_plan.request_limit"><input v-model="retryLinks" type="checkbox"> 补关联和查六册词表遇到超时，每批最多重试 2 次</label>
+        </template>
+        <div v-else class="config-generation__plan">
+          <div class="config-generation__summary">
+            <div class="config-generation__limits" aria-live="polite">
+              <strong>请求上限</strong>
+              <span>首次分析 <b>{{ limits.analysis }}</b>次</span>
+              <span>补关联 <b>{{ limits.links }}</b>次</span>
+              <span>查六册词表 <b>{{ limits.catalog }}</b>次</span>
+              <span v-if="estimate.example_review_request_limit">范例比对 <b>{{ estimate.example_review_request_limit }}</b>次</span>
+              <span v-if="estimate.planned_requests">整理题型预计另加 <b>{{ estimate.planned_requests }}</b> 次</span>
+            </div>
+            <p>
+              共 {{ includedSourceQuestionCount }} 题<template v-if="reusablePreviewCount">，{{ reusablePreviewCount }} 题复用题库分析</template>
+              <template v-if="publishedConfigPresent"> · {{ sourceDiffersFromPublishedConfig ? '候选试卷的评分依据' : '新版' }}完整生成后才替换正式版，需重新确认样卷题框和扫描预检。</template>
+              <template v-else> · 分析完成后可核对本场赋分。</template>
+            </p>
+          </div>
+          <div class="config-generation__retry">
+            <div class="config-generation__options">
+              <strong>自动重试</strong>
+              <label><input v-model="retryAnalysis" type="checkbox"> 首次分析超时或临时错误</label>
+              <label v-if="estimate.link_plan.request_limit"><input v-model="retryLinks" type="checkbox"> 补关联或查表超时</label>
+            </div>
+            <div class="config-generation__cost">
+              <span v-if="retryAnalysis || (estimate.link_plan.request_limit && retryLinks)">每批最多重试 2 次。按实际请求计费，重试也可能计费。</span>
+              <span v-else>已关闭自动重试，按实际请求计费。</span>
+              <AppHelpTooltip label="计费说明">
+                <p>请求上限已包含所选重试。首次分析可在超时或临时服务错误（含 HTTP 520）时重试。补关联和查六册词表仅在超时时重试。</p>
+                <p v-if="estimate.example_review_request_limit">{{ exampleReviewNote(estimate) }}</p>
+                <p v-if="estimate.planned_requests">{{ chapterTypeCostNote(estimate) }}</p>
+              </AppHelpTooltip>
+            </div>
+          </div>
+        </div>
       </template>
       <p v-else-if="estimateError" role="alert">{{ estimateError }} <AppButton variant="secondary" @click="estimateRetry++">重新读取费用预估</AppButton></p>
       <p v-else role="status">正在读取费用预估…</p>
@@ -931,26 +974,23 @@ watch(
   </DefineAnalysisFees>
   <section class="config-generation" :class="{ 'import-generation': importLayout, 'config-generation--has-job': job !== null }" aria-labelledby="config-generation-title">
     <header class="config-generation__header">
-      <h2 id="config-generation-title" :class="{ 'sr-only': importLayout || completeSuccess }">分析并入库</h2>
+      <h2 id="config-generation-title" :class="{ 'sr-only': importLayout || job === null || completeSuccess }">分析并入库</h2>
       <span v-if="importLayout && job !== null && !completeSuccess" class="config-generation__scope">{{ totalQuestionCount || includedSourceQuestionCount }} 题</span>
     </header>
 
     <div v-if="!importLayout || importDetailsVisible" class="config-generation__body" :class="{ 'import-details-panel': importLayout }">
       <h2 v-if="importLayout" class="import-details-panel__title">分析结果</h2>
-    <div v-if="job === null" class="config-notice-row config-generation__prep-notices">
+    <div v-if="job === null && importLayout" class="config-notice-row config-generation__prep-notices">
       <p v-if="publishedConfigPresent" class="app-notice" role="status">
         {{ sourceDiffersFromPublishedConfig ? '当前上传的是新的候选试卷。' : '当前正式评分依据仍然有效。' }}
-        <template v-if="importLayout">新的判定依据完整成功后才替换正式版，之后继续导入已有成绩。</template>
-        <template v-else>完整生成新评分依据后才替换正式版。替换后需重新确认样卷题框和扫描预检。</template>
-      </p>
-      <p v-if="!importLayout" class="config-generation__flow app-notice" role="note">
-        题目、答案和评分步骤齐全后，即可核对本场赋分。待补的知识点和关键步骤关联会按题列出。
+        新的判定依据完整成功后才替换正式版，之后继续导入已有成绩。
       </p>
     </div>
 
-    <Teleport v-if="!importLayout" :to="consoleTeleportTarget ?? 'body'" :disabled="consoleTeleportTarget === null">
+    <Teleport v-if="!importLayout" :to="consoleTeleportTarget ?? 'body'" :disabled="job === null || consoleTeleportTarget === null">
       <div
         class="config-generation__console"
+        :class="{ 'config-generation__console--setup': job === null }"
         role="group"
         aria-label="分析并入库操作"
       >
@@ -969,10 +1009,6 @@ watch(
         <span v-if="job || passedStateCount || redStateCount" class="config-generation__console-count">
           分析通过 {{ passedStateCount }} 题<template v-if="redStateCount"> · {{ redStateCount }} 题需处理</template><template v-if="intakeBlocked && intakePendingCount > 0"> · {{ intakePendingCount }} 题入库资料待补齐</template>
         </span>
-        <span
-          v-if="job === null && reusablePreviewCount > 0"
-          class="config-generation__console-reuse"
-        >{{ reusablePreviewCount }} 题复用题库分析</span>
         <AnalysisFees v-if="job === null" />
         <AppButton
           v-if="job === null"
@@ -1377,7 +1413,6 @@ watch(
 .config-generation__scope { margin-inline-start: auto; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__prep-notices { margin-block-start: var(--space-2); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__prep-notices > p { margin: 0; }
-.config-generation__flow strong { color: var(--color-text-primary); font-weight: var(--font-weight-medium); }
 .config-generation__blocking-reason { color: var(--color-warning); font-size: var(--font-size-caption); }
 .config-generation__metadata { margin: 0 0 var(--space-3); padding: var(--space-3) var(--space-4); border: var(--border-width) solid var(--border); border-radius: var(--radius-control); background: var(--card); }
 .config-generation__metadata { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 0.65fr) auto; align-items: end; gap: var(--space-3); }
@@ -1413,7 +1448,74 @@ button:disabled { cursor: not-allowed; opacity: var(--opacity-disabled); }
 .config-generation__console-count { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__fees { display: grid; gap: var(--space-1); max-inline-size: 64ch; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .config-generation__fees p { margin: 0; }
-.config-generation__console-reuse { color: var(--color-accent); font-size: var(--font-size-caption); white-space: nowrap; }
+.config-generation:not(.import-generation, .config-generation--has-job) { margin-block-start: var(--space-2); }
+.config-generation__console--setup {
+  container-type: inline-size;
+  inline-size: 100%;
+  gap: var(--space-2) var(--space-5);
+  margin-block-start: 0;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-bg-surface);
+  box-shadow: var(--shadow-raised);
+}
+.config-generation__console--setup > span { flex: 1 1 24rem; }
+.config-generation__console--setup > .app-button { margin-inline-start: auto; }
+.config-generation__console--setup .config-generation__fees {
+  flex: 1 1 35rem;
+  min-width: 0;
+  max-inline-size: none;
+  overflow-wrap: anywhere;
+}
+.config-generation__plan {
+  display: grid;
+  grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+}
+.config-generation__summary, .config-generation__retry { display: grid; align-content: center; gap: var(--space-1); }
+.config-generation__retry {
+  border-inline-start: 1px solid var(--color-border-default);
+  padding-inline-start: clamp(12px, 2cqi, 40px);
+}
+.config-generation__limits, .config-generation__options, .config-generation__cost {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) clamp(12px, 1.6cqi, 32px);
+}
+.config-generation__plan strong, .config-generation__limits b {
+  color: var(--color-text-primary);
+  font-size: var(--font-size-dense);
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+.config-generation__limits span { white-space: nowrap; }
+.config-generation__limits b { margin-inline-end: 2px; font-size: var(--font-size-question); }
+.config-generation__options label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: var(--space-6);
+  color: var(--color-text-primary);
+  cursor: pointer;
+}
+.config-generation__options input { accent-color: var(--color-accent); }
+.config-generation__cost { flex-wrap: nowrap; gap: var(--space-1); }
+.config-generation__cost :deep(.app-icon-button[data-size="compact"]) { --app-control-height: var(--space-6); }
+@container (max-width: 70rem) {
+  .config-generation__plan { column-gap: var(--space-3); }
+  .config-generation__retry { padding-inline-start: var(--space-3); }
+  .config-generation__limits, .config-generation__options { column-gap: var(--space-2); }
+}
+@container (max-width: 53rem) {
+  .config-generation__plan { grid-template-columns: minmax(0, 1fr); }
+  .config-generation__retry { padding: 0; border: 0; }
+  .config-generation__summary, .config-generation__retry { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3); }
+}
+@container (max-width: 35rem) {
+  .config-generation__console--setup > .app-button { width: 100%; }
+  .config-generation__options { align-items: start; flex-direction: column; }
+}
 .config-generation__job p { margin: 0 0 var(--space-3); color: var(--color-text-secondary); }
 .config-generation__job .config-generation__retained { padding: var(--space-3); border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-text-primary); }
 .config-generation__notes { margin-block-end: var(--space-3); }

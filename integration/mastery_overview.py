@@ -380,7 +380,8 @@ def build_mastery_overview(
                     "observation_count": int(entry.get("observation_count") or entry.get("evidence_count") or 0),
                     "full_correct_count": int(entry.get("full_correct_count") or 0),
                     **{field: entry.get(field) for field in (
-                        "interval_low", "interval_high", "recent_trend", "reference_difficulty", "focus_priority", "reason",
+                        "interval_low", "interval_high", "recent_trend", "response_counts",
+                        "reference_difficulty", "focus_priority", "reason",
                     )}})
         evidenced.sort(key=lambda item: (item["mastery"], item["student_id"]))
         node = {
@@ -583,6 +584,7 @@ def _semester_overview_population(service, exam_scope, resolver, *, prepared=Non
         item.update(mastery=current.value, evidence_count=current.evidence_count,
                     observation_count=current.observation_count, tier=current.tier,
                     full_correct_count=current.full_correct_count, recent_trend=current.recent_trend,
+                    response_counts=current.response_counts,
                     interval_low=current.interval_low, interval_high=current.interval_high,
                     reference_difficulty=current.reference_difficulty,
                     focus_priority=current.focus_priority, reason=current.reason)

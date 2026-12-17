@@ -81,7 +81,7 @@ function isStepResult(value: unknown): value is StepResult {
 export function isStepDiagnosis(value: unknown): value is StepDiagnosis {
   if (!isRecord(value) || !Array.isArray(value.steps)) return false
   if (value.availability === 'available') {
-    return (value.source === 'ai' || value.source === 'teacher' || value.source === 'teacher_confirmed_ai')
+    return (value.source === 'ai' || value.source === 'teacher' || value.source === 'teacher_confirmed_ai' || value.source === 'import_diagnosis')
       && (value.scope === 'key_steps' || value.scope === 'point_text') && value.steps.every(isStepResult)
   }
   return (value.availability === 'teacher_total_only' || value.availability === 'no_records')

@@ -2,7 +2,7 @@
 import { computed, ref, useAttrs, type Component } from 'vue'
 import { BookOpen, ChevronDown, LoaderCircle } from '@lucide/vue'
 
-import { Button } from 'tdesign-vue-next'
+import Button from 'tdesign-vue-next/es/button'
 import { Button as LinkButton } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 

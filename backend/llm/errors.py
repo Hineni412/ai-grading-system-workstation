@@ -23,6 +23,10 @@ class LLMRequestDeferred(RuntimeError):
     """The caller stopped before the request completed."""
 
 
+class AwaitingAgentReply(LLMRequestDeferred):
+    """A durable model request has been queued for an external executor."""
+
+
 _PARAMETER_MARKERS = (
     "max_tokens",
     "max_completion_tokens",

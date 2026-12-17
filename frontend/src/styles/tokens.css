@@ -1,56 +1,56 @@
 :root {
   color-scheme: light;
 
-  --color-bg-app: #f8f9fd;
+  --color-bg-app: #f5f6fb;
   --color-bg-sidebar: #ffffff;
   --color-bg-surface: #ffffff;
-  --color-bg-subtle: #f0f2f8;
-  --color-bg-selected: #efeffc;
+  --color-bg-subtle: #f4f5fa;
+  --color-bg-selected: #eeefff;
   --color-overlay-mask: rgba(30, 36, 61, 0.32);
 
-  --color-border-subtle: #e8ebf3;
-  --color-border-default: #dfe2ed;
-  --color-border-strong: #c2c9dc;
+  --color-border-subtle: #eaeef6;
+  --color-border-default: #dfe3ef;
+  --color-border-strong: #c8cee2;
   --color-preview-table-border: color-mix(in srgb, var(--color-text-secondary) 72%, var(--color-bg-surface));
 
-  --color-text-primary: #292b48;
-  --color-text-secondary: #565e78;
-  --color-text-muted: #606b83;
+  --color-text-primary: #20243d;
+  --color-text-secondary: #4b526b;
+  --color-text-muted: #616a83;
 
   --color-accent: #5151cd;
-  --color-accent-hover: #4343b8;
+  --color-accent-hover: #4141b8;
   --color-accent-active: #3636a0;
-  --color-accent-subtle: #efeffc;
-  --color-chart-soft: color-mix(in srgb, var(--color-accent) 20%, var(--color-bg-surface));
-  --color-chart-medium: var(--color-accent);
+  --color-accent-subtle: var(--color-bg-selected);
+  --color-chart-soft: #b0b5f2;
+  --color-chart-medium: #696ad8;
   --color-chart-strong: var(--color-accent-active);
 
   --color-success: #2f7d5c;
   --color-success-subtle: rgba(47, 125, 92, 0.1);
-  --color-warning: #7c5a24;
-  --color-warning-subtle: rgba(184, 135, 58, 0.1);
+  --color-warning: #8c490f;
+  --color-warning-subtle: #fff2df;
   --color-danger: #b3402a;
-  --color-danger-subtle: rgba(179, 64, 42, 0.08);
+  --color-danger-subtle: #fff0ec;
   --color-info: #496579;
   --color-info-subtle: #edf3f7;
-  --color-ai: #5e628d;
-  --color-ai-subtle: #efeff7;
-  --color-teacher: #255f49;
-  --color-teacher-subtle: #e9f3ee;
+  --color-ai: #4c49b7;
+  --color-ai-subtle: #eeefff;
+  --color-teacher: #116453;
+  --color-teacher-subtle: #e5f5ef;
 
   /* 鸢尾蓝与雾银导航，状态色继续表达原有业务含义。 */
-  --sidebar-bg: #edf0f8;
-  --sidebar-shell-border: #dbe1ed;
-  --sidebar-ink-1: #35415f;
-  --sidebar-ink-2: #56627f;
-  --sidebar-ink-3: #606c88;
-  --sidebar-hover: #dce0f1;
+  --sidebar-bg: var(--color-bg-surface);
+  --sidebar-shell-border: var(--color-border-default);
+  --sidebar-ink-1: var(--color-text-primary);
+  --sidebar-ink-2: var(--color-text-secondary);
+  --sidebar-ink-3: var(--color-text-muted);
+  --sidebar-hover: var(--color-bg-subtle);
   --sidebar-active-bg: var(--color-accent);
   --sidebar-active-ink: var(--color-bg-surface);
   --sidebar-active-bar: #5151cd;
-  --sidebar-card-bg: #e8ecf5;
-  --sidebar-card-border: #cdd5e5;
-  --sidebar-card-border-strong: #abb7d0;
+  --sidebar-card-bg: var(--color-bg-subtle);
+  --sidebar-card-border: var(--color-border-default);
+  --sidebar-card-border-strong: var(--color-border-strong);
   --sidebar-status-done: #2f7d5c;
   --sidebar-status-run: #3465ad;
   --sidebar-status-attention: #89621e;
@@ -58,14 +58,15 @@
   --sidebar-brand-mark: #5151cd;
   --sidebar-focus-ring: 0 0 0 3px rgba(81, 81, 205, 0.2);
 
-  --font-family-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC",
-    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC",
+  --font-family-sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC",
+    "Microsoft YaHei", "Noto Sans CJK SC",
     system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-family-display: var(--font-family-sans);
   /* 试题正文与组卷卷面等内容渲染，模拟印刷卷面 */
   --font-family-document: "Songti SC", "SimSun", serif;
   /* 诊断输出、编号等需要对齐的字符 */
   --font-family-mono: ui-monospace, "Cascadia Code", Consolas, monospace;
+  --yz-small-reading: 12px;
   --font-size-caption: 13px;
   --font-size-dense: 14px;
   --font-size-body: 15px;
@@ -93,10 +94,10 @@
   --space-8: 40px;
   --space-9: 48px;
 
-  --radius-tag: 5px;
-  --radius-control: 6px;
-  --radius-panel: 8px;
-  --radius-overlay: 10px;
+  --radius-tag: 6px;
+  --radius-control: 8px;
+  --radius-panel: 12px;
+  --radius-overlay: 16px;
   --radius-circle: 50%;
   --border-width: 1px;
   --border-selected-width: 1px;
@@ -119,11 +120,13 @@
   --shell-topbar-z-index: 32;
   --shell-skip-link-z-index: 33;
 
-  --shadow-overlay: 0 2px 8px rgba(37, 41, 71, 0.08), 0 20px 60px rgba(37, 41, 71, 0.18);
-  --shadow-raised: 0 2px 5px rgba(37, 41, 71, 0.035);
+  --shadow-overlay: 0 6px 18px rgb(32 36 61 / 6%), 0 22px 70px rgb(32 36 61 / 15%);
+  --shadow-raised: 0 2px 4px rgb(32 36 61 / 4%);
   --shadow-floating: 0 6px 20px rgba(37, 41, 71, 0.08);
   --focus-ring: 0 0 0 3px rgba(81, 81, 205, 0.16);
   --focus-offset: 2px;
+  --field-focus-border: color-mix(in srgb, var(--color-accent) 80%, var(--color-border-strong));
+  --field-focus-bg: color-mix(in srgb, var(--color-accent) 4%, var(--color-bg-surface));
   --opacity-disabled: 0.5;
 
   --duration-fast: 100ms;
@@ -139,9 +142,13 @@
   /* 科技感微特效专用（frontend/src/styles/ui-effects.css） */
   --fx-pulse-accent: rgba(81, 81, 205, 0.22);
   --fx-pulse-accent-soft: rgba(81, 81, 205, 0.08);
-  --fx-shadow-primary-rest: none;
-  --fx-shadow-primary-hover: none;
+  --fx-shadow-primary-rest: 0 2px 4px rgb(81 81 205 / 14%);
+  --fx-shadow-primary-hover: 0 3px 8px rgb(81 81 205 / 22%);
   --fx-shadow-card-hover: 0 3px 12px rgba(32, 42, 48, 0.055);
+}
+
+@media (forced-colors: active) {
+  :root { --field-focus-outline: 2px solid Highlight; }
 }
 
 @media (pointer: coarse) {

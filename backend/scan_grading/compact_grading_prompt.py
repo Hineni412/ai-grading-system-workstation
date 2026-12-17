@@ -1,4 +1,4 @@
-"""解答题的精简版请求。候选只来自题目，运算判断只附在已核实的卷面步骤上。"""
+"""解答题精简请求。词表只在本地解析作答时使用，候选不进入评分上下文。"""
 from __future__ import annotations
 
 import copy
@@ -6,9 +6,8 @@ import json
 import re
 from dataclasses import dataclass
 
-from backend.error_causes import MECHANISMS
-from backend.scan_grading.scoring_prompt_rules import major_grading_rules
-from question_bank.taxonomy.key_step_prerequisites import catalog
+from backend.scan_grading.scoring_prompt_rules import MECHANISM_RULE, major_grading_rules
+from question_bank.taxonomy.key_step_matching import StepIndex, public_index
 
 
 def _same(values):
@@ -45,27 +44,48 @@ def compact_material(payload):
     return result
 
 
-# 明确的任务和方法优先，其次只补直接先修。无关的题不为凑数附带操作。
-_ANCHORS = (
-    ("去分母", ("g7_upper_5_2_201",)),
-    ("移项", ("g7_upper_5_2_202",)),
-    ("去括号", ("g7_upper_3_2_202",)),
-    ("合并同类项", ("g7_upper_3_2_201",)),
-    ("解方程组|二元一次方程组|消元", (
-        "g8_upper_5_2_201", "g8_upper_5_2_202", "g7_upper_5_2_202", "g7_upper_3_2_201",
-        "g7_upper_3_2_202", "g8_upper_5_2_203")),
-    ("解一元一次方程|解方程|化为标准形式", (
-        "g7_upper_5_2_202", "g7_upper_3_2_201", "g7_upper_3_2_202", "g7_upper_5_1_201")),
-    ("勾股", ("g8_upper_1_1_102", "g8_upper_1_1_101", "g8_upper_2_2_102")),
-    ("全等", ("g7_lower_4_3_101", "g7_lower_4_3_201", "g7_lower_4_2_101")),
-    ("二次根式|根式化简", ("g8_upper_2_3_102", "g8_upper_2_3_104", "g8_upper_2_3_105", "g8_upper_2_3_109")),
-    ("平方根", ("g8_upper_2_2_101", "g8_upper_2_2_102", "g8_upper_2_2_103")),
-    ("对称点|关于.{0,8}轴对称", ("g8_upper_3_3_201", "g8_upper_3_3_206")),
-    ("两点.{0,5}距离|坐标.{0,8}距离", ("g8_upper_3_2_204",)),
-    ("坐标", ("g8_upper_3_2_201",)),
-    ("一次函数|待定系数", ("g8_upper_4_3_206", "g8_upper_4_1_202")),
-    ("联立.{0,10}交点|交点.{0,10}联立", ("g8_upper_4_4_204",)),
-)
+def _texts(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (tuple, list)):
+        for item in value:
+            yield from _texts(item)
+    elif isinstance(value, dict):
+        for key in ("text", "basis", "label", "tasks", "goal", "target", "stable_key"):
+            yield from _texts(value.get(key))
+
+
+def _rule_text(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not key.endswith("_base64"):
+                yield from _rule_text(child)
+    elif isinstance(value, (tuple, list)):
+        for child in value:
+            yield from _rule_text(child)
+    elif isinstance(value, str):
+        yield value
+
+
+def _question_evidence(spec, tags):
+    """显式小问目标优先。题干、方法和参考解析用于补充，学生笔迹和错因标签不参与选词。"""
+    def fields(part_id, priority, record, keys):
+        for key in keys:
+            for text in _texts(record.get(key)):
+                yield part_id, priority, text
+
+    for part in spec.rubric.get("parts") or ():
+        pid = str(part.get("part_id") or "")
+        for step in part.get("steps") or ():
+            yield from fields(pid, 16, step, ("core_goal", "measured_skills"))
+            yield from fields(pid, 12, step, ("required_elements", "observable_evidence"))
+        yield from fields(pid, 14, part, ("task_requirements", "part_label", "stem_summary"))
+    yield from fields("", 10, spec.rubric, ("stem_summary", "task_requirements", "question_text"))
+    for qid in spec.detail_question_ids or [spec.question_id]:
+        yield from fields(qid, 6, (tags or {}).get(qid) or {}, ("sub_skill", "method", "knowledge_point", "model"))
+    for part in spec.answer_key.get("parts") or ():
+        yield from fields(str(part.get("part_id") or ""), 4, part, ("analysis", "step_milestones"))
+    yield from fields("", 4, spec.answer_key, ("analysis", "step_milestones"))
 
 
 @dataclass(frozen=True)
@@ -73,91 +93,84 @@ class CompactPlan:
     instructions: str
     guidance: str
     operations: tuple[str, ...]
+    by_part: dict[str, tuple[str, ...]]
+    goals: dict[tuple[str, str], str]
+    index: StepIndex
+    first_equations: dict[str, str]
 
 
-def compact_plan(spec, tags=None):
+def _first_equations(rubric, parts):
+    """只接受编号与小问一一对应的原题方程组，不猜题序，不使用参考答案。"""
+    stem = str(rubric.get("stem_summary") or "")
+    if len(stem) > 32000 or "cases" not in stem:
+        return {}
+    systems = re.findall(
+        r"[（(](\d{1,3})[）)]\s*\$?\\begin\{cases\}(.{1,500}?)\\end\{cases\}", stem, re.S)
+    if len(systems) != len(parts) or len({n for n, _ in systems}) != len(parts):
+        return {}
+    result = {}
+    for part, (number, system) in zip(parts, systems):
+        pid = str(part.get("part_id") or "")
+        if not pid.endswith(f"(P{number})") or system.count(r"\\") != 1:
+            return {}
+        first = system.split(r"\\")[0].strip()
+        if len(first) <= 180 and first.count("=") == 1 and ("/" in first or "frac" in first):
+            result[pid] = first
+    return result
+
+
+def operation_plan(spec, tags=None, *, index: StepIndex | None = None, evidence=None):
     rubric = spec.rubric
     parts = rubric.get("parts") or []
-    targets = [rubric.get("stem_summary"), rubric.get("task_requirements")]
-    for p in parts:
-        targets.extend([p.get("task_requirements"), p.get("part_label")])
-        for step in p.get("steps") or []:
-            targets.extend(step.get(k) for k in ("core_goal", "required_elements", "observable_evidence"))
-    targets.extend((tags or {}).get(q) for q in spec.detail_question_ids or [spec.question_id])
-    topic = "\n".join(str(t) for t in targets if t)
-    names, graph, _ = catalog()
-    anchors = dict.fromkeys(k for k, name in names.items() if k in topic or name in topic)
-    if "坐标" in topic and "面积" in topic:
-        anchors["sk_bnu24_math_g8_upper_3_3_203"] = None
-    if "坐标" in topic and "中点" in topic:
-        anchors["sk_bnu24_math_g8_upper_3_2_205"] = None
-    # 混合题先各取一个直接目标，避免代入、消元挤掉函数和几何操作。
-    groups = [codes for pattern, codes in _ANCHORS if re.search(pattern, topic)]
-    for codes in groups:
-        anchors["sk_bnu24_math_" + codes[0]] = None
-    for codes in groups:
-        anchors.update(dict.fromkeys("sk_bnu24_math_" + code for code in codes[1:]))
-    keys = dict.fromkeys(key for key in anchors if key in names)
-    for key in anchors:
-        keys.update(dict.fromkeys(graph.get(key, ())))
-    operations = tuple(keys)[:8]
-    # 题型不明确时保留判分要求。示例和诊断提示按题选择。
-    systems = any(p.get("equation_policy") for p in parts) or re.search("方程组|消元|联立|大括号", topic)
+    if evidence is None:
+        evidence = list(_question_evidence(spec, tags))
+    index = index or public_index()
+    operations = index.select(evidence)
+    by_part = {
+        q: index.select(row for row in evidence if row[0] == q or (not row[0] and len(spec.detail_question_ids) == 1))
+        for q in spec.detail_question_ids
+    }
+    goals = {(part.get("part_id"), step.get("step_id")): str(step.get("core_goal") or "")
+             for part in parts for step in part.get("steps") or ()}
+    return CompactPlan("", "", operations, by_part, goals, index, _first_equations(rubric, parts))
+
+
+def compact_plan(spec, tags=None, *, index: StepIndex | None = None, with_ops=True):
+    rubric = spec.rubric
+    parts = rubric.get("parts") or []
+    evidence = list(_question_evidence(spec, tags))
+    topic = "\n".join(text for _, priority, text in evidence if priority >= 6 and text)
+    plan = operation_plan(spec, tags, index=index, evidence=evidence)
+    # 短标签可能只写“计算”。题型相关规则也要核对题面、评分要求和参考解法。
+    material = "\n".join(_rule_text([topic, rubric, spec.answer_key]))
+    systems = any(p.get("equation_policy") for p in parts) or re.search(
+        r"方程组|消元|联立|大括号|代入法|加减法|cases|aligned", material)
     visual = any(p.get("response_mode") == "visual_construction" for p in parts)
     instructions = major_grading_rules(
-        probability=not topic or re.search("概率|树状图|等可能|随机", topic),
-        visual=not topic or visual or re.search("作图|画图|画出|描点|列表|尺规", topic),
-        roots=re.search("验根|增根|根式方程", topic), systems=not topic or systems, example=False,
+        probability=not topic or re.search("概率|树状图|等可能|随机", material),
+        visual=not topic or visual or re.search("作图|画图|画出|描点|列表|尺规", material),
+        roots=re.search("验根|增根|根式方程|无理方程", material), systems=not topic or systems, example=False,
     )
     guidance = [
-        "common_part_rules、common_question_tags 适用各小问。analysis_equals_answer 为真时各问解析同本问答案。",
-        "独立失分看相邻行、图记和所用条件，写清哪一项如何变化。沿用前错不重复诊断。",
-        "独立失分的 mechanism 照抄一项，证据不足选「仅有错答，过程原因未明」，得分或沿用前错填 null。"
-        + "、".join(MECHANISMS),
+        "common_part_rules、common_question_tags 各问共用。analysis_equals_answer 为真即解析同答案。",
+        "遵守指定方法，保留前后式或图记。",
+        MECHANISM_RULE,
     ]
     if systems or re.search("移项|去分母|解方程", topic):
-        guidance.append("区分移项未变号、去分母漏乘整数项、两式相减漏变号、去括号漏乘和合并系数错误。")
+        guidance.append("区分移项、去分母漏乘、两式相减。移项与有理数加减无法区分时标疑。先作差再代入时照录中间式、式号、代入对象及消元所得式，保留原卷引用的方程编号。")
+    if re.search("坐标|描点|读点", topic):
+        guidance.append("坐标值有误不推断横纵颠倒。")
+    if visual:
+        guidance.append("分别记录可见圆弧、交点和成图，成图不能证明作图过程。")
+    if re.search("概率|等可能|树状图", topic):
+        guidance.append("区分列全样本空间、筛选有利结果和计算比值，注明具体漏项。")
     if rubric.get("question_type") == "proof" or re.search("证明|求证|全等|勾股", topic):
         guidance.append("证明写明所用定理及缺少的前提，分类讨论点明漏掉的情况。")
-    if operations:
-        guidance.extend([
-            "判分后另填每步 ops，沿用本步 student_evidence 和框。只标笔迹可定位的实际操作，每种一次，"
-            "如 [\"1对\",\"2错\"]。对=本操作正确，错=独立错误，续=沿用前错，疑=可见但无法判断。"
-            "无证据填 []。不得从得分、答案、先修关系推断，不改变给分、置信度或复核。",
-            "候选 " + "、".join(f"{i}{names[k]}" for i, k in enumerate(operations, 1)),
-        ])
-    return CompactPlan(instructions, "\n".join(guidance), operations)
-
-
-_STATES = {"对": "met", "错": "independent", "续": "carried", "疑": "uncertain"}
-
-
-def retain_operations(steps, originals, operations):
-    """诊断不影响分数。缺少笔迹、编号越界、同操作矛盾或与评分冲突时弃用。"""
-    for step, raw in zip(steps, originals):
-        codes = raw.get("ops")
-        if (not isinstance(codes, list) or not step.get("student_evidence") or not step.get("evidence_box")
-                or step.get("achievement") == "uncertain"
-                or any(step.get(k) != raw.get(k) for k in ("part_id", "step_id"))):
-            continue
-        judgments = {}
-        for code in codes:
-            if not isinstance(code, str) or not re.fullmatch("[1-8][对错续疑]", code):
-                continue
-            number, state = int(code[0]), _STATES[code[1]]
-            if number <= len(operations):
-                judgments.setdefault(operations[number - 1], set()).add(state)
-        checks = []
-        for key, states in judgments.items():
-            if len(states) != 1:
-                continue
-            state, = states
-            carried = bool(step.get("carried_error_from"))
-            if state == "independent" and (step["achievement"] != "none" or carried
-                    or not step.get("missing_or_error") or step.get("learning_impact") == "unknown"):
-                continue
-            if (state == "carried") != carried and state != "uncertain":
-                continue
-            checks.append({"stable_key": key, "state": state})
-        if checks:
-            step["operation_checks"] = checks
+    if with_ops:
+        guidance.append(
+            "判分完成后再填 ops，不改分数、置信度或复核决定。仅记本步笔迹能定位的动作，按实际解法，"
+            "包括失分前已做对的中间操作。每项用状态字加动作名，如「对去括号」「错移项」。"
+            "对=正确，错=首次独立错误，续=前错延续，疑=存疑。无据、仅有结论或仅判结果的小问填[]。"
+            "不从参考解、评分目标或最终答案倒推。")
+    return CompactPlan(instructions, "\n".join(guidance), plan.operations, plan.by_part, plan.goals, plan.index,
+                       plan.first_equations)

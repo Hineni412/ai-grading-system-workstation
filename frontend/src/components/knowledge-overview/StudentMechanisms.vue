@@ -31,12 +31,17 @@ const semester = shallowRef<MechanismProfile | null>(null)
 const session = ref(0)
 const selected = ref(0)
 const profile = computed(() => session.value ? semester.value?.session_views[session.value] : semester.value)
-const options = computed(() => [
-  { label: `本学期累计（${semester.value?.sessions.length ?? props.sessionIds.length} 场）`, value: 0 },
-  ...(semester.value?.sessions ?? []).map(s => ({ label: s.session_name, value: s.session_id })),
-])
+// 同一名单的考试选项通常一致，切换学生时复用已渲染的下拉框。
+const options = computed<{ label: string; value: number }[]>((previous) => {
+  const sessions = semester.value?.sessions ?? []
+  if (previous?.length === sessions.length + 1 && sessions.every((s, i) =>
+    previous[i + 1]?.value === s.session_id && previous[i + 1]?.label === s.session_name)) return previous
+  return [
+    { label: `本学期累计（${sessions.length} 场）`, value: 0 },
+    ...sessions.map(s => ({ label: s.session_name, value: s.session_id })),
+  ]
+})
 const dimension = computed(() => profile.value?.dimensions[selected.value])
-const comparative = computed(() => props.inspector && !!dimension.value?.comparison)
 const levels = { strong: '较好', weak: '薄弱', limited: '待观察', mixed: '不明显' }
 const timelines = computed(() => (semester.value?.timelines ?? []).map(t => ({
   mechanism: t.mechanism,
@@ -59,7 +64,7 @@ const preview = computed(() => {
   return { title: lossLabel(loss), count: events.length + ' 题', events }
 })
 const scope = computed(() => [props.student.student_id, ...props.sessionIds].join(':'))
-watch(scope, () => { session.value = 0 })
+watch(scope, () => { session.value = 0; origin = null })
 watch(profile, view => {
   selected.value = view?.focus_index ?? 0
   expanded.value = false
@@ -70,11 +75,22 @@ watch([scope, retry, portraits.revision], async (_, __, onCleanup) => {
   let current = true
   onCleanup(() => { current = false })
   failed.value = false
+  if (!props.sessionIds.length) {
+    semester.value = null
+    return
+  }
+  const result = portraits.read(Number(props.student.student_id), props.sessionIds, props.inspector)
+  if ('student_id' in result) {
+    semester.value = result
+    return
+  }
   semester.value = null
-  if (!props.sessionIds.length) return
   try {
-    const data = await portraits.read(Number(props.student.student_id), props.sessionIds, props.inspector)
-    if (current) semester.value = data
+    const data = await result
+    if (current) {
+      semester.value = data
+      failed.value = !data
+    }
   } catch {
     if (current) failed.value = true
   }
@@ -104,90 +120,70 @@ function showPaper(title: string, events: Evidence[], event: Evidence, trigger: 
 <template>
   <section class="student-mechanisms" :class="{ 'in-inspector': inspector }" aria-label="学习肖像">
     <div class="portrait-header">
-      <h4 v-if="inspector">学习肖像</h4>
-      <div v-if="profile?.session_count && !comparative" class="portrait-legend">
-        <span>个人</span><span>本班</span>达成率 · {{ profile.scale_start }}%–100%
-      </div>
-      <AppSelect v-if="semester" v-select-input class="portrait-scope" aria-label="肖像考试范围" :options="options"
+      <template v-if="inspector">
+        <h4>关键步骤</h4>
+        <div class="step-actions"><slot name="step-actions" /></div>
+        <small v-if="semester" class="portrait-label">学习肖像</small>
+      </template>
+      <AppSelect v-if="semester" v-memo="[session, options]" v-select-input class="portrait-scope" aria-label="肖像考试范围" :options="options"
         :value="session" @change="session = Number($event)" />
     </div>
     <StatePanel v-if="failed" compact kind="error" title="暂时无法读取学习肖像" retry-label="重新读取肖像" @retry="retry++" />
     <StatePanel v-else-if="!sessionIds.length || profile?.session_count === 0" compact kind="empty" title="所选考试暂无有效成绩" />
     <StatePanel v-else-if="!profile" class="portrait-loading" compact kind="loading" title="正在读取学习肖像" />
     <template v-else-if="dimension">
-      <StudentPractice v-if="inspector && profile.practice" :key="session" :items="profile.practice" :single="!!session"
-        @paper="showPaper" />
-      <div v-if="comparative" class="comparison-summary">
+      <template v-if="inspector">
+        <StudentPractice v-if="profile.practice" :key="scope + ':' + session" :items="profile.practice" :single="!!session"
+          @paper="showPaper" />
+        <small v-else>本次肖像暂无关键步骤记录。</small>
+      </template>
+      <div class="comparison-summary">
         <h4>六维表现</h4>
-        <span class="portrait-legend"><span>个人</span><span>同水平</span></span>
+        <span class="portrait-legend"><span>个人</span><span>同水平</span>单位为百分点</span>
         <span>{{ profile.summary }}</span>
       </div>
-      <p v-if="!inspector">{{ profile.summary }}</p>
       <div class="portrait-comparison">
-        <LearningRadar :dimensions="profile.dimensions" :start="profile.scale_start" :selected="selected" @select="selected = $event" />
-        <div v-if="comparative" class="dimensions calibrated">
+        <LearningRadar :dimensions="profile.dimensions" :span="profile.radar_span" :selected="selected" @select="selected = $event" />
+        <div class="dimensions">
           <div class="column-labels"><span>考查维度</span><span>对照项</span><span>差值</span><span>表现</span></div>
           <button v-for="(d, i) in profile.dimensions" :key="d.dimension" type="button"
             :aria-pressed="selected === i" @click="selected = i">
-            <b>{{ d.dimension }}</b><span>{{ d.comparison!.count }}</span>
-            <span>{{ d.comparison!.gap == null ? '—' : (d.comparison!.gap > 0 ? '+' : '') + d.comparison!.gap }}</span>
-            <strong :class="{ below: d.comparison!.status === 'weak', above: d.comparison!.status === 'strong',
-              muted: ['limited','mixed'].includes(d.comparison!.status) }">{{ levels[d.comparison!.status] }}</strong>
+            <b>{{ d.dimension }}</b><span>{{ d.comparison.count }}</span>
+            <span>{{ d.comparison.gap == null ? '—' : (d.comparison.gap > 0 ? '+' : '') + d.comparison.gap }}</span>
+            <strong :class="{ below: d.comparison.status === 'weak', above: d.comparison.status === 'strong',
+              muted: ['limited','mixed'].includes(d.comparison.status) }">{{ levels[d.comparison.status] }}</strong>
           </button>
-          <small class="difference-note">差值为个人与同水平同学的达成率之差，单位为百分点</small>
-        </div>
-        <div v-else class="dimensions">
-          <div class="column-labels"><span>考查维度</span><span>个人</span><span>本班</span><span>差值</span></div>
-          <button v-for="(d, i) in profile.dimensions" :key="d.dimension" type="button"
-            :aria-pressed="selected === i" @click="selected = i">
-            <b>{{ d.dimension }}</b>
-            <span :class="{ muted: !d.sufficient }">{{ d.sufficient ? d.score + '%' : '暂未充分考查' }}</span>
-            <small>{{ d.class_sufficient ? d.class_score + '%' : '暂未充分考查' }}</small>
-            <strong :class="{ below: (d.delta ?? 0) < 0, above: (d.delta ?? 0) > 0 }">
-              {{ d.delta == null ? '—' : (d.delta > 0 ? '+' : '') + d.delta }}
-            </strong>
-          </button>
-          <small class="difference-note">差值单位为百分点</small>
         </div>
       </div>
-      <div v-if="inspector" class="portrait-focus">
+      <div class="portrait-focus">
         <div class="portrait-readout">
-          <strong v-if="dimension.comparison" aria-live="polite">
+          <strong aria-live="polite">
             {{ dimension.dimension }} · {{ dimension.comparison.exams }} 场 {{ dimension.comparison.count }} 项
             <template v-if="dimension.comparison.gap != null">
               · 个人 {{ dimension.comparison.own }}% ｜ 同水平 {{ dimension.comparison.expected }}%
             </template>
             <template v-else> · 可对照项不足 3 个</template>
           </strong>
-          <strong v-else aria-live="polite">
-            {{ dimension.dimension }} · {{ dimension.sufficient ? dimension.score + '%' : '暂未充分考查' }}
-            <template v-if="dimension.delta != null">
-              {{ dimension.delta === 0 ? '与本班持平' : `比本班${dimension.delta > 0 ? '高' : '低'} ${Math.abs(dimension.delta)} 个百分点` }}
-            </template>
-          </strong>
-          <AppButton size="small" variant="ghost" :aria-expanded="expanded" @click="expanded = !expanded">
+          <AppButton v-if="inspector" size="small" variant="ghost" :aria-expanded="expanded" @click="expanded = !expanded">
             {{ expanded ? '收起失分记录' : '看失分记录' }}
           </AppButton>
         </div>
-        <div v-if="preview" class="portrait-examples">
+        <div v-if="inspector && preview" class="portrait-examples">
           <span>{{ preview.title }} {{ preview.count }}</span>
           <button v-for="e in preview.events.slice(-2)" :key="e.session_id + ':' + e.question_id" class="app-text-action"
             type="button" :title="`查看原卷 · ${e.session_name} · ${e.question_id}`" @click="showPaper(preview.title, preview.events, e, $event)">
             <span>{{ e.session_name.replace(/学情反馈$/, '') || e.session_name }}</span> · {{ e.question_id }}
           </button>
         </div>
-        <small v-else-if="comparative">该维度暂无可定位的失分记录。</small>
-        <small v-else-if="!dimension.sufficient">该维度考查不足 3 个评分项，暂不比较达成率。</small>
-        <small v-else>考查 {{ dimension.opportunity_count }} 个评分项，未发现明确的过程失误。</small>
-        <small v-if="profile.honest_states.unlabeled_sessions.length" class="portrait-note">
+        <small v-else-if="inspector">该维度暂无可定位的失分记录。</small>
+        <small v-if="inspector && !expanded && profile.honest_states.unlabeled_sessions.length" class="portrait-note">
           有 {{ profile.honest_states.unlabeled_sessions.length }} 场未补标，已作答解答题未计入六维。
         </small>
-        <details v-if="comparative" class="criteria">
-          <summary>如何判断强弱 · 查看全班对比</summary>
-          <p>同场同班总分率相差不超过 12 个百分点的其他同学，至少 5 人有同题同维度记录才对照。空白不参与，多维共用题按维度数分摊权重，过程与规范单独计算。虚线为同水平表现，向外表示较好。</p>
-          <p>可对照项满 8 个，至少 2 场各有 2 项以上，差值达到 6 个百分点且至少三分之二的这些场次方向一致，才提示相对较好或薄弱。单场只看差值。</p>
-          <p>原口径含选填和未作答，共 {{ dimension.opportunity_count }} 项 ·
-            个人 {{ dimension.sufficient ? dimension.score + '%' : '证据不足' }} ｜ 本班 {{ dimension.class_sufficient ? dimension.class_score + '%' : '证据不足' }}</p>
+        <details :key="scope" class="criteria">
+          <summary>如何判断强弱</summary>
+          <p>差值为个人与同水平同学的达成率之差，单位为百分点。虚线为同水平表现，向外表示较好。</p>
+          <p>同场同班总分率相差不超过 12 个百分点的其他同学，至少 5 人有同题同维度记录才对照。空白不参与，多维共用题按维度数分摊权重，过程与规范单独计算。</p>
+          <p>对照项不足 3 个时不显示差值。累计至少 8 项，至少 2 场各有 2 项以上，差值达到 6 个百分点且至少三分之二的这些场次方向一致，才提示相对较好或薄弱。</p>
         </details>
       </div>
       <template v-if="!inspector || expanded">
@@ -202,13 +198,8 @@ function showPaper(title: string, events: Evidence[], event: Evidence, trigger: 
           </span>
         </div>
         <div class="focus-summary" aria-live="polite">
-          <template v-if="!inspector">
-            <h4>{{ dimension.dimension }}</h4>
-            <span>个人 {{ dimension.sufficient ? dimension.score + '%' : '暂未充分考查' }} /
-              本班 {{ dimension.class_sufficient ? dimension.class_score + '%' : '暂未充分考查' }}</span>
-          </template>
           <strong>解答过程失误机制</strong>
-          <small>考查 {{ dimension.opportunity_count }} 个评分项，失误 {{ dimension.error_count }} 次，占明确失分 {{ dimension.error_share }}%</small>
+          <small>失误 {{ dimension.error_count }} 次，占明确失分 {{ dimension.error_share }}%</small>
           <small v-if="!focused.length">未发现明确的过程失误。</small>
         </div>
         <template v-for="(lines, group) in [focused, states]" :key="group">
@@ -251,10 +242,19 @@ function showPaper(title: string, events: Evidence[], event: Evidence, trigger: 
 .portrait-header, .portrait-legend, .portrait-readout, .portrait-examples {
   display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1) var(--space-3);
 }
-.portrait-header h4 { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.portrait-header h4, .comparison-summary h4 { font-size: var(--font-size-body); font-weight: var(--font-weight-semibold); }
+.student-mechanisms.in-inspector { gap: var(--space-2); }
+.in-inspector .portrait-header { column-gap: var(--space-2); }
+.step-actions { display: flex; align-items: center; font-size: var(--font-size-dense); }
+.step-actions :deep(.app-button[data-size]) { --app-control-padding: var(--space-2); }
+.portrait-label { margin-inline-start: auto; }
 .portrait-legend { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-.comparison-summary { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); align-items: center; font-size: var(--font-size-dense); }
-.comparison-summary > span:last-child { flex: 1 1 16rem; text-align: right; }
+.comparison-summary {
+  display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); align-items: center;
+  border-top: 1px solid var(--color-border-default); padding-top: var(--space-3);
+  font-size: var(--font-size-dense);
+}
+.comparison-summary > span:not(.portrait-legend) { flex: 1 1 auto; text-align: end; }
 .criteria { margin-top: var(--space-1); color: var(--color-text-secondary); font-size: var(--font-size-caption); }
 .criteria summary { padding-block: var(--space-1); }
 .criteria p { margin-block: var(--space-1); }
@@ -263,13 +263,12 @@ function showPaper(title: string, events: Evidence[], event: Evidence, trigger: 
   vertical-align: middle; border-top: 2px solid var(--color-accent);
 }
 .portrait-legend span:last-child::before { border-top: 2px dashed var(--baseline); }
-.portrait-header .portrait-scope { width: min(100%, 202px); margin-left: auto; }
-.in-inspector .portrait-loading { min-height: clamp(310px, 32cqi + 100px, 360px); }
+.portrait-header .portrait-scope { width: min(100%, 202px); }
+.student-mechanisms:not(.in-inspector) .portrait-scope { margin-left: auto; }
 .portrait-comparison { display: grid; align-items: center; gap: var(--space-3); }
 @container (min-width: 585px) {
   .portrait-comparison { grid-template-columns: minmax(0, 1fr) minmax(290px, 1fr); }
 }
-.difference-note { display: block; margin-top: var(--space-1); text-align: right; padding-inline: var(--space-2); }
 .portrait-focus {
   background: var(--color-bg-app); border-inline-start: 3px solid var(--color-accent); overflow-wrap: anywhere;
   padding: var(--space-1) var(--space-3) var(--space-2); font-size: var(--font-size-dense);
@@ -288,9 +287,9 @@ summary { cursor: pointer; padding-block: var(--space-3); font-weight: var(--fon
 .timeline button, .dimensions button { display: grid; text-align: left; gap: var(--space-1); width: 100%; cursor: pointer; padding: var(--space-2); border: none; background: transparent; color: inherit; font: inherit; border-radius: var(--radius-control); }
 .timeline button:hover, .dimensions button:hover { background: var(--color-bg-app); }
 .in-inspector .dimensions { font-size: var(--font-size-dense); }
-.dimensions button, .column-labels { display: grid; grid-template-columns: 5.3rem 1fr 1fr 3.9rem; align-items: center; text-align: right; min-height: 32px; padding: var(--space-1) var(--space-2); gap: var(--space-1); }
+.dimensions button, .column-labels { display: grid; grid-template-columns: minmax(5.3rem, 1.5fr) 1fr 1fr 1fr; align-items: center; text-align: right; min-height: 32px; padding: var(--space-1) var(--space-2); gap: var(--space-1); }
 .column-labels { color: var(--color-text-secondary); font-size: var(--font-size-caption); }
-.calibrated button, .calibrated .column-labels { grid-template-columns: minmax(5.3rem, 1.5fr) 1fr 1fr 1fr; }
+.in-inspector .dimensions :is(button, .column-labels) { min-height: 30px; padding-block: 2px; }
 .column-labels span:first-child { text-align: left; }
 .below { color: var(--color-danger); }
 .above { color: var(--color-success); }

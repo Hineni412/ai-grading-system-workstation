@@ -121,7 +121,7 @@ onBeforeUnmount(() => {
 })
 function exportedPersonal() {
   personalExportOpen.value = false
-  actionMessage.value = '已加入右下角任务中心，完成后在那里下载。'
+  actionMessage.value = '已加入任务中心，完成后可在历史记录中下载。'
 }
 async function openPersonalExport() {
   const sid = sessionStore.selectedSessionId

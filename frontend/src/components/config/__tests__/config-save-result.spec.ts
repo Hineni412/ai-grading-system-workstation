@@ -17,6 +17,8 @@ import { CONFIG_WORKSPACE_STORAGE_KEY, useConfigWorkspaceStore } from '../../../
 import { useJobStore } from '../../../stores/jobs'
 import { useSessionStore } from '../../../stores/session'
 import SessionConfigView from '../../../views/SessionConfigView.vue'
+import { prepare, resolveSuggestion, targets } from '../score-assist/model'
+import { buildDraft } from '../score-assist/draft'
 import { taskDetail } from '../../shell/task-center-format'
 
 function editor(answer = '旧答案', revision = 'a'): ConfigEditorResponse {
@@ -135,6 +137,13 @@ describe('ConfigSaveResult', () => {
     score.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
     expect(mounted.workspace.effectiveTotalScore).toBe(100.5)
+    score.value = '100.0'
+    score.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(mounted.workspace.editorEdits).toEqual([])
+    expect(mounted.workspace.hasDirtyEditor).toBe(false)
+    expect(mounted.host.textContent).not.toContain('有未保存修改')
+    expect(mounted.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.disabled).toBe(true)
     score.value = '101'
     score.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -361,20 +370,70 @@ describe('ConfigSaveResult', () => {
   })
 
   it('does not let an old save replace edits made after that request started', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = deferred<ConfigEditorSaveResponse>()
+      const second = saved('旧答案')
+      second.revision = 'c'.repeat(64)
+      const automatic = vi.fn<(id:number, request:ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>>()
+        .mockReturnValueOnce(first.promise).mockResolvedValueOnce(second)
+      const active = await mountView({ saver: automatic })
+      const field = active.host.querySelector<HTMLInputElement>('.rubric-unit-card__score')!
+      const row_id = 'row-q12-p1-s1'
+      active.host.querySelector<HTMLButtonElement>('.score-trigger')!.click()
+      await nextTick()
+      const note = active.host.querySelector<HTMLTextAreaElement>('.journal textarea')!
+      note.value = '合并步骤并检查规则'
+      note.dispatchEvent(new Event('input', {bubbles:true}))
+      active.workspace.updateEditor({row_id, standard_answer:'留待确认'})
+      field.focus()
+      field.value = '97'
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(650)
+      expect(automatic).toHaveBeenCalledExactlyOnceWith(7, {
+        revision:'a'.repeat(64), edits:[{row_id,score:97}], commands:[],
+      })
+      expect(active.host.textContent).toContain('比 100 分少 3 分，可继续')
+      expect(active.host.querySelector('.rubric-unit-card__score')).toBe(field)
+      field.value = '100'
+      field.dispatchEvent(new Event('input',{bubbles:true}))
+      const earlier = saved('旧答案')
+      earlier.rows[0]!.score = earlier.total_score = 97
+      first.resolve(earlier)
+      await vi.advanceTimersByTimeAsync(700)
+      expect(automatic).toHaveBeenLastCalledWith(7, {
+        revision:'b'.repeat(64), edits:[{row_id,score:100}], commands:[],
+      })
+      expect(automatic).toHaveBeenCalledTimes(2)
+      expect(active.workspace.editorEdits).toEqual([{row_id,standard_answer:'留待确认'}])
+      expect(active.workspace.effectiveTotalScore).toBe(100)
+      expect(active.host.querySelector('.rubric-unit-card__score')).toBe(field)
+      expect(active.host.textContent).not.toContain('比 100 分')
+      expect(active.host.querySelector<HTMLTextAreaElement>('.journal textarea')!.value).toBe(note.value)
+      active.workspace.updateEditor({row_id,score:96,suggested_score:true})
+      await active.workspace.saveEditorChanges(automatic,vi.fn(),true)
+      expect(automatic).toHaveBeenCalledTimes(2)
+      active.workspace.updateEditor({row_id,score:99})
+      expect(active.workspace.buildSaveRequest().edits).toEqual([{row_id,standard_answer:'留待确认',score:99}])
+      active.unmount()
+    } finally { vi.useRealTimers() }
+
     const pending = deferred<ConfigEditorSaveResponse>()
     const mounted = await mountView({ saver: vi.fn(() => pending.promise) })
-    mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: 'first draft' })
+    mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: 'first draft', score: 101 })
     await nextTick()
     mounted.host.querySelector<HTMLButtonElement>('button[name="保存评分依据"]')!.click()
     await nextTick()
 
-    mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: 'newer draft' })
-    pending.resolve(saved('stale server answer'))
+    mounted.workspace.updateEditor({ row_id: 'row-q12-p1-s1', standard_answer: 'newer draft', score: 100 })
+    const stale = saved('stale server answer')
+    stale.rows[0]!.score = 101
+    pending.resolve(stale)
     await settle()
 
     expect(mounted.workspace.hasDirtyEditor).toBe(true)
     expect(mounted.workspace.editorEdits).toEqual([
-      { row_id: 'row-q12-p1-s1', standard_answer: 'newer draft' },
+      { row_id: 'row-q12-p1-s1', standard_answer: 'newer draft', score: 100 },
     ])
     expect(mounted.workspace.editor?.rows[0]?.standard_answer).toBe('旧答案')
     expect(mounted.workspace.hasPendingSubmission).toBe(false)
@@ -394,9 +453,28 @@ describe('ConfigSaveResult', () => {
       rows: [structureRow('row-qa-s1', 'Q-A', 'S1', 4), structureRow('row-qa-s2', 'Q-A', 'S2', 6),
         structureRow('row-qb-s1', 'Q-B', 'S1', 10)],
     })
+    const rows = mounted.workspace.effectiveEditorRows
+    const target = targets(rows).get('row-qa-s1')!
+    const note = { id:target.id, no:1, target, text:'与下一步合并，不改总分' }
+    expect(prepare([note], new Set(['row-qa-s2'])).error).toBeTruthy()
+    const packet = prepare([note], new Set()).packets[0]!
+    expect(packet.request.row_ids).toEqual(['row-qa-s1','row-qa-s2'])
+    const merge = resolveSuggestion(packet, {operation:'merge',patches:[{
+      row_id:target.id,step_id:'S1',score:10,core_goal:'合并步骤',required_elements:['条件一','条件二'],
+    }]}, new Map(rows.map(row=>[row.row_id,row])), new Set())
+    const draft = buildDraft(rows,[merge])
+    expect(draft.commands[0]?.parts[0]?.steps).toEqual([{step_id:'S1',score:10,core_goal:'合并步骤'}])
+    expect(draft.edits).toEqual([{row_id:target.id,required_elements:['条件一','条件二']}])
     mounted.workspace.updateEditor({ row_id: 'row-qa-s1', score: 5 })
     mounted.workspace.updateEditor({ row_id: 'row-qa-s2', deduction_rules: ['不算步骤二'] })
     mounted.workspace.updateEditor({ row_id: 'row-qb-s1', score: 12 })
+    mounted.workspace.updateEditor({ row_id: 'row-qa-s2', score: 8 })
+    mounted.workspace.updateEditor({ row_id: 'row-qa-s2', score: 6 })
+    expect(mounted.workspace.buildSaveRequest().edits).toEqual([
+      { row_id: 'row-qa-s1', score: 5 },
+      { row_id: 'row-qa-s2', deduction_rules: ['不算步骤二'] },
+      { row_id: 'row-qb-s1', score: 12 },
+    ])
 
     const commandA: ConfigEditorCommand = {
       kind: 'replace_question_structure', question_id: 'Q-A',

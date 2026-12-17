@@ -9,7 +9,9 @@ import {
 } from '../../api/review'
 import StepNotes from './StepNotes.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
-import { answerMarksFor, hasAnswerLocation, pageBoxToCropRect, type StepMark } from './step-marks'
+import StepMarkRail from './StepMarkRail.vue'
+import { provideStepFocus } from './step-focus'
+import { answerMarksFor, blankCaption, hasAnswerLocation, pageBoxToCropRect, type StepMark } from './step-marks'
 
 // 父组件提供原卷坐标，此处按裁图分段映射步骤框。
 const props = defineProps<{
@@ -18,14 +20,17 @@ const props = defineProps<{
   stepMarks: StepMark[]
   scale: number
   cause?: boolean
+  marksVisible?: boolean
 }>()
 const emit = defineEmits<{ 'crop-error': [] }>()
+if (props.cause) provideStepFocus(() => props.item.review_item_id)
 
 const layout = ref<CropLayoutSegment[] | null>(null)
 const loadingLayout = ref(false)
 const failedImages = ref(new Set<string>())
-const markedPage = computed(() => props.stepMarks.find(mark => mark.box)?.box?.page)
-const needsLayout = computed(() => Boolean(markedPage.value) || (!props.cause && hasAnswerLocation(props.item, props.rubric)))
+const markedPage = computed(() => (props.stepMarks.find(mark => mark.box && mark.tone !== 'success')
+  ?? props.stepMarks.find(mark => mark.box))?.box?.page)
+const needsLayout = computed(() => Boolean(markedPage.value) || hasAnswerLocation(props.item))
 watch(() => props.item.review_item_id, () => { failedImages.value = new Set() })
 watch(
   [() => props.item.media.crop_layout_url, needsLayout],
@@ -76,13 +81,14 @@ const image = computed(() => {
 const imageMarks = computed(() => image.value?.source === 'crop'
   ? cropMarks.value
   : props.stepMarks.filter(mark => mark.box?.page === image.value?.source))
-const answerMarks = computed(() => !props.cause && image.value
+const answerMarks = computed(() => image.value
   ? answerMarksFor(props.item, props.rubric, layout.value, image.value.source) : [])
 
 const imageCaption = computed(() => {
-  if (image.value?.source === 'crop') return imageMarks.value.length ? '对应失分位置' : '作答区'
+  const hasLoss = imageMarks.value.some(mark => mark.tone !== 'success')
+  if (image.value?.source === 'crop') return hasLoss ? '对应失分位置' : '作答区'
   const page = image.value?.source === 'back' ? '答卷反面' : '答卷正面'
-  return imageMarks.value.length ? `${page} · 对应失分位置` : page
+  return hasLoss ? `${page} · 对应失分位置` : page
 })
 
 function onImageError(event: Event): void {
@@ -113,8 +119,10 @@ function onImageError(event: Event): void {
         draggable="false"
         @error="onImageError"
       >
-      <StepMarksLayer v-if="imageMarks.length || answerMarks.length" :marks="imageMarks" :answers="answerMarks" />
+      <StepMarksLayer v-if="(cause || marksVisible) && (imageMarks.length || answerMarks.length)"
+        :marks="imageMarks" :answers="answerMarks" />
     </div>
+    <StepMarkRail v-if="cause" :blanks="[blankCaption(item)].filter(Boolean)" />
     <StepNotes v-if="cause" :marks="stepMarks" />
   </div>
 </template>

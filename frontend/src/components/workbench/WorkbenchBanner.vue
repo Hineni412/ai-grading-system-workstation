@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { ArrowRight, ChevronDown, ChevronRight, Pause, Play } from '@lucide/vue'
 import type { ReviewQuestionSummary } from '../../api/review'
+import type { SessionSummary } from '../../api/sessions'
 import type { WorkbenchOverview } from '../../api/workbench'
 import { formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
@@ -9,22 +10,22 @@ import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import { examHasResults, type TodoRow } from './workbench-home'
 import { questionLabel, type ExamReport, type Cause } from './workbench-report'
 import { useBannerRotation } from './useBannerRotation'
-import WorkbenchChartDialog from './WorkbenchChartDialog.vue'
+const WorkbenchChartDialog = defineAsyncComponent(() => import('./WorkbenchChartDialog.vue'))
 import { studentIds } from '../results-center/finding-groups'
 
 const props = defineProps<{
-  overview: WorkbenchOverview; action?: TodoRow; step?: StepProgressStep; busy: boolean
+  session: SessionSummary; overview: WorkbenchOverview | null; action?: TodoRow; step?: StepProgressStep; busy: boolean
   finished: boolean; pending: ReviewQuestionSummary[]; report?: ExamReport; picks: Cause[]
   blocked: boolean; issue: string; candidate?: Cause; smallGroup?: Cause
 }>()
 defineEmits<{ choose: []; open: [path: string]; select: [step: string]; lesson: []; retry: [] }>()
-const session = computed(() => props.overview.current_session!)
-const progress = computed(() => props.overview.progress)
-const review = computed(() => props.overview.review)
-const imported = computed(() => session.value.kind === 'zhixue_import')
-const canView = computed(() => examHasResults(session.value, progress.value))
+const progress = computed(() => props.overview?.progress)
+const review = computed(() => props.overview?.review)
+const imported = computed(() => props.session.kind === 'zhixue_import')
+const canView = computed(() => examHasResults(props.session, progress.value))
+const scoreArt = computed(() => props.finished || (!props.overview && (imported.value || props.session.grading_state === 'completed')))
 const reviewing = computed(() => props.action?.id === 'review')
-const status = computed(() => props.report ? imported.value ? '已导入' : '已完成'
+const status = computed(() => !props.overview ? '读取中' : props.report ? imported.value ? '已导入' : '已完成'
   : props.finished ? '成绩' : reviewing.value ? '待复核' : props.busy ? '进行中' : props.action?.module ?? props.step?.label)
 const pages = computed(() => {
   // 讲评入口随考试类型变化，取消最后一项选择也应留在当前页。
@@ -43,7 +44,14 @@ const largest = computed(() => Math.max(1, ...(props.report?.bands ?? []).map(b 
 const involved = computed(() => studentIds(props.picks.flatMap(c => c.rows)).length)
 const group = computed(() => props.candidate ?? props.smallGroup)
 const axisStep = computed(() => Math.max(1, Math.ceil((props.report?.questions.length ?? 0) / 7)))
-const secondary = computed(() => props.report ? imported.value ? '逐题分析' : '课堂讲评' : canView.value ? '查看成绩' : '')
+// 保持横轴的抽样步长，选中的短题号优先占用相邻刻度的空间。
+function showRateLabel(index: number, label: string) {
+  if (label.length > 3) return false
+  const tick = index % axisStep.value === 0
+  if (!question.value || questionLabel(question.value.questionId).length > 3) return tick
+  return index === focus.value || (tick && Math.abs(index - focus.value) > Math.floor(axisStep.value / 2))
+}
+const secondary = computed(() => props.report ? imported.value ? '逐题分析' : '课堂讲评' : !props.finished && canView.value ? '查看成绩' : '')
 const primary = computed(() => props.finished ? '查看成绩' : props.action?.action ?? (props.busy ? '查看进度' : '进入' + (props.step?.label ?? '批改')))
 const pct = (value: number | null) => value === null ? '—' : (100 * value).toFixed(1) + '%'
 const queue = computed(() => props.pending.slice(0, 4))
@@ -83,7 +91,7 @@ function onBlur() { void nextTick(focusChanged) }
           <h2>平均分 <em>{{ formatScore(report.summary.average) }}</em><small> / {{ formatScore(report.max) }}</small></h2>
           <p>及格率 <b>{{ pct(report.summary.passRate) }}</b>　优秀率 <b>{{ pct(report.summary.excellentRate) }}</b></p>
         </div>
-        <img class="accent-art" src="../../assets/workbench-scores.svg" alt="" />
+        <img class="accent-art" src="../../assets/workbench-scores.svg?inline" alt="" />
         <div class="graphic histogram">
           <div class="plot">
             <button v-for="(b, i) in report.bands" :key="b.id" type="button" :data-band="b.id"
@@ -107,10 +115,12 @@ function onBlur() { void nextTick(focusChanged) }
               :aria-label="'第 ' + questionLabel(q.questionId) + ' 题，得分率 ' + pct(q.rate)"
               @mouseenter="focus = i" @focus="focus = i" @click="focus = i; chart = { question: i }">
               <i :style="{ height: Math.min(100, (q.rate ?? 0) * 100) + '%' }" />
-              <span v-if="i % axisStep === 0 && questionLabel(q.questionId).length <= 3" aria-hidden="true">{{ questionLabel(q.questionId) }}</span>
+              <span v-if="showRateLabel(i, questionLabel(q.questionId))" aria-hidden="true">{{ questionLabel(q.questionId) }}</span>
             </button>
           </div>
-          <span>共 {{ report.questions.length }} 题 · 虚线为 60% 得分率</span>
+          <span>共 {{ report.questions.length }} 题 · 虚线为 60% 得分率
+            <b class="rate-value">{{ pct(question.rate) }}</b>
+          </span>
         </div>
       </template>
       <template v-else-if="report && slide === '讲评重点'">
@@ -149,7 +159,10 @@ function onBlur() { void nextTick(focusChanged) }
       </template>
       <template v-else>
         <div class="copy">
-          <template v-if="finished">
+          <template v-if="!overview">
+            <h2>正在读取本场进度</h2>
+          </template>
+          <template v-else-if="finished">
             <h2>{{ issue || '正在读取成绩' }}</h2>
             <AppButton v-if="issue" size="small" @click="$emit('retry')">重新读取</AppButton>
           </template>
@@ -162,10 +175,11 @@ function onBlur() { void nextTick(focusChanged) }
             <p>{{ action?.fact ?? step?.hint }}</p>
           </template>
         </div>
-        <img class="art" src="../../assets/workbench-review.svg" alt="" />
+        <img v-if="scoreArt" class="accent-art" src="../../assets/workbench-scores.svg?inline" alt="" />
+        <img v-else class="art" src="../../assets/workbench-review.svg" alt="" />
       </template>
     </div>
-    <footer>
+    <footer v-if="overview">
       <AppButton :id="finished ? 'workbench-results' : 'workbench-open-' + (action?.id ?? 'step')" variant="primary"
         @click="finished ? $emit('open', '/results') : action ? $emit('open', action.path) : $emit('select', step?.id ?? 'grade')">
         {{ primary }}<ArrowRight :size="17" />
@@ -174,7 +188,7 @@ function onBlur() { void nextTick(focusChanged) }
         {{ secondary }}<ChevronRight :size="16" />
       </AppButton>
     </footer>
-    <WorkbenchChartDialog v-if="report" v-model="chart" :name="session.name" :report="report" @open="$emit('open', $event)" />
+    <WorkbenchChartDialog v-if="report && chart" v-model="chart" :name="session.name" :report="report" @open="$emit('open', $event)" />
   </section>
 </template>
 <style scoped src="./workbench-banner.css"></style>

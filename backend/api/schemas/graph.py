@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.api.schemas.training import (
+    MasteryResponseCounts,
     TrainingCoverage,
     TrainingExamScopeRequest,
     TrainingNormalizedExamScope,
@@ -57,6 +58,7 @@ class CurrentGraphEvidenceRequest(GraphQueryRequest):
 
 
 class CurrentGraphMastery(_GraphModel):
+    response_counts: MasteryResponseCounts | None = None
     interval_low: float | None = None
     interval_high: float | None = None
     tier: Literal["stable", "unsteady", "weak", "insufficient"] = "insufficient"

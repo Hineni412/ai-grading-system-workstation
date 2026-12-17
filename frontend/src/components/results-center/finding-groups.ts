@@ -1,6 +1,7 @@
 import type { Finding, OverviewFindingsData, PriorFinding } from '../../api/overview-findings'
 import type { ResultsCenterStudent } from '../../api/results-center'
 import { resolvedItemScore } from './results-overview'
+import { comparisonFor } from './finding-comparison'
 import type { FindingsQuestion } from './overview-findings'
 
 export type Metric = 'people' | 'repeat' | 'count'
@@ -37,7 +38,7 @@ const questionIds = (rows: Finding[]) => [...new Set(rows.map(f => f.question_id
 const pairKey = (row: Finding) => JSON.stringify([row.skill?.key, row.kind])
 const byStudent = (row: Finding) => row.student_id
 const byQuestion = (row: Finding) => row.question_id
-export const usable = (f: Finding) => Boolean(f.ink && f.refs.length)
+export const usable = (f: Finding) => !!comparisonFor(f)
 
 export function currentFindings(data: OverviewFindingsData | null, questions: FindingsQuestion[], students: ResultsCenterStudent[]) {
   const eligible = new Set(questions.filter(q => !q.combinedGroup).map(q => q.questionId))

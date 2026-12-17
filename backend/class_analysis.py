@@ -450,6 +450,7 @@ def apply_cause_results(
 
 def apply_answer_distribution(
     page: dict[str, Any] | None, data: Any, state: Any, *, choice_overview: bool = False,
+    diagnosis_overview: bool = False,
 ) -> None:
     """选择/填空题失分学生按识别出的作答文字归组；本地统计，不调用模型。
 
@@ -585,6 +586,19 @@ def apply_answer_distribution(
             groups.append(group)
         groups.sort(key=lambda item: (
             item["blank"], -len(item["student_ids"]), item["answer"]))
+        if diagnosis_overview:
+            # 整卷表沿用单题归组，只返回首个非空错答及人数，不附带逐生名单、批语或变体。
+            lead = next((
+                group for group in groups
+                if not group["blank"] and not group["matches_answer"]
+                and group["answer"] not in ("", "未能识别")
+            ), None)
+            question["answer_overview"] = {
+                "answer": lead["answer"] if lead else "",
+                "count": len(lead["student_ids"]) if lead else 0,
+                "blank": sum(len(group["student_ids"]) for group in groups if group["blank"]),
+            }
+            continue
         question["answer_distribution"] = {
             "correct": sum(1 for _sid, record in entries if not record.lost),
             "total": len(entries),

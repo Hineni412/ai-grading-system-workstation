@@ -464,6 +464,12 @@ def maybe_auto_generate_report_pipeline(
     同样不提交（不冒进产生费用）。全部内容已当前、或已有进行中 job 时
     幂等跳过；未配置模型时记 not_configured 状态供页面降级显示。
     """
+    # An external grading run does not authorize a separate paid report job,
+    # including when a teacher later confirms the last item in review.
+    if workspace.upload_batch_exists(int(session_id)):
+        run = workspace.get_grading_run(int(session_id))
+        if run and run.get("executor") == "external_agent":
+            return None
     repositories = as_grading_repositories(db)
     store = ClassAnalysisStateStore(Path(reports_dir))
     existing = store.load(int(session_id))

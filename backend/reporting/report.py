@@ -41,13 +41,14 @@ from backend.repositories.access import (
 )
 from backend.repositories.grading_database import open_grading_repositories
 from backend.reporting.export_names import session_export_path_name
+from backend.reporting.score_statistics import competition_ranks
 from backend.scan_grading.grading_completeness import (
     GradingCompletenessChecker,
     combined_scoring_groups,
     raw_combined_scores,
 )
 from path_manager import resolve_stored_file_path
-from backend.question_id_contract import resolve_known_question_id
+from backend.question_id_contract import resolve_known_question_id, score_type_maps_from_rubric
 
 
 def _ensure_openpyxl() -> None:
@@ -196,7 +197,7 @@ class ReportGenerator:
             raise ValueError("该会话暂无批改结果，无法导出报表。")
 
         rubric = self._load_rubric_from_session(snapshot.session)
-        score_map, type_map = self._question_maps_from_rubric(rubric)
+        score_map, type_map = score_type_maps_from_rubric(rubric)
         knowledge_label_map = self._knowledge_label_map_from_rubric(rubric)
         answer_map = self._load_session_answer_map(snapshot.session)
         pending_review_counts = {int(row["result_id"]): int(row.get("pending_review_count") or 0)
@@ -1118,10 +1119,8 @@ class ReportGenerator:
             for column, header in enumerate(headers, start=1):
                 sheet.cell(header_row, column, header)
             current_row += 1
-            for rank, result in enumerate(
-                class_df.to_dict(orient="records"),
-                start=1,
-            ):
+            ranks = competition_ranks(class_df["student_score"])
+            for rank, result in zip(ranks, class_df.to_dict(orient="records"), strict=True):
                 total_score = float(result.get("total_score") or 0)
                 student_score = float(result.get("student_score") or 0)
                 pending_count = pending_review_counts.get(
@@ -1430,7 +1429,7 @@ class ReportGenerator:
             if group.empty:
                 continue
             group = group.sort_values(by="student_score", ascending=False)
-            group["班级排名"] = group["student_score"].rank(method="min", ascending=False).astype(int)
+            group["班级排名"] = competition_ranks(group["student_score"])
             for _, r in group.iterrows():
                 class_stats[int(r["result_id"])] = {
                     "班级排名": r["班级排名"],
@@ -1485,14 +1484,6 @@ class ReportGenerator:
         df_out.drop(columns=["_class_sort"], inplace=True)
         return df_out
 
-    def _load_session_rubric(self, session_id: int) -> dict:
-        rubric_path = self.repositories.reports.get_session_rubric_path(
-            int(session_id)
-        )
-        return self._load_rubric_from_session(
-            {"rubric_path": rubric_path} if rubric_path else None
-        )
-
     def _load_rubric_from_session(
         self,
         session: dict | None,
@@ -1507,11 +1498,6 @@ class ReportGenerator:
         except (OSError, ValueError):
             return {}
         return rubric if isinstance(rubric, dict) else {}
-
-    def _load_session_question_maps(self, session_id: int) -> tuple[dict[str, float], dict[str, str]]:
-        return self._question_maps_from_rubric(
-            self._load_session_rubric(session_id)
-        )
 
     def _load_session_answer_map(self, session: dict | None) -> dict[str, str]:
         """question_id -> canonical answer from the session's answer key."""
@@ -1544,36 +1530,6 @@ class ReportGenerator:
                 if pid and (part_answer or canonical):
                     answers[pid] = part_answer or canonical
         return answers
-
-    def _question_maps_from_rubric(
-        self,
-        rubric: dict,
-    ) -> tuple[dict[str, float], dict[str, str]]:
-        if not rubric:
-            return {}, {}
-        score_map: dict[str, float] = {}
-        type_map: dict[str, str] = {}
-        questions = rubric.get("questions") if isinstance(rubric, dict) else []
-        if not isinstance(questions, list):
-            return score_map, type_map
-        for question in questions:
-            if not isinstance(question, dict):
-                continue
-            qid = str(question.get("question_id") or "").strip()
-            qtype = str(question.get("question_type") or "").strip()
-            if qid:
-                score_map[qid] = float(question.get("max_score") or 0)
-                type_map[qid] = qtype
-            parts = question.get("parts")
-            if isinstance(parts, list):
-                for part in parts:
-                    if not isinstance(part, dict):
-                        continue
-                    pid = str(part.get("part_id") or "").strip()
-                    if pid:
-                        score_map[pid] = float(part.get("part_score") or 0)
-                        type_map[pid] = qtype
-        return score_map, type_map
 
     def _knowledge_label_map_from_rubric(
         self,

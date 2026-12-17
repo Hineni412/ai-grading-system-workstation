@@ -49,6 +49,7 @@ from backend.question_id_contract import (
     resolve_known_question_id,
 )
 from backend.reporting.report import natural_question_order
+from backend.reporting.score_statistics import competition_ranks
 
 SMALL_SAMPLE_LIMIT = 10
 
@@ -225,7 +226,9 @@ class SessionAnalysisData:
     session_kind: str = "scan"
 
 
-_SESSION_ANALYSIS_CACHE = ResultCache(24, max_bytes=64 * 1024 * 1024)
+# One semester reads both the class totals and per-student evidence for each exam.
+# Keep these small entries across passes, with the same byte ceiling for large classes.
+_SESSION_ANALYSIS_CACHE = ResultCache(64, max_bytes=64 * 1024 * 1024)
 _PERSONAL_SOURCE_CACHE = ResultCache(8, max_bytes=64 * 1024 * 1024)
 
 
@@ -558,13 +561,8 @@ def _assemble_session_analysis_uncached(
         students,
         key=lambda item: (-item.student_score, item.student_code, item.student_name),
     )
-    previous_score: float | None = None
-    previous_rank = 0
-    for index, student in enumerate(ordered, start=1):
-        if previous_score is None or student.student_score < previous_score - 1e-9:
-            previous_rank = index
-            previous_score = student.student_score
-        student.rank = previous_rank
+    for student, rank in zip(ordered, competition_ranks(s.student_score for s in ordered), strict=True):
+        student.rank = rank
     students = ordered
 
     questions: list[QuestionInfo] = []
@@ -669,11 +667,7 @@ def split_session_analysis_by_class(
              for student in data.students if student.class_name == name),
             key=lambda student: (-student.student_score, student.student_code, student.student_name),
         )
-        previous_score = None
-        rank = 0
-        for index, student in enumerate(students, 1):
-            if previous_score is None or student.student_score < previous_score - 1e-9:
-                rank, previous_score = index, student.student_score
+        for student, rank in zip(students, competition_ranks(s.student_score for s in students), strict=True):
             student.rank = rank
         scores_by_question: dict[str, list[float]] = {}
         for student in students:
@@ -860,33 +854,34 @@ def _score_distribution(scores: list[float], full_score: float) -> dict[str, Any
             "excellent_count": 0,
             "bands": [],
         }
-    scale = full_score / 100 if full_score > 0 else 1.0
+    counts = dict.fromkeys(BAND_CUTOFFS, 0)
+    for score in scores:
+        if full_score > 0:
+            rate = score / full_score
+            for cutoff in BAND_CUTOFFS:
+                if rate >= cutoff / 100:
+                    counts[cutoff] += 1
+                    break
     bands: list[dict[str, Any]] = []
     for index, cutoff in enumerate(BAND_CUTOFFS):
-        lower = cutoff * scale
-        upper = full_score if index == 0 else BAND_CUTOFFS[index - 1] * scale
-        members = [
-            score for score in scores
-            if lower <= score and (score <= upper if index == 0 else score < upper)
-        ]
+        lower = full_score * cutoff / 100
+        upper = full_score if index == 0 else full_score * BAND_CUTOFFS[index - 1] / 100
         bands.append(
             {
                 "label": f"{fmt_num(lower)} – {'不足' if index else ''}{fmt_num(upper)} 分",
-                "count": len(members),
-                "ratio": len(members) / len(scores),
+                "count": counts[cutoff],
+                "ratio": counts[cutoff] / len(scores),
             }
         )
-    passing = [score for score in scores if score >= _PASS_CUTOFF * scale]
+    passing = sum(count for cutoff, count in counts.items() if cutoff >= _PASS_CUTOFF)
     return {
         "avg": round(sum(scores) / len(scores), 2),
         "median": round(statistics.median(scores), 2),
         "max": max(scores),
         "min": min(scores),
-        "pass_rate": round(len(passing) / len(scores), 4),
-        "excellent_count": len(
-            [score for score in scores if score >= BAND_CUTOFFS[0] * scale]
-        ),
-        "bands": bands,
+        "pass_rate": round(passing / len(scores), 4) if full_score > 0 else None,
+        "excellent_count": counts[BAND_CUTOFFS[0]],
+        "bands": bands if full_score > 0 else [],
     }
 
 

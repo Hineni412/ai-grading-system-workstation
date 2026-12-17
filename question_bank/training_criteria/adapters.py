@@ -1687,7 +1687,7 @@ def _combined_prompt(
 - process_required 每问至少两个不同的数学判定点，按推导顺序。每点写一个数学目标及可核对的式子、结论或论证。若学生可能完成前一目标、在后一目标出错，且作答中能分别认定，就拆开。列出模型、求出所求量、论证成立条件等依此判断；即使用上一步结果，求出另一个独立待求量也可以单列。只为同一目标展开、代换或等价改写时合并，按数学成果而非书写行数设点。定理前提须由学生以等价形式表达，印刷图记单独出现不够。范围、分支及可行性只设必要核验，先分类或求后检验均可。给定材料、示范和题面明确不需证明的内容不设点。visual_construction 按题面要求的图形、工具和可核对痕迹设点。
 - target 和 observable_evidence 写完整且可核对的数学义务。在 justification 说明实际条件、定理或运算。每点独立使用同一结果的等价形式，不在一个点中用任一即可混入不同运算。equivalent_rules 说明合法符号、变形或合并书写，同法等价不受 allow_alternative_methods 限制。扣分规则针对真正缺漏，不从解析详略推定书写限制。answer_anchor 原样抄 full_answer 中对应的最短结果或运算。结果型锚点只取答案，过程各锚点按顺序。depends_on 只引用同问更早判定点，用到别问结论写 justification 或 auxiliary_rules。对照随请求给出的正反例及 pre_output_checklist。
 - 每 part 保留 response_mode、canonical_answer、full_answer、accepted_forms、证明与作图义务、非空 deduction_policy、是否允许其他解法。canonical_answer 只放简短最终结果，exact_objective 必填，其余必须有 full_answer。每小问 accepted_forms 最多 3 条，只列符合初中数学规范且数学形式不同的等价最终结果。标准答案本身、全角/半角、空格等排版差异和整段参考解答均不列入，无则留空。
-- 每点 counterexamples（投影为 deduction_rules、不算达成）默认留空。只列容易误判给分的边界，例如开放条件的临界值、漏写必需前提或验根、明确不得分的违规格式。普通算错的数字或方程（包括常数算错）不列入。
+- equivalent_rules 和 counterexamples 默认留空。前者只补充可能漏判的等价写法，不重复标准答案或“等值即可”。后者只列容易误给分的边界，如开放条件的临界值、漏写必需前提或验根、明确不得分的违规格式。普通算错不列入。普通单选题两项均填 []，不要把用于分析错因的错误选项列作反例。
 - 方程组的解用 LaTeX cases 大括号联立写出，参考解答的最终结果及对应 answer_anchor 同样采用联立形式。accepted_forms 只允许在大括号内交换变量顺序或等值分数、小数互换。有序数对如 (1,2)、(x,y)=(1,2) 不列入 accepted_forms 或 equivalent_rules，该结果点不得分。只漏写联立大括号且各变量和值正确，保留该步骤的数学达成，在小问 deduction_policy 另说明表达不规范扣 1 分，勿将其列为等价答案或 counterexamples。题面要求的坐标仍按坐标判分。
 - 每点 answer_kind 通常 fixed。明确开放的结果点可用 conditions，target/evidence 写全数学条件，例值和锚点只作为合格示例。选择题、证明点和作图点固定。各空各自判断，不能自行增减题意。保留模板中的类型专用空数组。"""
     include_links = part_schema is not None and (

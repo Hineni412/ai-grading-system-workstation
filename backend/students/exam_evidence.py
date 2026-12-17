@@ -77,6 +77,7 @@ def student_key_step_pages(service, volume_id, students, assessment_rows, *, pro
     from backend.step_diagnosis import (
         build_session_step_diagnosis, collect_student_key_step_repeats, collect_student_stuck_chains,
     )
+    from backend.step_trace import trace_outcomes
     from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 
     by_session = defaultdict(list)
@@ -109,11 +110,9 @@ def student_key_step_pages(service, volume_id, students, assessment_rows, *, pro
             for qid, item in diagnosis.students.get(sid, {}).items():
                 seen = set()
                 for step in item.get("steps", ()):
-                    if step.get("state") != "met":
-                        continue
-                    for target in step.get("key_steps", ()):
+                    for target, outcome in trace_outcomes(step):
                         key = target["key"]
-                        if key in passed and key not in seen:
+                        if outcome == "met" and key in passed and key not in seen:
                             seen.add(key)
                             completed[key].append({
                                 "session_id": diagnosis.session_id, "session_name": diagnosis.session_name,

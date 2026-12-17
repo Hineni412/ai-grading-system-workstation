@@ -21,7 +21,7 @@ export interface SessionQuestionBankAnalysisStatus {
   incomplete_source_refs: string[]
 }
 
-function isStatus(value: unknown): value is SessionQuestionBankAnalysisStatus {
+export function isStatus(value: unknown): value is SessionQuestionBankAnalysisStatus {
   if (typeof value !== 'object' || value === null) return false
   const item = value as Record<string, unknown>
   const counts = [

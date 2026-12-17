@@ -63,4 +63,4 @@
 
 个人报告和个人学情肖像的独立网页还有 5 处原生折叠模板，包括完整解法、分析依据、逐题题面、全部失分题详解和全对项目。它们适用于先读摘要、再逐题查证的阅读方式。建议保持原有阅读顺序，长报告内容按题号或小问排版，标题注明题数或项目数。若修改导出页，需分别核对屏幕和打印阅读。 [分析报告](../../backend/reporting/analysis_report_exporter.py#L1619)、[学情肖像](../../backend/reporting/personal_portrait.py#L360)
 
-另有 6 处折叠模板在入口引用链中未连到正式页面，分别是旧同质小组推荐的 4 处、「历次版本」和「查看逐条判定点」。 [旧同质小组](../../frontend/src/components/knowledge-training/TrainingGroupRecommendations.vue#L359)、[知识标准摘要](../../frontend/src/components/question-bank/QuestionBankStandardSummary.vue#L79)、[旧关键步骤整理](../../frontend/src/components/question-bank/SkillCandidateRunDialog.vue#L279)
+审计时另有 6 处折叠模板未接入正式页面，包括旧同质小组推荐的 4 处、「历次版本」和「查看逐条判定点」。相关组件已清理，历史代码见提交 `6bc67dda` 中的 `TrainingGroupRecommendations.vue`、`QuestionBankStandardSummary.vue` 和 `SkillCandidateRunDialog.vue`。

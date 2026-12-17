@@ -4,7 +4,7 @@ import copy
 import hashlib
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Literal
 
 from backend.config_generation.normalization import validate_generated_config
@@ -50,6 +50,7 @@ class ConfigEditorRow:
     answer_kind: Literal["fixed", "conditions"] = "fixed"
     question_max_score: float | None = None
     part_max_score: float | None = None
+    manual_score: bool = False
     equation_policy: dict[str, Any] | None = None
 
 
@@ -69,6 +70,7 @@ class ConfigEditorEdit:
     part_deduction_rules: tuple[str, ...] | None = None
     final_answer_rule: str | None = None
     equation_policy: dict[str, Any] | None = None
+    suggested_score: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,6 +299,9 @@ def project_config_editor(payload: dict[str, Any]) -> list[ConfigEditorRow]:
                         equation_policy=policy if is_first else None,
                     )
                 )
+    originals = payload["rubric"].get("_manual_score_baselines", {})
+    if originals:
+        rows = [replace(r, manual_score=True) if r.row_id in originals else r for r in rows]
     return rows
 
 
@@ -351,6 +356,19 @@ def apply_config_editor_changes(
         ):
             policy_question_ids.add(row.question_id)
         _apply_edit(candidate, row, edit)
+        if edit.score is not None and edit.suggested_score:
+            # A simultaneous structure command may already have updated this row.
+            candidate["rubric"].get("_manual_score_baselines", {}).pop(row.row_id, None)
+        elif edit.score is not None and edit.score != row.score:
+            originals = candidate["rubric"].setdefault("_manual_score_baselines", {})
+            if edit.score == originals.setdefault(row.row_id, row.score):
+                originals.pop(row.row_id, None)
+
+    if "_manual_score_baselines" in candidate["rubric"]:
+        originals = candidate["rubric"].pop("_manual_score_baselines")
+        retained = {key: value for key, value in originals.items() if key in row_map}
+        if retained:
+            candidate["rubric"]["_manual_score_baselines"] = retained
 
     _aggregate_scores(candidate)
     for question_id in policy_question_ids:

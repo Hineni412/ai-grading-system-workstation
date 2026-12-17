@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ChevronRight, FileText } from '@lucide/vue'
+import { Check, ChevronRight, CircleCheck, CircleX, FileText, ListChecks, Pencil } from '@lucide/vue'
 import { PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { Checkbox as TCheckbox } from 'tdesign-vue-next'
 import AppButton from '../design-system/AppButton.vue'
 import ScoreInput from './ScoreInput.vue'
+import { rubricSummary } from './rubric-summary'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useEventListener, useMediaQuery, useResizeObserver } from '@vueuse/core'
 
@@ -13,6 +14,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 const props = withDefaults(defineProps<{
   rows: ConfigEditorRow[]
   revision?: string
+  takingNotes?: boolean
   totalScore: number | null
   originalScores?: boolean
   issues?: ConfigEditorIssue[]
@@ -52,6 +54,8 @@ const props = withDefaults(defineProps<{
 })
 
 const emit = defineEmits<{
+  annotate: [row: ConfigEditorRow]
+  annotateGroup: [row: ConfigEditorRow]
   edit: [edit: ConfigEditorEdit]
   validity: [valid: boolean]
   regenerate: []
@@ -60,6 +64,11 @@ const emit = defineEmits<{
   preview: [questionId: string]
 }>()
 defineSlots<{
+  toolbar?(): unknown
+  notes?(): unknown
+  margin?(props: { row: ConfigEditorRow }): unknown
+  groupAction?(props: { row: ConfigEditorRow; objective: boolean }): unknown
+  outline?(props: { row: ConfigEditorRow }): unknown
   structure(props: { questionId: string }): unknown
 }>()
 const root = ref<HTMLElement | null>(null)
@@ -71,7 +80,8 @@ const detailBody = ref<HTMLElement | null>(null)
 const detailSelection = ref<{ groupKey: string; rowId: string | null } | null>(null)
 const detailEditing = ref(false)
 const pinned = useMediaQuery('(min-width: 901px)')
-const showRules = ref(false)
+const rulesEnabled = ref(true)
+const showRules = computed(() => !props.originalScores && rulesEnabled.value)
 const showBulk = ref(false)
 const activePartKey = ref('')
 const invalidScores = ref<Record<string, string>>({})
@@ -152,17 +162,25 @@ const choiceQuestionIds = computed(() => [...new Set(
 const fillQuestionIds = computed(() => [...new Set(
   props.rows.filter((row) => row.question_type === 'fill_blank').map((row) => row.question_id),
 )])
-const firstRowIds = computed(() => {
-  const seen = new Set<string>()
-  const first = new Set<string>()
+const partRows = computed(() => {
+  const first = new Map<string, string>()
+  const multiple = new Set<string>()
   for (const row of props.rows) {
     const partKey = `${row.question_id}\u0000${row.part_id}`
-    if (seen.has(partKey)) continue
-    seen.add(partKey)
-    first.add(row.row_id)
+    const firstId = first.get(partKey)
+    if (firstId === undefined) first.set(partKey, row.row_id)
+    else multiple.add(firstId)
   }
-  return first
+  return { first: new Set(first.values()), multiple }
 })
+const firstRowIds = computed(() => partRows.value.first)
+function summary(row: ConfigEditorRow) {
+  const first = firstRowIds.value.has(row.row_id)
+  const single = first && !partRows.value.multiple.has(row.row_id)
+  const forms = first ? distinctAcceptedAnswers(row.accepted_answers, row.standard_answer) : []
+  return rubricSummary(row, isObjective(row), single, forms)
+}
+
 const scoringGroups = computed(() => {
   const groups = new Map<string, { key: string; title: string; reference: ConfigEditorRow; rows: ConfigEditorRow[]; objective: boolean }>()
   for (const row of props.rows) {
@@ -181,7 +199,16 @@ const scoringGroups = computed(() => {
     }
     group.rows.push(row)
   }
-  return [...groups.values()]
+  return [...groups.values()].map(group => {
+    const previews = group.rows.map(row => ({ row, rules: summary(row) }))
+    return {
+      ...group, previews,
+      showGoal: !group.objective || previews.some(({ rules }) => rules.goal),
+      showAccepted: group.objective && previews.some(({ rules }) => rules.required.length),
+      showEquivalent: group.objective && previews.some(({ rules }) => rules.equivalent.length),
+      hasConditions: group.rows.some(row => row.answer_kind === 'conditions'),
+    }
+  })
 })
 
 function partTitle(row: ConfigEditorRow): string {
@@ -258,12 +285,12 @@ function groupTotal(group: { rows: ConfigEditorRow[]; objective?: boolean }): nu
 }
 
 function groupHeaderMeta(group: { objective: boolean; rows: ConfigEditorRow[] }): string {
+  const total = groupTotal(group)
+  if (!group.objective && !props.originalScores) return total === null ? '满分待确定' : `${total} 分`
   const wholeQuestionGroup = group.rows.some(row => objectiveQuestionTypes.has(row.question_type))
   const count = wholeQuestionGroup
     ? `${new Set(group.rows.map(row => row.question_id)).size} 题`
-    : group.objective ? `${group.rows.length} 个答案项`
-      : props.originalScores ? `${group.rows.length} 个判定点` : `${group.rows.length} 个评分点`
-  const total = groupTotal(group)
+    : group.objective ? `${group.rows.length} 个答案项` : `${group.rows.length} 个判定点`
   const score = total === null ? '满分待确定' : `共 ${total} 分`
   return `${count} · ${score}`
 }
@@ -401,20 +428,24 @@ const detailUsesConditions = computed(() => {
 const detailRules = computed(() => {
   const common = commonDetailRow.value
   const row = detail.value?.row
-  const sections: { label: string; items: string[] }[] = []
+  const sections: { label: string; items: string[]; kind?: 'required' | 'equivalent' | 'excluded' }[] = []
   if (common) {
+    const commonRules = summary(common)
+    const answerLabel = isObjective(common) ? '标准答案' : '参考解答'
     sections.push(
-      { label: detailUsesConditions.value ? '参考解答与示例答案' : '参考解答', items: [common.standard_answer ?? ''] },
-      { label: '等价答案', items: distinctAcceptedAnswers(common.accepted_answers, common.standard_answer) },
-      { label: '小问统一扣分规则', items: common.part_deduction_rules },
+      { label: detailUsesConditions.value ? '参考解答与示例答案' : answerLabel, items: [common.standard_answer ?? ''] },
+      { label: '等价答案', items: commonRules.accepted },
+      { label: '作答要求', items: [common.match_rule] },
+      { label: '小问统一扣分规则', items: commonRules.policy },
       { label: '最终答案规则', items: !common.equation_policy && common.require_final_answer ? [common.final_answer_rule ?? ''] : [] },
     )
   }
   if (row) {
+    const rules = summary(row)
     sections.push(
-      { label: detailUsesConditions.value ? '判对条件' : '怎样算达成', items: row.required_elements },
-      { label: '也算达成', items: row.equivalent_rules ?? [] },
-      { label: '不算达成', items: row.deduction_rules },
+      { label: detailUsesConditions.value ? '判对条件' : '达成规则', items: rules.required, kind: 'required' },
+      { label: '也算达成', items: rules.equivalent, kind: 'equivalent' },
+      { label: '不算达成', items: rules.excluded, kind: 'excluded' },
     )
   }
   return sections.filter(section => section.items.some(item => item.trim()))
@@ -545,10 +576,8 @@ function textEdit(row: ConfigEditorRow, field: 'standard_answer', event: Event):
   emit('edit', { row_id: row.row_id, [field]: (event.currentTarget as HTMLTextAreaElement).value })
 }
 
-const casesFormula = /\\begin\{cases\}[\s\S]*?\\end\{cases\}/g
-
 function flattenCases(text: string): string {
-  return text.replace(casesFormula, formula => formula.replace(/\r?\n/g, ' '))
+  return text.replace(/\\begin\{cases\}[\s\S]*?\\end\{cases\}/g, formula => formula.replace(/\r?\n/g, ' '))
 }
 
 function rubricMath(text: string): string {
@@ -897,6 +926,7 @@ function focusSelectedWarning(): void {
             title="有需核对项"
             aria-label="有需核对项"
           >●</span>
+          <slot name="outline" :row="group.reference" />
           <span class="rubric-ledger__outline-score">
             {{ outlineScoreText(group) }}
           </span>
@@ -909,9 +939,13 @@ function focusSelectedWarning(): void {
         class="rubric-ledger__total"
         :class="{ 'rubric-ledger__total--warning': totalWarning }"
       >{{ totalScore === null ? `总分待确定 · ${unknownQuestionNumbers.length} 题满分未定` : `总分 ${totalScore} 分` }}</strong>
+      <span v-if="totalWarning && totalScore !== null" class="score-total-hint" role="status">
+        比 100 分{{ totalScore > 100 ? '多' : '少' }} {{ +Math.abs(totalScore - 100).toFixed(6) }} 分，可继续
+      </span>
+      <slot name="toolbar" />
       <div class="rubric-ledger__tools">
         <label v-if="!originalScores && solutionGroups.size" title="在表格中同时浏览各评分点的达成规则">
-          <input v-model="showRules" type="checkbox">达成规则
+          <input v-model="rulesEnabled" type="checkbox">达成规则
         </label>
         <AppButton v-if="choiceQuestionIds.length || fillQuestionIds.length" class="rubric-ledger__bulk-toggle"
           variant="disclosure" size="small" :aria-expanded="showBulk" @click="showBulk = !showBulk">统一赋分</AppButton>
@@ -1055,13 +1089,14 @@ function focusSelectedWarning(): void {
         <template v-else>
         <header class="rubric-part__heading">
           <h3>{{ group.title }}</h3>
-          <span>{{ groupHeaderMeta(group) }}</span>
-          <AppButton v-if="!group.objective && canPreview"
-            size="small" variant="ghost" :aria-label="`查看 ${group.title} 题面`"
-            @click="emit('preview', group.reference.question_id)"><FileText :size="14" />题面</AppButton>
-          <span v-if="!group.objective && !groupLocked(group)" class="rubric-part__mode">
-            {{ group.reference.equation_policy ? equationKinds[group.reference.equation_policy.kind] : requiresProcess(group.reference) ? '按完成程度给分' : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
+          <span class="rubric-part__total">{{ groupHeaderMeta(group) }}</span>
+          <slot name="groupAction" :row="group.reference" :objective="group.objective" />
+          <span v-if="!group.objective && !groupLocked(group) && (group.reference.equation_policy || !requiresProcess(group.reference))" class="rubric-part__mode">
+            {{ group.reference.equation_policy ? equationKinds[group.reference.equation_policy.kind] : group.reference.response_mode === 'visual_construction' ? '按作图成果给分' : '按项给分' }}
           </span>
+          <AppButton v-if="!group.objective && canPreview" class="rubric-part__paper"
+            size="small" variant="ghost" :aria-label="`查看 ${group.title} 题面`"
+            @click="emit('preview', group.reference.question_id)"><FileText :size="14" aria-hidden="true" />题面</AppButton>
           <AppButton
             v-if="structureEditable && solutionQuestionTypes.has(group.reference.question_type)"
             type="button"
@@ -1079,35 +1114,36 @@ function focusSelectedWarning(): void {
           >{{ structureBlockedReason }}</span>
         </header>
         <div v-if="group.objective" class="rubric-part__rules">
-          <strong>答对得满分，答错得 0 分</strong><span>接受等价答案，不要求过程。</span>
+          <template v-if="group.reference.question_type === 'choice'">只选正确选项得满分，其余得 0 分。</template>
+          <template v-else>答对得满分，答错得 0 分。接受等价答案，无需过程。</template>
         </div>
         <button
           v-else
           type="button"
-          class="rubric-part__reference app-disclosure"
+          class="rubric-part__reference app-disclosure app-disclosure--row"
           aria-controls="rubric-detail"
           aria-label="参考解答与补充规则"
           :aria-expanded="detailSelected(group.key, null)"
-          @click="toggleDetail(group.key, null, $event)"
+          @click="takingNotes ? emit('annotateGroup', group.reference) : toggleDetail(group.key, null, $event)"
           @keydown.esc.stop="closeDetail()"
         >
           <ChevronRight class="rubric-detail-chevron" :size="14" aria-hidden="true" />
-          参考解答与补充规则
+          <span class="rubric-part__reference-label">参考解答</span>
           <span v-if="group.reference.standard_answer" class="rubric-part__answer">
             <QuestionHtmlBlock :text="rubricMath(group.reference.standard_answer)" inline wrap typeset-text />
           </span>
         </button>
-        <div class="rubric-part__steps">
+        <div class="rubric-part__steps" :class="{ 'has-goal': group.showGoal, 'has-accepted': group.showAccepted, 'has-equivalent': group.showEquivalent }">
       <div class="rubric-part__col-head" aria-hidden="true">
         <span>{{ group.objective ? '题号' : '步骤' }}</span>
-        <span>评分点</span>
+        <span v-if="group.showGoal">评分点</span>
         <span v-if="!group.objective && showRules" class="rubric-part__rule-title">达成规则</span>
-        <span v-if="group.objective">标准答案</span>
-        <span v-if="group.objective">接受答案</span>
-        <span v-if="group.objective">也算达成</span>
+        <span v-if="group.objective">{{ group.hasConditions ? '答案' : '标准答案' }}</span>
+        <span v-if="group.showAccepted">判对条件</span>
+        <span v-if="group.showEquivalent">也算达成</span>
         <span v-if="!groupLocked(group)" class="rubric-part__score-label">分值</span>
       </div>
-      <article v-for="row in group.rows" :key="row.row_id"
+      <article v-for="{ row, rules } in group.previews" :key="row.row_id"
         class="rubric-unit-card"
         :class="{ 'rubric-unit-card--editing': detailEditing && detailSelected(group.key, row.row_id),
           'rubric-unit-card--modified': modifiedRowIds?.has(row.row_id) }"
@@ -1118,44 +1154,43 @@ function focusSelectedWarning(): void {
           class="rubric-unit-card__preview app-disclosure app-disclosure--row"
           aria-controls="rubric-detail"
           :aria-expanded="detailSelected(group.key, row.row_id)"
-          :aria-label="`${identity(row)} ${compactPreview(row.core_goal, '未提供评分点')}`"
-          @click="toggleDetail(group.key, row.row_id, $event)"
+          :aria-label="`${identity(row)} ${compactPreview(rules.goal || row.standard_answer, '未提供评分点')}`"
+          @click="takingNotes ? emit('annotate', row) : toggleDetail(group.key, row.row_id, $event)"
           @keydown.esc.stop="closeDetail()"
         >
           <ChevronRight class="rubric-detail-chevron" :size="14" aria-hidden="true" />
           <strong class="rubric-unit-card__identity">{{ group.objective ? row.question_id : row.step_id }}</strong>
-          <span class="rubric-unit-card__goal" :title="compactPreview(row.core_goal, '未提供评分点')">
-            <QuestionHtmlBlock :text="row.core_goal || '未提供评分点'" inline typeset-text />
-            <span v-if="row.answer_kind === 'conditions'" class="rubric-unit-card__answer-kind">按条件判对</span>
+          <span v-if="rules.goal" class="rubric-unit-card__goal" :title="rules.goal">
+            <QuestionHtmlBlock :text="rules.goal" inline :wrap="!group.objective" typeset-text />
+            <span v-if="row.answer_kind === 'conditions' && (!group.objective || !firstRowIds.has(row.row_id))" class="rubric-unit-card__answer-kind">按条件判对</span>
           </span>
           <span v-if="!group.objective && showRules" class="rubric-unit-card__rule">
-            <QuestionHtmlBlock :text="compactPreview(row.required_elements, '按评分点要求')" inline wrap typeset-text />
+            <QuestionHtmlBlock v-if="rules.required.length" :text="compactPreview(rules.required)" inline wrap typeset-text />
+            <span v-else>同评分点</span>
           </span>
           <span v-if="group.objective" class="rubric-unit-card__preview-fields">
             <span
               v-if="group.objective && firstRowIds.has(row.row_id)"
               class="rubric-unit-card__preview-field rubric-field--answer"
             >
-              <span class="sr-only">标准答案</span>
+              <span v-if="row.answer_kind === 'conditions'">示例 </span>
+              <span v-else class="sr-only">标准答案</span>
               <QuestionHtmlBlock :title="compactPreview(row.standard_answer)" :text="compactPreview(row.standard_answer)" inline />
             </span>
-            <span class="rubric-unit-card__preview-field rubric-field--required">
-              <span class="sr-only">接受答案</span>
-              <span :title="compactPreview(row.required_elements)">
-                <QuestionHtmlBlock :text="compactPreview(row.required_elements)" inline />
-              </span>
+            <span v-if="rules.required.length" class="rubric-unit-card__preview-field rubric-field--required">
+              <span class="sr-only">判对条件</span>
+              <QuestionHtmlBlock :title="compactPreview(rules.required)" :text="compactPreview(rules.required)" inline />
             </span>
             <span
-              v-if="row.equivalent_rules?.length"
+              v-if="rules.equivalent.length"
               class="rubric-unit-card__preview-field rubric-field--equiv"
             >
               <span class="sr-only">也算达成</span>
-              <span :title="compactPreview(row.equivalent_rules ?? [])">
-                <QuestionHtmlBlock :text="compactPreview(row.equivalent_rules ?? [])" inline />
-              </span>
+              <QuestionHtmlBlock :title="compactPreview(rules.equivalent)" :text="compactPreview(rules.equivalent)" inline />
             </span>
           </span>
         </button>
+        <slot name="margin" :row="row" />
         <ScoreInput v-if="quickScoreEditable(row)" class="rubric-unit-card__score"
           :key="revision"
           :invalid-draft="invalidScores[row.row_id]"
@@ -1179,7 +1214,8 @@ function focusSelectedWarning(): void {
       </section>
     </div>
 
-    <aside
+    <slot v-if="takingNotes" name="notes" />
+    <aside v-else
       id="rubric-detail"
       ref="detailPanel"
       class="rubric-ledger__detail"
@@ -1189,7 +1225,20 @@ function focusSelectedWarning(): void {
       <header class="rubric-detail__header">
         <h3 id="rubric-detail-title" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
         <AppButton v-if="detailQuestionId && canPreview" size="small" variant="ghost"
-          @click="emit('preview', detailQuestionId)"><FileText :size="14" />题面</AppButton>
+          @click="emit('preview', detailQuestionId)"><FileText :size="14" aria-hidden="true" />题面</AppButton>
+        <AppButton
+          v-if="detail && detailWritable"
+          type="button"
+          size="small"
+          :variant="detailEditing ? 'primary' : 'secondary'"
+          :aria-label="detailEditing ? '完成编辑' : detail.row ? '编辑评分点与达成规则' : '编辑参考解答与小问规则'"
+          :disabled="disabled && !detailEditing"
+          @click="toggleDetailEditing"
+        >
+          <Check v-if="detailEditing" :size="14" aria-hidden="true" />
+          <Pencil v-else :size="14" aria-hidden="true" />
+          {{ detailEditing ? '完成编辑' : '编辑' }}
+        </AppButton>
         <AppButton :aria-expanded="true" v-if="detail && !pinned" type="button" size="small" variant="disclosure" @click="closeDetail(true)">收起</AppButton>
       </header>
       <Transition name="fx-disclosure" :css="!pinned">
@@ -1198,25 +1247,13 @@ function focusSelectedWarning(): void {
         </p>
         <div v-else :key="detail.row?.row_id ?? detail.group.key" ref="detailBody" class="rubric-detail__body">
           <QuestionHtmlBlock
-            v-if="detail.row && (!detailEditing || !goalEditable(detail.row))"
+            v-if="detail.row && summary(detail.row).goal && (!detailEditing || !goalEditable(detail.row))"
             class="rubric-detail__goal"
-            :text="detail.row.core_goal || '未提供评分点'"
+            :text="summary(detail.row).goal"
             typeset-text
           />
-          <div class="rubric-detail__subheading">
-            <h4>{{ detail.row ? '达成规则' : '参考解答与补充规则' }}</h4>
-            <AppButton
-              v-if="detailWritable"
-              type="button"
-              size="small"
-              variant="ghost"
-              :aria-label="detailEditing ? '完成编辑' : detail.row ? '编辑评分点与达成规则' : '编辑参考解答与小问规则'"
-              :disabled="disabled && !detailEditing"
-              @click="toggleDetailEditing"
-            >{{ detailEditing ? '完成编辑' : '编辑' }}</AppButton>
-          </div>
           <p v-if="detail.row && detailUsesConditions" class="rubric-detail__condition">
-            按条件判对，参考答案只是示例。满足全部条件即可得分。
+            满足全部条件即可得分，参考答案仅为示例。
           </p>
 
           <div v-if="detailEditing && detailWritable" class="rubric-detail__fields">
@@ -1359,8 +1396,13 @@ function focusSelectedWarning(): void {
           </div>
           <template v-else>
             <dl v-if="detailRules.length" class="rubric-detail__rules">
-              <div v-for="section in detailRules" :key="section.label">
-                <dt>{{ section.label }}</dt>
+              <div v-for="section in detailRules" :key="section.label" :data-kind="section.kind">
+                <dt>
+                  <ListChecks v-if="section.kind === 'required'" :size="16" aria-hidden="true" />
+                  <CircleCheck v-else-if="section.kind === 'equivalent'" :size="15" aria-hidden="true" />
+                  <CircleX v-else-if="section.kind === 'excluded'" :size="15" aria-hidden="true" />
+                  <span>{{ section.label }}</span>
+                </dt>
                 <dd>
                   <QuestionHtmlBlock v-if="section.items.length === 1" :text="rubricMath(section.items[0]!)" />
                   <ul v-else>
@@ -1378,9 +1420,8 @@ function focusSelectedWarning(): void {
               </template>
               <template v-if="requiresProcess(detail.group.reference)">
                 <strong>按完成程度给整数分</strong>
-                <p>完整或等价完成得本块满分。部分完成保留有效成果，同一错误不重复扣分。</p>
+                <p>完整或等价完成得满分，部分完成按有效过程或已完成的独立求值目标给分。同一错误只扣一次。</p>
                 <p class="rubric-part__answer-cap">只有正确答案、无有效过程给 {{ detail.group.reference.answer_only_max_score ?? 1 }} 分。</p>
-                <p>有有效过程或已完成的独立求值目标时，按对应块给分。</p>
               </template>
               <template v-else>
                 <strong>{{ detail.group.reference.response_mode === 'visual_construction' ? '按作图成果评分' : '各答案项分别给分' }}</strong>

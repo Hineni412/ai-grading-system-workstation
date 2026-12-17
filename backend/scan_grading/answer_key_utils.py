@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.scan_grading.equivalence_engine import filter_safe_equivalent_forms
+from question_bank.solution_evidence.result_rules import repeats_choice, repeats_numeric_equivalence
 
 _LEGACY_FALLBACK_KEYS = ("standard_answer", "correct_answer", "answer", "answers", "reference_answer")
 _ANSWER_SCORE_FIELDS = {
@@ -22,6 +23,58 @@ def answer_material_without_scores(value: Any) -> Any:
     if isinstance(value, list):
         return [answer_material_without_scores(item) for item in value]
     return value
+
+
+def rubric_for_prompt(rubric: dict, *, question_type: str = "", standard_answer: Any = None) -> dict:
+    """按实际发送的答案去重。原评分依据仍用于教师编辑、校验和复核。"""
+    parts = rubric.get("parts")
+    if not isinstance(parts, list):
+        return rubric
+    forms = standard_answer if isinstance(standard_answer, list) else [standard_answer]
+    single = len(parts) == 1 and len(forms) == 1 and isinstance(forms[0], str)
+    answer = forms[0].strip() if single else ""
+    result = []
+    for part in parts:
+        if not isinstance(part, dict) or not isinstance(part.get("steps"), list):
+            result.append(part)
+            continue
+        steps = part["steps"]
+        simple = len(steps) == 1 and part.get("response_mode", "exact_objective") == "exact_objective"
+        result.append({**part, "steps": [
+            _prompt_step(step, question_type, answer if simple else "") if isinstance(step, dict) else step
+            for step in steps
+        ]})
+    return {**rubric, "parts": result}
+
+
+def _prompt_step(source: dict, question_type: str, answer: str) -> dict:
+    step = source.copy()
+    if step.get("answer_kind", "fixed") == "fixed":
+        goal = step.get("core_goal")
+        if goal and step.get("required_elements") == [goal]:
+            del step["required_elements"]
+        if answer and question_type in {"choice", "fill_blank"}:
+            def redundant(text, field):
+                if not isinstance(text, str):
+                    return False
+                excluded = field in {"counterexamples", "deduction_rules"}
+                if question_type == "choice":
+                    return repeats_choice(text, answer, excluded=excluded)
+                return not excluded and (text in (answer, f"作答为{answer}")
+                                         or (field == "equivalent_rules" and repeats_numeric_equivalence(text, answer)))
+
+            if redundant(goal, "core_goal"):
+                del step["core_goal"]
+            for key in ("required_elements", "equivalent_rules", "counterexamples", "deduction_rules"):
+                if isinstance(step.get(key), list):
+                    step[key] = [text for text in step[key] if not redundant(text, key)]
+    # 同一反例会同时投影到两个字段。教师另改过扣分规则时保留两份不同的内容。
+    if isinstance(step.get("counterexamples"), list) and step["counterexamples"] == step.get("deduction_rules"):
+        del step["counterexamples"]
+    for key in ("required_elements", "equivalent_rules", "counterexamples", "deduction_rules"):
+        if step.get(key) == []:
+            del step[key]
+    return step
 
 
 def answer_forms_for_question(answer_key: dict, question_id: str) -> list[str]:

@@ -1,3 +1,7 @@
+import { decodeChapterTypePlan } from './chapter-plan'
+export { decodeChapterTypePlan, chapterTypeCostNote } from './chapter-plan'
+import { getCurriculum } from './curriculum-catalog'
+export { decodeCurriculumCatalog } from './curriculum-catalog'
 import { apiClient } from './client'
 import {
   hasExactKeys,
@@ -1296,225 +1300,6 @@ function isPrimarySectionFacet(value: unknown): value is QuestionBankFacet {
   )
 }
 
-const CURRICULUM_SECTION_KINDS = [
-  'activity',
-  'activity_group',
-  'exercise',
-  'lesson',
-  'optional_lesson',
-  'reflection',
-  'review',
-] as const satisfies readonly CurriculumSectionKind[]
-
-function isCurriculumSourceRef(value: unknown): value is CurriculumSourceRef {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ['node_id', 'relative_url']) &&
-    typeof value.node_id === 'string' &&
-    value.node_id.trim().length > 0 &&
-    typeof value.relative_url === 'string' &&
-    value.relative_url.trim().length > 0
-  )
-}
-
-function isCurriculumKnowledgePoint(value: unknown): value is CurriculumKnowledgePoint {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'id',
-      'order',
-      'label',
-      'display_name',
-      'parent_knowledge_id',
-      'source_ref',
-    ]) &&
-    typeof value.id === 'string' &&
-    value.id.trim().length > 0 &&
-    isPositiveInteger(value.order) &&
-    typeof value.label === 'string' &&
-    value.label.trim().length > 0 &&
-    typeof value.display_name === 'string' &&
-    value.display_name.trim().length > 0 &&
-    typeof value.parent_knowledge_id === 'string' &&
-    value.parent_knowledge_id.trim().length > 0 &&
-    isCurriculumSourceRef(value.source_ref)
-  )
-}
-
-function isCurriculumVolumeStatistics(
-  value: unknown,
-): value is CurriculumVolumeStatistics {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, ['raw_nodes', 'excluded_nodes', 'retained_nodes']) &&
-    isNonnegativeInteger(value.raw_nodes) &&
-    isNonnegativeInteger(value.excluded_nodes) &&
-    isNonnegativeInteger(value.retained_nodes)
-  )
-}
-
-function isCurriculumCatalogStatistics(
-  value: unknown,
-): value is CurriculumCatalogStatistics {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'raw_nodes',
-      'excluded_nodes',
-      'retained_nodes',
-      'chapters',
-      'sections',
-      'knowledge_points',
-    ]) &&
-    isNonnegativeInteger(value.raw_nodes) &&
-    isNonnegativeInteger(value.excluded_nodes) &&
-    isNonnegativeInteger(value.retained_nodes) &&
-    isNonnegativeInteger(value.chapters) &&
-    isNonnegativeInteger(value.sections) &&
-    isNonnegativeInteger(value.knowledge_points)
-  )
-}
-
-function isCurriculumSection(value: unknown): value is CurriculumSection {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'id',
-      'knowledge_id',
-      'order',
-      'number',
-      'title',
-      'label',
-      'kind',
-      'display_name',
-      'source_ref',
-      'knowledge_points',
-    ]) &&
-    typeof value.id === 'string' &&
-    value.id.trim().length > 0 &&
-    typeof value.knowledge_id === 'string' &&
-    value.knowledge_id.trim().length > 0 &&
-    isPositiveInteger(value.order) &&
-    isNullableString(value.number) &&
-    typeof value.title === 'string' &&
-    value.title.trim().length > 0 &&
-    typeof value.label === 'string' &&
-    value.label.trim().length > 0 &&
-    typeof value.kind === 'string' &&
-    CURRICULUM_SECTION_KINDS.some((kind) => kind === value.kind) &&
-    typeof value.display_name === 'string' &&
-    value.display_name.trim().length > 0 &&
-    isCurriculumSourceRef(value.source_ref) &&
-    Array.isArray(value.knowledge_points) &&
-    value.knowledge_points.every(isCurriculumKnowledgePoint)
-  )
-}
-
-function isCurriculumChapter(value: unknown): value is CurriculumChapter {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'id',
-      'knowledge_id',
-      'order',
-      'number',
-      'title',
-      'label',
-      'kind',
-      'display_name',
-      'source_ref',
-      'exam_scope_values',
-      'sections',
-    ]) &&
-    typeof value.id === 'string' &&
-    value.id.trim().length > 0 &&
-    typeof value.knowledge_id === 'string' &&
-    value.knowledge_id.trim().length > 0 &&
-    isPositiveInteger(value.order) &&
-    isNullableString(value.number) &&
-    typeof value.title === 'string' &&
-    value.title.trim().length > 0 &&
-    typeof value.label === 'string' &&
-    value.label.trim().length > 0 &&
-    (value.kind === 'chapter' || value.kind === 'activity') &&
-    typeof value.display_name === 'string' &&
-    value.display_name.trim().length > 0 &&
-    isCurriculumSourceRef(value.source_ref) &&
-    isStringArray(value.exam_scope_values) &&
-    value.exam_scope_values.length > 0 &&
-    value.exam_scope_values.every((item) => item.trim().length > 0) &&
-    Array.isArray(value.sections) &&
-    value.sections.every(isCurriculumSection)
-  )
-}
-
-function isCurriculumVolume(value: unknown): value is CurriculumVolume {
-  return (
-    isRecord(value) &&
-    hasExactKeys(value, [
-      'id',
-      'order',
-      'label',
-      'grade',
-      'semester',
-      'textbook_version',
-      'source',
-      'statistics',
-      'chapters',
-    ]) &&
-    typeof value.id === 'string' &&
-    value.id.trim().length > 0 &&
-    isPositiveInteger(value.order) &&
-    typeof value.label === 'string' &&
-    value.label.trim().length > 0 &&
-    typeof value.grade === 'string' &&
-    value.grade.trim().length > 0 &&
-    typeof value.semester === 'string' &&
-    value.semester.trim().length > 0 &&
-    typeof value.textbook_version === 'string' &&
-    value.textbook_version.trim().length > 0 &&
-    isRecord(value.source) &&
-    isCurriculumVolumeStatistics(value.statistics) &&
-    Array.isArray(value.chapters) &&
-    value.chapters.length > 0 &&
-    value.chapters.every(isCurriculumChapter)
-  )
-}
-
-export function decodeCurriculumCatalog(value: unknown): CurriculumCatalog {
-  if (
-    !isRecord(value) ||
-    !hasExactKeys(value, [
-      'schema_version',
-      'catalog_id',
-      'knowledge_standard_id',
-      'publisher',
-      'subject',
-      'edition',
-      'statistics',
-      'volumes',
-    ]) ||
-    value.schema_version !== 2 ||
-    typeof value.catalog_id !== 'string' ||
-    value.catalog_id.trim().length === 0 ||
-    typeof value.knowledge_standard_id !== 'string' ||
-    value.knowledge_standard_id.trim().length === 0 ||
-    typeof value.publisher !== 'string' ||
-    value.publisher.trim().length === 0 ||
-    typeof value.subject !== 'string' ||
-    value.subject.trim().length === 0 ||
-    typeof value.edition !== 'string' ||
-    value.edition.trim().length === 0 ||
-    !isCurriculumCatalogStatistics(value.statistics) ||
-    !Array.isArray(value.volumes) ||
-    value.volumes.length === 0 ||
-    !value.volumes.every(isCurriculumVolume)
-  ) {
-    throw new Error('Invalid curriculum catalog')
-  }
-  return value as unknown as CurriculumCatalog
-}
-
 export function decodeQuestionBankFacets(value: unknown): QuestionBankFacets {
   const keys = [
     'exam_scopes',
@@ -1962,7 +1747,7 @@ function appendIds(
   }
 }
 
-function questionListPath(filters: QuestionBankFilters): string {
+export function questionListPath(filters: QuestionBankFilters): string {
   const page = filters.page ?? 1
   const pageSize = filters.pageSize ?? 20
   if (!isPositiveInteger(page) || !isPositiveInteger(pageSize) || pageSize > 100) {
@@ -2044,7 +1829,7 @@ function questionListPath(filters: QuestionBankFilters): string {
   return `/api/question-bank/questions?${parameters.toString()}`
 }
 
-function questionFacetPath(filters: QuestionBankFilters): string {
+export function questionFacetPath(filters: QuestionBankFilters): string {
   const query = questionListPath({ ...filters, page: 1, pageSize: 20 }).split('?')[1] ?? ''
   const parameters = new URLSearchParams(query)
   parameters.delete('page')
@@ -2661,21 +2446,6 @@ export interface ChapterTypePlan {
 }
 export type KnowledgeLinkAuthorization = { retry_timeouts_twice?: true; retry_uncertain_once?: true; include_pending_links?: true; uncertain_question_ids?: number[]; question_count: number; request_limit: number; completion_version?: 1; classification_request_limit?: number; confirmed: true }
 export type ChapterTypeAuthorization = ChapterTypePlan & { confirmed: true; request_limit: number }
-export function decodeChapterTypePlan(value: unknown): ChapterTypePlan {
-  if (!isRecord(value) || typeof value.base_release_id !== 'string' || typeof value.input_fingerprint !== 'string'
-    || typeof value.volume_id !== 'string' || value.model_calls !== 0 || !isNonnegativeInteger(value.planned_requests)
-    || (value.pending_question_ids !== undefined && (!Array.isArray(value.pending_question_ids) || value.pending_question_ids.length > 10_000 || !value.pending_question_ids.every(isPositiveInteger)))
-    || !Array.isArray(value.chapters) || !value.chapters.every(chapter => isRecord(chapter)
-      && typeof chapter.chapter_id === 'string' && typeof chapter.label === 'string'
-      && ['question_count', 'paper_count', 'unclassified_count', 'planned_requests'].every(key => isNonnegativeInteger(chapter[key])))) {
-    throw new Error('题型整理预估格式不正确')
-  }
-  return value as unknown as ChapterTypePlan
-}
-export function chapterTypeCostNote(plan: ChapterTypePlan): string {
-  return plan.planned_requests ? `本次分析后将整理${plan.chapters.filter(chapter => chapter.planned_requests).map(chapter => chapter.label).join('、')}的题型，预计增加 ${plan.planned_requests} 次模型请求。` : ''
-}
-
 export interface ExamReferenceSource {
   paper_id: number; year: number | null; question_id: number; question_number: string; part_id?: string
 }
@@ -2986,16 +2756,7 @@ export const questionBankApi = {
     return apiClient.request(`/api/question-bank/skill-candidates/approved/${encodeURIComponent(skillId)}`, { method: 'PATCH',
       decode: (value) => (isRecord(value) ? value : (() => { throw new Error('关键步骤候选更新结果格式不正确') })()), body })
   },
-  getCurriculum(
-    signal?: AbortSignal,
-    includeKnowledgePoints = true,
-  ): Promise<CurriculumCatalog> {
-    const query = includeKnowledgePoints ? '' : '?include_knowledge_points=false'
-    return apiClient.request(`/api/question-bank/curriculum${query}`, {
-      decode: decodeCurriculumCatalog,
-      signal,
-    })
-  },
+  getCurriculum,
 
   listPapers(signal?: AbortSignal, deleted = false, includeAnalysis = true, paperIds?: number[]): Promise<QuestionBankPaperListResponse> {
     const params = new URLSearchParams()

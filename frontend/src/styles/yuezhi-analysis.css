@@ -1,0 +1,72 @@
+/* 统计图例只描述统计状态。教师确认、人工锁分和缺考标记仍使用独立文字。 */
+@media screen {
+  :root {
+    --yz-series-peer: #8193ac;
+    --yz-series-good: #52a88d;
+    --yz-series-partial: #dea354;
+    --yz-series-zero: #d47c71;
+    --yz-series-unknown: #b1b9cb;
+
+    & :is(.app-shell .main-workspace, [role=dialog]) :is(.class-analysis__list, .c4-card, .pr-card, .review-lesson__modules, .review-lesson__editor,
+      .standing-inspector, .standing-list, .student-evidence__column, .paper-list, .personal-reader) {
+      border-color: var(--color-border-default);
+      box-shadow: var(--yz-panel);
+      border-radius: var(--radius-panel);
+    }
+    & :is(.app-shell .main-workspace, [role=dialog]) :is(.results-panel__head, .class-analysis__toolbar, .c4-line, .pr-toolbar, .review-lesson__toolbar,
+      .paper-viewer__toolbar, .cause-drawer__header, .standing-inspector-head, .student-evidence__head,
+      .report-tools, .pe-pick-toolbar, .rl-batchbar) {
+      background: var(--yz-wash);
+      border-color: var(--yz-rule);
+      color: var(--yz-head);
+    }
+    & :is(.results-panel__title, .overview__title, .standing-student-heading, .pr-dim-head,
+      .class-analysis__list-head, .portrait-header, .paper-section-title, .c4-name) { color: var(--yz-head); }
+    & :is(.overview__table-wrap, .diagnosis-table, .standing-table, .class-analysis__list,
+      .cause-overview, .pr-dim-grid, .paper-score, .pe-list, .student-evidence, .question-inspect,
+      .standing-inspector, .student-mechanisms, .rl-block-rate) { font-variant-numeric: tabular-nums; }
+    & :is(.diagnosis-table, .standing-table, .overview__table-wrap) th:not([aria-sort=ascending], [aria-sort=descending]) {
+      background-color: var(--color-bg-subtle);
+      color: var(--color-text-secondary);
+      border-color: var(--color-border-default);
+    }
+    & :is(.standing-divider, .class-analysis__group-head) {
+      background-color: var(--color-bg-subtle);
+      color: var(--color-text-secondary);
+    }
+    & :is(.standing-row, .class-analysis__list-row, .cause-drawer__roster-student,
+      .student-evidence__row, .qi-band, .c4-row):hover:not(:disabled, [aria-current=true], [aria-selected=true], .is-active, .is-open, .is-checked) {
+      background-color: var(--yz-mist);
+    }
+    & :is(.standing-row, .class-analysis__list-row, .cause-drawer__roster-student, .student-evidence__row,
+      .qi-band, .c4-row, .paper-list button, .rl-card):is(.is-active, .is-selected, .is-open, .is-checked, [aria-current=true], [aria-selected=true], [aria-pressed=true]) {
+      box-shadow: var(--yz-rail);
+      background-color: var(--color-bg-selected);
+    }
+    & .class-analysis__list-row[aria-selected=true] .class-analysis__list-rate { color: var(--color-accent-hover); }
+    & .diagnosis-table tr[aria-current=true] > :first-child { box-shadow: var(--yz-rail); }
+    & .question-inspect {
+      & .full { background-color: var(--yz-series-good); }
+      & .partial { background-color: var(--yz-series-partial); }
+      & .zero { background-color: var(--yz-series-zero); }
+    }
+    & .student-mechanisms { --baseline: var(--yz-series-peer); }
+    & .standing-sparkline { color: var(--color-accent); }
+    & .standing-row .trend-up { color: var(--color-teacher); }
+    & .standing-row .trend-down { color: var(--color-danger); }
+    & .standing-muted { color: var(--color-text-muted); }
+    & .standing-select-bar { background-color: var(--color-bg-surface); box-shadow: var(--yz-footer-shadow); }
+    & .standing-exam-point[aria-pressed=true] { border-color: var(--color-accent); }
+    & :is(.pr-issue-row, .pr-dim-card, .standing-inspector-exams, .standing-inspector-targets,
+      .portrait-comparison, .rl-card, .rl-block-head, .review-lesson__layout, .student-evidence__row,
+      .pe-summary, .c4-row, .cause-drawer__tools, .cause-drawer__roster-head, .paper-rubric-point) {
+      border-color: var(--yz-rule);
+    }
+    & .pr-dim-card:hover { border-color: var(--yz-edge); }
+    & :is(.personal-reader__body, .paper-viewer__scroll, .student-evidence__scroll) {
+      background-color: var(--yz-canvas);
+    }
+    & .paper-viewer__image { box-shadow: var(--yz-panel); }
+    & :is(.results-drawer, .cause-drawer, .personal-export-dialog) { box-shadow: var(--shadow-overlay); }
+  }
+}

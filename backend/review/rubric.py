@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -8,6 +7,7 @@ from backend.config_workspace.editor import project_config_editor
 from backend.config_workspace.publish import load_editor_config
 from backend.repositories.access import GradingRepositoryAccess
 from backend.question_id_contract import (
+    rubric_scoring_items,
     QuestionIdCatalog,
     QuestionIdContractError,
     canonicalize_grading_config_payload,
@@ -135,18 +135,6 @@ def load_review_rubric_section(
             for row in projected
             if row.question_id == question_id and row.part_id == resolved
         ]
-        target_part = next(
-            (
-                part
-                for part in parts
-                if str(part.get("part_id") or "").strip() == resolved
-            ),
-            None,
-        )
-        max_score = _score_value(
-            target_part.get("part_score") if target_part else None,
-            fallback=question.get("max_score"),
-        )
         response_question_id = resolved
     else:
         rows = [
@@ -154,14 +142,13 @@ def load_review_rubric_section(
             for row in projected
             if row.question_id == question_id
         ]
-        max_score = _score_value(question.get("max_score"))
         response_question_id = parent_question_id
 
     return ReviewRubricSection(
         question_id=response_question_id,
         parent_question_id=parent_question_id,
         question_type=_optional_text(question.get("question_type")),
-        max_score=max_score,
+        max_score=dict(rubric_scoring_items(question, include_parent=True)).get(response_question_id) or 0.0,
         knowledge_labels=_knowledge_labels(question),
         points=tuple(
             ReviewRubricPoint(
@@ -214,17 +201,6 @@ def _question_for_parent(
         if parent_id == parent_question_id:
             return question
     return None
-
-
-def _score_value(value: Any, *, fallback: Any = None) -> float:
-    for candidate in (value, fallback):
-        try:
-            score = float(candidate)
-        except (TypeError, ValueError):
-            continue
-        if math.isfinite(score) and score >= 0:
-            return score
-    return 0.0
 
 
 def _optional_text(value: Any) -> str | None:

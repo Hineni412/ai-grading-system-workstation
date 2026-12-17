@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type LocationQueryRaw, type RouteRecordRaw, type RouterHistory } from 'vue-router'
 
-import ComponentShowcase from '../components/design-system/ComponentShowcase.vue'
+import WorkbenchView from '../views/WorkbenchView.vue'
 import {
   sessionRouteDefinition,
   studentsRouteDefinition,
@@ -33,7 +33,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: workbenchRouteDefinition.path,
     name: workbenchRouteDefinition.id,
-    component: () => import('../views/WorkbenchView.vue'),
+    component: WorkbenchView,
     meta: {
       title: workbenchRouteDefinition.title,
       description: workbenchRouteDefinition.description,
@@ -231,7 +231,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/design-system',
     name: 'design-system',
-    component: ComponentShowcase,
+    component: () => import('../components/design-system/ComponentShowcase.vue'),
     meta: {
       title: '设计系统展示',
       description: '查看基础控件、状态和视觉规范',

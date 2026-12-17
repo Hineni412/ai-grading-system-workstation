@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import type { Finding } from '../../api/overview-findings'
-import { groupBy } from './finding-groups'
+import { groupBy, usable } from './finding-groups'
 import FindingComparison from './FindingComparison.vue'
 
 const props = defineProps<{ rows: Finding[]; selected?: number }>()
 const emit = defineEmits<{ select: [studentId: number] }>()
 const entries = computed(() => [...groupBy(props.rows, f => f.student_id).values()].map(rows =>
-  rows.find(f => f.ink && f.refs.length) ?? rows[0]!))
+  rows.find(usable) ?? rows.find(f => f.ink) ?? rows[0]!))
 const page = ref(0)
 watch(() => props.rows, () => { page.value = 0 })
 const index = computed(() => props.selected === undefined ? page.value : entries.value.findIndex(f => f.student_id === props.selected))

@@ -5,6 +5,7 @@ import io
 import json
 import math
 import re
+import time
 import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -20,7 +21,7 @@ from backend.scan_grading.scoring_prompt_rules import (
     objective_response_format,
     CHOICE_GRADING_RULES, FILL_GRADING_RULES, FILL_UNDERLINE_READING_RULES, OBJECTIVE_GRADING_RULES,
 )
-from backend.scan_grading.answer_key_utils import answer_forms_map
+from backend.scan_grading.answer_key_utils import answer_forms_map, rubric_for_prompt
 from backend.scan_grading.equivalence_engine import filter_fixed_answer_steps
 from backend.scan_grading.solution_answer_guard import answer_location_metadata, evidence_box_on_page
 from backend.scan_grading.answer_normalizer import (
@@ -216,6 +217,7 @@ def run_objective_batch_recognition(
     skipped_questions_by_student: dict[int, set[str]] | None = None,
     target_questions_by_student: Mapping[Any, Sequence[str] | set[str]] | None = None,
     should_pause: Callable[[], bool] | None = None,
+    comparison_observer: Callable | None = None,
 ) -> ObjectiveBatchRunResult:
     entries = build_objective_paper_entries(paper_groups)
     specs = build_objective_question_specs(str(session_id), rubric, answer_key)
@@ -241,7 +243,7 @@ def run_objective_batch_recognition(
             target_questions_by_student=target_questions_by_student,
         )
         if target_specs:
-            paper_tasks.append((request_index, entry, target_specs))
+            paper_tasks.append((entry.group.request_position or request_index, entry, target_specs))
 
     if progress_callback is not None:
         progress_callback({"stage": "objective_paper_summary", "total_papers": len(paper_tasks)})
@@ -307,13 +309,18 @@ def run_objective_batch_recognition(
             usage["chain_type"] = "objective_paper_recognition"
             usage["effective_uncached_tokens"] = (usage.get("total_tokens") or 0) - (usage.get("cached_tokens") or 0)
 
+            if comparison_observer:
+                comparison_observer(completion, kwargs, started, usage["question_ids"], images, "objective")
+
         image_bytes = atlas["atlas_bytes"]
+        images = [*atlas.get("focus_images", []), image_bytes]
         try:
             wait_to_send_grading_request(rate_limiter, should_pause)
+            started = time.monotonic()
             response = _json_from_images_once(
                 client,
                 prompt,
-                [*atlas.get("focus_images", []), image_bytes],
+                images,
                 response_format=objective_response_format({spec.question_type for spec in request_specs}),
                 model=recognition_model,
                 usage_callback=_usage_callback,
@@ -463,7 +470,7 @@ def build_objective_paper_entries(paper_groups: list[ExamPaperGroup]) -> list[Ob
         source_part = _safe_path_part(group.source_label or group.front_image.name)
         entries.append(
             ObjectivePaperEntry(
-                paper_key=f"paper_{index:03d}_student_{student_part}_{source_part}",
+                paper_key=f"paper_{group.request_position or index:03d}_student_{student_part}_{source_part}",
                 student_id=group.student_id,
                 student_name=group.student_name,
                 group=group,
@@ -1000,6 +1007,25 @@ def _choice_option_labels(node: Mapping[str, Any], *, allow_text: bool = True) -
     return []
 
 
+def _objective_scoring_context(spec: ObjectiveQuestionSpec) -> dict[str, Any]:
+    context = {
+        "question_id": spec.question_id,
+        "question_type": spec.question_type,
+        "max_score": spec.max_score,
+        "standard_answer": spec.standard_answer,
+    }
+    if spec.question_type == "choice":
+        context["option_labels"] = _choice_option_labels(spec.rubric)
+    rubric = {
+        key: value for key, value in spec.rubric.items()
+        if not str(key).endswith("_base64") and not (key in context and context[key] == value)
+    }
+    context["rubric"] = rubric_for_prompt(
+        rubric, question_type=spec.question_type, standard_answer=spec.standard_answer,
+    )
+    return context
+
+
 def build_objective_paper_prompt(
     specs: Sequence[ObjectiveQuestionSpec],
     manifest: dict[str, Any],
@@ -1047,14 +1073,7 @@ def build_objective_paper_prompt(
                 }
             ),
             "SCORING_CONTEXT_JSON:",
-            _stable_json([{
-                "question_id": spec.question_id,
-                "question_type": spec.question_type,
-                "max_score": spec.max_score,
-                "standard_answer": spec.standard_answer,
-                **({"option_labels": _choice_option_labels(spec.rubric)} if spec.question_type == "choice" else {}),
-                "rubric": {key: value for key, value in spec.rubric.items() if not str(key).endswith("_base64")},
-            } for spec in specs]),
+            _stable_json([_objective_scoring_context(spec) for spec in specs]),
             "BATCH_MANIFEST_JSON:",
             _stable_json(manifest),
         ]

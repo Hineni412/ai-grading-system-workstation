@@ -1,7 +1,8 @@
 import { apiClient } from './client'
 import { isEditorEvidence, type EditorEvidence, type ScoringEvidenceInput } from './config-evidence'
 import { decodeJobResponse, type JobResponse } from './jobs'
-import { decodeChapterTypePlan, type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
+import { decodeChapterTypePlan } from './chapter-plan'
+import { type ChapterTypeAuthorization, type KnowledgeLinkAuthorization, type QuestionBankRichContent } from './question-bank'
 import {
   hasExactKeys,
   isFiniteNumber,
@@ -209,6 +210,7 @@ export interface EquationPolicy {
 }
 
 export interface ConfigEditorRow {
+  manual_score?: boolean
   equation_policy?: EquationPolicy | null
   row_id: string
   question_id: string
@@ -262,6 +264,7 @@ export interface ConfigEditorResponse {
 }
 
 export interface ConfigEditorEdit {
+  suggested_score?: boolean
   equation_policy?: EquationPolicy
   row_id: string
   score?: number | null
@@ -452,6 +455,7 @@ function isEquationPolicy(value: unknown): value is EquationPolicy {
 
 function isEditorRow(value: unknown): value is ConfigEditorRow {
   if (!isRecord(value) || !hasExactKeys(value, [
+    ...('manual_score' in value ? ['manual_score'] : []),
     'row_id', 'question_id', 'part_id', 'step_id', 'part_label', 'question_type', 'core_goal',
     'score', 'standard_answer', 'accepted_answers', 'match_rule',
     'answer_only_max_score', 'require_final_answer', 'required_elements', 'deduction_rules',
@@ -462,6 +466,7 @@ function isEditorRow(value: unknown): value is ConfigEditorRow {
     'core_goal', 'standard_answer', 'match_rule', 'final_answer_rule']
     .every((key) => typeof value[key] === 'string')
     && (value.score === null || isFiniteNumber(value.score))
+    && (value.manual_score === undefined || typeof value.manual_score === 'boolean')
     && (value.question_max_score === undefined || value.question_max_score === null || isFiniteNumber(value.question_max_score))
     && (value.part_max_score === undefined || value.part_max_score === null || isFiniteNumber(value.part_max_score))
     && (value.answer_kind === undefined || value.answer_kind === 'fixed' || value.answer_kind === 'conditions')

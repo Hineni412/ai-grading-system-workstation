@@ -544,7 +544,17 @@ class TrainingEvidenceReference(_TrainingModel):
     causes: list[dict[str, Any]] = Field(default_factory=list)
 
 
+class MasteryResponseCounts(_TrainingModel):
+    parts: int
+    lost_parts: int
+    exams: int
+    failed_exams: int
+    trainings: int
+    failed_trainings: int
+
+
 class TrainingWeakPoint(_TrainingModel):
+    response_counts: MasteryResponseCounts | None = None
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     interval_low: float | None = None
     interval_high: float | None = None
@@ -648,6 +658,8 @@ class TrainingDiagnosisResponse(_TrainingModel):
 
 
 class TrainingWeakPointSummary(_TrainingModel):
+    response_counts: MasteryResponseCounts | None = None
+    recent_trend: str | None = None
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     knowledge_key: str
     knowledge_point: str
@@ -791,6 +803,7 @@ class TrainingOverviewDistribution(_TrainingModel):
 
 
 class TrainingOverviewNodeStudent(_TrainingModel):
+    response_counts: MasteryResponseCounts | None = None
     interval_low: float | None = None
     interval_high: float | None = None
     tier: Literal["stable", "unsteady", "weak", "insufficient"] = "insufficient"
@@ -975,7 +988,29 @@ class KeyStepTypeChains(_TrainingModel):
     nodes: list[KeyStepTypeChainNode]
 
 
+class StepAttempt(_TrainingModel):
+    session_id: int | None
+    question_id: str
+    occurred_at: str
+    lost: bool
+    type_keys: list[str]
+    pages: list[tuple[str, str]]
+
+
+class StepMastery(_TrainingModel):
+    key: str
+    name: str
+    volume: int
+    chapter: str
+    status: Literal["repeated", "multiple", "single", "improved", "consistent", "observed"]
+    activities: int
+    failed: int
+    losses: int
+    events: list[StepAttempt]
+
+
 class TrainingKeyStepTypeStatsResponse(_TrainingModel):
+    step_mastery: dict[str, list[StepMastery]] = Field(default_factory=dict)
     trace: dict = Field(default_factory=dict)
     types: dict[str, list[KeyStepTypeStat]] = Field(default_factory=dict)
     chains: dict[str, KeyStepTypeChains] = Field(default_factory=dict)

@@ -14,7 +14,7 @@ import math
 import re
 import statistics
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime
 from functools import lru_cache
@@ -65,6 +65,7 @@ from backend.session_analysis import (
     student_cell_status as _personal_cell_status,
 )
 from backend.reporting.export_names import safe_filename_fragment, session_export_path_name
+from backend.reporting.score_statistics import score_bin, score_histogram
 from path_manager import resolve_stored_file_path
 from backend.question_id_contract import (
     question_id_coordinates,
@@ -1243,7 +1244,7 @@ _PERSONAL_GRID_JS = """
     });
     var qn = btn && btn.querySelector('.qn') ? btn.querySelector('.qn').textContent.trim() : q;
     var qs = btn && btn.querySelector('.qs') ? btn.querySelector('.qs').textContent.trim() : '';
-    title.textContent = '第' + qn + '题' + (qs ? ' · ' + qs : '');
+    title.textContent = (tpl && tpl.dataset.title) || ('第' + qn + '题' + (qs ? ' · ' + qs : ''));
     pos.textContent = (idx + 1) + ' / ' + ctx.length;
     prev.disabled = idx <= 0;
     next.disabled = idx >= ctx.length - 1;
@@ -1283,7 +1284,8 @@ _PERSONAL_GRID_JS = """
     e.preventDefault();
     e.stopPropagation();
     if (cell) {
-      openSheet(cell.dataset.q, cells().map(function(b){ return b.dataset.q; }), cell);
+      openSheet(cell.dataset.q, cells().filter(function(b){return !b.matches('.filtered .full');})
+        .map(function(b){ return b.dataset.q; }), cell);
     } else {
       var q = openQ.dataset.openQ;
       var ids = openQ.dataset.openCtx
@@ -1322,7 +1324,9 @@ _PERSONAL_PRINT_JS = """
   var states = null;
   function expand(){
     if(states !== null) return;
-    states = Array.from(document.querySelectorAll('details')).map(function(el){
+    states = Array.from(document.querySelectorAll('details')).filter(function(el){
+      return !el.closest('.loss3,.gains6,.combined4,.layer3');
+    }).map(function(el){
       var state = [el, el.open]; el.open = true; return state;
     });
   }
@@ -1339,6 +1343,7 @@ _PERSONAL_PRINT_JS = """
 
 _PERSONAL_KATEX_JS = """
 document.querySelectorAll('.qm[data-latex]').forEach(el => {
+  if (el.closest('#qpanel')) return;
   try { katex.render(el.dataset.latex, el, {throwOnError:true, output:'htmlAndMathml', displayMode:el.dataset.display === 'true'}); }
   catch (_) { el.classList.add('qm-error'); el.title = '公式格式需核对，已保留原文'; }
 });
@@ -1419,45 +1424,6 @@ def personal_report_narrative(narrative: dict[str, Any]) -> dict[str, Any]:
     return clean(narrative)
 
 
-def _knowledge_rows(
-    backfill: dict[str, list[dict[str, str]]],
-    records: list[StudentQuestionRecord],
-) -> list[dict[str, Any]]:
-    """按题库知识点标签聚合得分率；无标签数据时返回空，渲染层省略该板块。"""
-    buckets: dict[str, dict[str, Any]] = {}
-    for record in records:
-        if record.max_score <= 0:
-            continue
-        entries = backfill.get(record.question_id)
-        if entries is None:
-            entries = backfill.get(parent_question_id(record.question_id))
-        for entry in entries or []:
-            path = str(entry.get("path") or "").strip()
-            if not path:
-                continue
-            bucket = buckets.setdefault(
-                path,
-                {
-                    "label": str(entry.get("label") or "").strip() or "未命名知识点",
-                    "score": 0.0,
-                    "full": 0.0,
-                },
-            )
-            bucket["score"] += min(record.score, record.max_score)
-            bucket["full"] += record.max_score
-    rows = []
-    for bucket in buckets.values():
-        full = float(bucket["full"])
-        rows.append(
-            {
-                "label": bucket["label"],
-                "rate": (float(bucket["score"]) / full) if full > 0 else None,
-            }
-        )
-    rows.sort(key=lambda row: (row["rate"] is None, row["rate"] or 0))
-    return rows
-
-
 def _personal_knowledge_view(data: SessionAnalysisData, student: StudentReportData) -> dict[str, Any]:
     from question_bank.question_types import is_type_key
 
@@ -1534,73 +1500,6 @@ def _personal_knowledge_view(data: SessionAnalysisData, student: StudentReportDa
     return {'nodes': list(nodes.values()), 'edges': edges, 'as_of': snapshot.get('as_of') or datetime.now().strftime('%Y-%m-%d %H:%M'),
             'target_kind': target_kind,
             'note': snapshot.get('note') or '当前掌握度暂不可用；以下保留本卷考查范围与得分，不以得分率代替掌握度。'}
-
-
-def _knowledge_view_html(view: dict[str, Any]) -> str:
-    if not view['nodes']:
-        return ''
-    chapters: dict[str, list[dict[str, Any]]] = {}
-    for node in view['nodes']:
-        chapters.setdefault(node['chapter'], []).append(node)
-    boards = []
-    counts = {'good': 0, 'mid': 0, 'low': 0, 'missing': 0}
-    bands = {'weak': 'low', 'unsteady': 'mid', 'stable': 'good', 'insufficient': 'missing'}
-
-    def node_html(node):
-        value = node['mastery']
-        band = bands.get(node.get('tier'), 'missing')
-        counts[band] += 1
-        percent = '证据不足' if value is None else f'{fmt_num(math.floor(value * 1000) / 10)}%'
-        status = {'missing': '证据不足', 'low': '明显薄弱', 'mid': '还不稳', 'good': '较稳定'}[band]
-        detail = f'本卷 {fmt_num(node["score"])} / {fmt_num(node["full"])} 分'
-        value_label = f'当前掌握度：{status}'
-        return (f'<button type="button" class="kn-node kn-{band}" data-key="{esc(node["key"])}" aria-pressed="false">'
-                f'<span class="kn-node-top"><span class="kn-name">{esc(node["label"])}</span>'
-                f'<strong class="kn-value" title="{value_label}">{percent}</strong></span>'
-                f'<span class="kn-node-meta">{esc(node["section"])}<span>{detail}</span></span>'
-                f'</button>')
-
-    for chapter, nodes in chapters.items():
-        columns = []
-        chapter_kinds = {node.get('target_kind') or view.get('target_kind') or 'skill' for node in nodes}
-        chapter_type_mode = chapter_kinds == {'type'} or all(node['kind'] == 'type' for node in nodes)
-        chapter_knowledge_mode = chapter_kinds == {'knowledge'}
-        if chapter_type_mode:
-            groups = [('题型 · 考什么', nodes, 'types')]
-        elif chapter_knowledge_mode:
-            groups = [('知识点 · 学什么', nodes, 'topics')]
-        else:
-            topics, skills = [n for n in nodes if n['kind'] == 'topic'], [n for n in nodes if n['kind'] == 'skill']
-            groups = [('知识点', topics, 'topics'), ('技能点', skills, 'skills')]
-            types = [n for n in nodes if n['kind'] == 'type']
-            if types:
-                groups.append(('题型 · 考什么', types, 'types'))
-        for title, group, kind in groups:
-            columns.append(f'<div class="kn-column kn-{kind}"><h4>{title}<span>{len(group)} 项</span></h4>'
-                           + (''.join(node_html(node) for node in group) or '<p class="kn-empty">本卷暂无直接考查记录</p>') + '</div>')
-        boards.append(f'<div class="kn-chapter"><h3>{esc(chapter)}</h3>'
-                      f'<div class="kn-board{" is-types" if chapter_type_mode or chapter_knowledge_mode else ""}">'
-                      '<svg class="kn-lines" aria-hidden="true"></svg>' + ''.join(columns) + '</div></div>')
-    data_json = json.dumps(view, ensure_ascii=False, separators=(',', ':')).replace('<', r'\u003c').replace('>', r'\u003e').replace('&', r'\u0026')
-    item_label = {'type': '题型', 'knowledge': '知识点', 'mixed': '训练目标'}.get(view.get('target_kind'), '知识与技能')
-    title = f'{item_label}掌握图'
-    difficulty_label = '常考难度' if any(node.get('reference_difficulty') is not None for node in view['nodes']) else '参考难度'
-    footnote = (f'节点百分比是该目标{difficulty_label}下预计做对的可能性，详情附 80% 把握区间。'
-                '“本卷”分数为相关小问的整体得分。')
-    help_text = ('点选训练目标，查看本卷表现。' if view.get('target_kind') in {'type', 'knowledge', 'mixed'} else
-                 '点选知识点或技能点，查看关联与本卷表现。实线：有同小问依据；虚线：仅同题出现。关联不表示掌握度相同。')
-    return (f'<section class="knowledge-map" id="knowledge-map"><div class="kn-heading"><h2>{title}</h2>'
-            f'<span class="kn-date">截至 {esc(view["as_of"])}</span></div>'
-            f'<p class="kn-intro">{esc(view["note"])}</p>'
-            + '<p class="kn-thresholds">档位结合有效失分、最近全对活动和常考难度下的估计。</p>'
-            + '<div class="kn-legend">'
-            + ''.join(f'<span><i class="kn-dot kn-{band}"></i>{label} <b>{counts[band]} 项</b></span>'
-                      for band, label in [('low', '明显薄弱'), ('mid', '还不稳'), ('good', '较稳定'), ('missing', '证据不足')])
-            + f'</div><p class="kn-help">{help_text}</p>'
-            + ''.join(boards)
-            + '<div class="kn-inspector" aria-live="polite"><p>点选上方节点，查看相关题目与证据。</p></div>'
-            f'<p class="kn-footnote">{footnote}未达满分的教师复核步骤按未达成计入证据。</p>'
-            f'<script type="application/json" class="kn-data">{data_json}</script></section>')
 
 
 def _ai_block(text: str, *, failed: bool) -> str:
@@ -2796,10 +2695,13 @@ def _load_student_histories(
                 )
             ):
                 continue
+            classes = None if student_ids is None else sorted({
+                s.class_name for s in session_data.students if s.student_id in student_ids
+            })
             by_student = {
                 s.student_id: (group, s)
-                for group in split_session_analysis_by_class(session_data).values()
-                for s in group.students
+                for group in split_session_analysis_by_class(session_data, class_names=classes).values()
+                for s in group.students if student_ids is None or s.student_id in student_ids
             }
             assembled.append((sid, session_data, by_student))
         assembled.sort(key=lambda item: (item[1].graded_at or "\uffff", item[0]))
@@ -2819,6 +2721,8 @@ def _load_student_histories(
                 if hit is not None:
                     group, matched = hit
                     entry.update(
+                        pending=matched.needs_review,
+                        imported=session_data.session_kind == "zhixue_import",
                         score=matched.student_score,
                         rank=matched.rank,
                         present=group.present,
@@ -2853,21 +2757,6 @@ def _lost_group_label(
     return _question_display_label(parent) + type_label
 
 
-def _follow_up_action_html(suggestion: dict[str, Any] | None) -> str:
-    """问题卡里的跟进任务框：□ 先做 / ✓ 做到，可选「家长：」一行。"""
-    suggestion = suggestion or {}
-    action = _narrative_text(suggestion.get("first_action")) or _narrative_text(suggestion.get("detail")) or "先看相关题，弄清错在哪里再订正。"
-    check = _narrative_text(suggestion.get("completion_check")) or "不看解析能独立重做。"
-    parts = [
-        f'<div class="ptask"><div class="ptask-do"><i class="ptask-sq"></i><div>{_report_inline_math(_report_display_text(action))}</div></div>'
-        f'<div class="ptask-done"><i class="ptask-ok"></i><div>{_report_inline_math(_report_display_text(check))}</div></div></div>',
-    ]
-    parent_help = _narrative_text(suggestion.get("parent_help"))
-    if parent_help:
-        parts.append(f'<div class="pparent"><b>家长：</b>{_report_inline_math(_report_display_text(parent_help))}</div>')
-    return "".join(parts)
-
-
 def local_error_state(index):
     """为班内同错人数与共性卡点生成只读投影，永不写回旧报告。"""
     return {"error_records": {qid: {"records": [row for rows in students.values() for row in rows]}
@@ -2884,14 +2773,23 @@ def _load_personal_error_histories(
 
     sessions = {entry["session_id"]: entry["name"] for uid in student_ids
                 for entry in histories.get(uid, ()) if entry["session_id"] != data.session_id}
-    previous = load_exams(repositories, reports_dir, sessions, student_ids, data_root=data_root)
+    sources = {}
+    previous = load_exams(repositories, reports_dir, sessions, student_ids, data_root=data_root, sources=sources)
     if current_exams is None:
         reader = ExamReader(repositories, reports_dir, data_root)
         with reader.stack:
             current_exams = project_exam(repositories, data, index, student_ids, data.session_id, data.session_name,
                                          history=mechanism_history, features=reader.features(data))
+    from backend.reporting.personal_learning import read_semester
+
     result = {}
-    for uid in student_ids & current_exams.keys():
+    scoped_ids = student_ids & current_exams.keys()
+    try:
+        work = read_semester(repositories, data, reports_dir, data_root, histories, scoped_ids, sources=sources)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("personal step history unavailable (%s)", type(exc).__name__)
+        work = {}
+    for uid in scoped_ids:
         exam = current_exams[uid]
         prior = previous[uid]
         patterns = {}
@@ -2903,7 +2801,8 @@ def _load_personal_error_histories(
                 if evidence not in entries:
                     entries.append(evidence)
         single = profile(uid, [exam], previous=prior)
-        result[uid] = {"patterns": patterns, "portrait": {
+        result[uid] = {"patterns": patterns, "work": work.get(uid, {}),
+                       "db": repositories, "root": data_root, "portrait": {
             "semester": profile(uid, [*prior, exam]) if prior else single, "current": single,
         }}
     return result
@@ -2929,7 +2828,7 @@ def _render_personal_html(
     return _personal_report_opening(
         data, student, narrative, history, online=online,
         ai_placeholder=ai_placeholder, page_assets=page_assets,
-    ) + _personal_report_details(
+    ) + "".join(_personal_report_detail_parts(
         data, student, narrative, shots, history, error_map, error_history,
         online=online, review_links=review_links, originals_released=originals_released,
         ai_placeholder=ai_placeholder, narrative_saved_at=narrative_saved_at,
@@ -2937,7 +2836,35 @@ def _render_personal_html(
         class_step_diagnosis=class_step_diagnosis,
         student_key_steps=student_key_steps,
         error_state=error_state,
+    ))
+
+
+def _personal_report_start(data, student, *, online, streaming, page_assets=None) -> str:
+    """First paint needs only the class totals, even while the evidence is being read."""
+    from backend.reporting.personal_portrait import PORTRAIT_CSS
+    from backend.reporting.parent_view import screen_assets, score_card
+
+    pending = (
+        '<p id="report-details-loading" role="status">正在读取历次成绩与学情…</p>'
+        if streaming else ""
     )
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN" class="fine">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>{esc(student.student_name)} · 家长报告 · {esc(data.session_name)}</title>
+<style>{_PERSONAL_CSS}{PORTRAIT_CSS}{ANNOTATION_CSS}
+@media print {{.jump,.summaryCard,#report-details-loading{{display:none}}}}</style>
+<style media="screen">{screen_assets()[0]}</style>
+{'' if streaming else _report_math_assets()}
+</head>
+<body>
+{f'<script>{_PERSONAL_KEYBOARD_JS}</script>' if streaming and online else ''}{_page_asset_defs(page_assets)}
+<nav class="jump"><button aria-pressed="true">成绩</button><button disabled>原卷与批改</button><button disabled>学期肖像</button></nav>
+<div class="page">
+{score_card(data, student)}{pending}
+"""
 
 
 def _personal_report_opening(
@@ -2951,7 +2878,8 @@ def _personal_report_opening(
     page_assets: dict[str, dict[str, Any]] | None = None,
     streaming: bool = False,
 ) -> str:
-    from backend.reporting.personal_portrait import PORTRAIT_CSS, clean_student_history, rank_trend_html
+    from backend.reporting.personal_portrait import clean_student_history, rank_trend_html
+    from backend.reporting.parent_view import score_series
 
     pending_ai = (online if ai_placeholder is None else ai_placeholder) and narrative is None
     info_by_qid = {info.question_id: info for info in data.questions}
@@ -3015,16 +2943,11 @@ def _personal_report_opening(
         else:
             pos_pill = f'<div class="v2-pos-pill">{esc(pos_text)}</div>'
 
-    def _score_bin(score_value: float) -> int:
-        return min(9, max(0, int(round(score_value * 10 / data.full_score, 6))))
-
     heatmap = ""
     if data.full_score > 0 and class_scores:
-        bins = [0] * 10
-        for score_value in class_scores:
-            bins[_score_bin(score_value)] += 1
+        bins = score_histogram(score / data.full_score for score in class_scores)
         max_bin = max(bins) or 1
-        my_bin = _score_bin(float(student.student_score or 0))
+        my_bin = score_bin(float(student.student_score or 0) / data.full_score)
         heat_cells = []
         for i, count in enumerate(bins):
             style = ""
@@ -3065,7 +2988,7 @@ def _personal_report_opening(
         if data.small_sample else ""
     )
     card_a = f"""
-<div class="card">
+<div class="card native-score">
   {review}
   <div class="meta">{meta}</div>
   <div class="v2-top-row">
@@ -3119,8 +3042,8 @@ def _personal_report_opening(
         if strengths else ""
     )
     card_c = f"""
-<div class="card">
-  <div class="v2-card-head"><h2>本次错题快览</h2><span class="v2-sub">点题号看原卷与解法</span></div>
+<div class="card exam">
+  <div class="v2-card-head"><h2>原卷与批改</h2><span class="v2-sub">点题号看原卷</span></div>
   <div class="qgrid"{' inert' if streaming else ''}>{''.join(cells)}</div>
   <div class="plegend">{legend_html}</div>
   {strength_line}
@@ -3132,28 +3055,13 @@ def _personal_report_opening(
         '分数、名次与老师批语为当前数据。</div></div>'
         if pending_ai else ""
     )
-    pending_details = (
-        '<p class="note" id="report-details-loading" role="status">正在读取题目解析和学情…</p>'
-        if streaming else ""
+    start = "" if streaming else _personal_report_start(
+        data, student, online=online, streaming=False, page_assets=page_assets,
     )
-    return f"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>{esc(student.student_name)} · 家长报告 · {esc(data.session_name)}</title>
-<style>{_PERSONAL_CSS}{PORTRAIT_CSS}{ANNOTATION_CSS}</style>
-{'' if streaming else _report_math_assets()}
-</head>
-<body>
-{f'<script>{_PERSONAL_KEYBOARD_JS}</script>' if streaming and online else ''}{_page_asset_defs(page_assets)}
-<div class="page">
-{pending_ai_note}
-{card_a}
-{card_c}{pending_details}  """
+    return f"{start}{pending_ai_note}{card_a}{card_c}{score_series(data, student, history)}"
 
 
-def _personal_report_details(
+def _personal_report_detail_parts(
     data: SessionAnalysisData,
     student: StudentReportData,
     narrative: dict[str, Any] | None,
@@ -3169,7 +3077,8 @@ def _personal_report_details(
     class_step_diagnosis: Any = None,
     student_key_steps: dict[str, Any] | None = None,
     error_state: dict[str, Any] | None = None,
-) -> str:
+    read_history: Callable[[], dict | None] | None = None,
+) -> Iterator[str]:
     from backend.reporting.personal_portrait import (
         PORTRAIT_JS, build_portrait_view, clean_student_history,
         common_bottlenecks_card_html, long_term_weakness_card_html, question_pill_html,
@@ -3234,6 +3143,31 @@ def _personal_report_details(
             )
             + "</template>"
         )
+
+    # The print appendix also holds the unique image sources used by the question viewer.
+    appendix = _lost_appendix_html(
+        student, info_by_qid, analysis_by_qid, shots, error_map=error_map, review_links=review_links,
+        step_diagnoses=step_diagnoses,
+    )
+    card_f = f'<div class="card report-print-only"><h2>失分题详解</h2>{appendix}</div>' if appendix else ""
+    printed_parents = {parent_question_id(record.question_id) for record in student.records if record.lost}
+    remaining_sources = {key: group for key, group in shots.items()
+                         if not any(parent in printed_parents for parent in group["parents"])}
+    viewer = f"""{_shot_sources_html(remaining_sources)}
+<dialog class="shot-viewer" id="report-shot-viewer">
+<div class="shot-viewer-head"><span>原尺寸作答截图，可滚动查看</span><button type="button" data-close-shot>关闭截图</button></div>
+<div class="shot-viewer-scroll"></div>
+</dialog>"""
+    grid_script = _PERSONAL_GRID_JS + (_PERSONAL_REVIEW_JS if review_links else "")
+    if streaming:
+        yield f"""{_report_math_assets()}{''.join(templates)}{card_f}{viewer}
+<script>{grid_script}
+document.querySelector('.qgrid').inert=false;
+document.getElementById("report-details-loading").textContent='正在读取学期肖像…';
+</script>"""
+        templates, card_f, viewer, grid_script = [], "", "", ""
+        if read_history is not None:
+            error_history = read_history() or {}
 
     # ---- 第2屏下半部：优先 3 项错题/重点 + 折叠其余失分题 ----
     points_by_qid: dict[str, list[dict[str, Any]]] = {}
@@ -3378,6 +3312,7 @@ def _personal_report_details(
     )
 
     # ---- 第3屏：本学期长期薄弱点 ----
+    portrait_view = None
     try:
         portrait_view = build_portrait_view(data, student, history)
         card_weakness = long_term_weakness_card_html(
@@ -3391,6 +3326,11 @@ def _personal_report_details(
     from backend.reporting.personal_portrait import learning_portrait_html
 
     card_portrait = learning_portrait_html(error_history.get("portrait"), data.session_id, online=online)
+    from backend.reporting.parent_view import interactive_report
+
+    parent_report = interactive_report(
+        data, student, history, error_history, portrait_view, step_diagnoses, online,
+    )
 
     # ---- 第4屏：重点题型共性卡点 ----
     try:
@@ -3402,18 +3342,8 @@ def _personal_report_details(
             "optional operation unavailable: common_bottlenecks (%s)", type(exc).__name__)
         card_bottlenecks = ""
 
-    # ---- 打印专用附录 ----
-    appendix = _lost_appendix_html(
-        student, info_by_qid, analysis_by_qid, shots, error_map=error_map, review_links=review_links,
-        step_diagnoses=step_diagnoses,
-    )
-    card_f = f'<div class="card report-print-only"><h2>失分题详解</h2>{appendix}</div>' if appendix else ""
-    printed_parents = {parent_question_id(record.question_id) for record in student.records if record.lost}
-    remaining_sources = {key: group for key, group in shots.items()
-                         if not any(parent in printed_parents for parent in group["parents"])}
-
     released_note = '<div class="card">原卷已释放，无法显示作答图；分数与批语不受影响</div>' if originals_released else ""
-    review_script = _PERSONAL_REVIEW_JS if review_links else ""
+    review_script = ""
     if online:
         review_script += """
 document.addEventListener('click', function(event) {
@@ -3428,10 +3358,10 @@ document.addEventListener('click', function(event) {
     generated_at = (str(narrative_saved_at or '未记录').replace('T', ' ')[:16]
                     if narrative is not None else datetime.now().strftime('%Y-%m-%d %H:%M'))
     ready_script = (
-        'document.getElementById("report-details-loading").remove();document.querySelector(".qgrid").inert=false;'
+        'document.getElementById("report-details-loading").remove();'
         if streaming else ""
     )
-    return f"""{_report_math_assets() if streaming else ''}{pending_sort_note}<div class="v2-list">{''.join(mcards)}</div>{fold_html}{''.join(templates)}
+    yield f"""{pending_sort_note}<div class="v2-list">{''.join(mcards)}</div>{fold_html}{''.join(templates)}
 </div>
 {released_note}
 {card_portrait}
@@ -3442,12 +3372,9 @@ document.addEventListener('click', function(event) {
 <p>标“{esc(AI_DISCLAIMER)}”或“AI 辅助”的内容由 AI 辅助生成，仅供参考。班级对比只用匿名统计。{time_label}：{esc(generated_at)}。</p>
 </footer>
 </div>
-{_shot_sources_html(remaining_sources)}
-<dialog class="shot-viewer" id="report-shot-viewer">
-<div class="shot-viewer-head"><span>原尺寸作答截图，可滚动查看</span><button type="button" data-close-shot>关闭截图</button></div>
-<div class="shot-viewer-scroll"></div>
-</dialog>
-<script>{ready_script}{_PERSONAL_KATEX_JS}{_PERSONAL_GRID_JS}{PORTRAIT_JS}{_PERSONAL_PRINT_JS}{review_script}{keyboard_script}</script>
+{viewer}
+<script>{ready_script}{_PERSONAL_KATEX_JS}{grid_script}{PORTRAIT_JS}{_PERSONAL_PRINT_JS}{review_script}{keyboard_script}</script>
+{parent_report}
 </body>
 </html>
 """

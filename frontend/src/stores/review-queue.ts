@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from 'vue'
 import type { Router } from 'vue-router'
 import { defineStore } from 'pinia'
 
+import { takeReviewEntry } from '../api/review-entry'
 import { isCancelled } from '../api/errors'
 import { entryQuery, positiveIntegerQuery, scopeQuery, stringQuery } from '../components/review/review-route'
 import { filterSpotCheck, isSpotCheckScope, type SpotCheckScope } from '../components/review/spot-check'
@@ -47,8 +48,9 @@ const identityKey = (entry: ResolvedReviewItem) => [
   entry.student_name,
   entry.review_item_id,
 ]
+const order = new Intl.Collator('zh-CN', { numeric: true })
 const compareText = (left: string | number, right: string | number) =>
-  String(left).localeCompare(String(right), 'zh-CN', { numeric: true })
+  order.compare(String(left), String(right))
 
 function compareTuple(left: (string | number)[], right: (string | number)[]): number {
   for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
@@ -184,31 +186,6 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
   function assignSelection(item: ResolvedReviewItem | null): void {
     selectedReviewItemId.value = item?.review_item_id ?? null
     selectedDetailId.value = item?.detail_id ?? null
-  }
-
-  const stepMarkFocus = ref<{
-    reviewItemId: string
-    stepKey: string
-    source: 'hover' | 'click'
-  } | null>(null)
-
-  watch(
-    () => currentItem.value?.review_item_id,
-    () => {
-      stepMarkFocus.value = null
-    },
-  )
-
-  function setStepMarkHover(reviewItemId: string, stepKey: string | null): void {
-    if (stepKey === null) {
-      if (stepMarkFocus.value?.source === 'hover') stepMarkFocus.value = null
-      return
-    }
-    stepMarkFocus.value = { reviewItemId, stepKey, source: 'hover' }
-  }
-
-  function setStepMarkClick(reviewItemId: string, stepKey: string): void {
-    stepMarkFocus.value = { reviewItemId, stepKey, source: 'click' }
   }
 
   function reconcileSelection(preferredIdentity?: string | number): void {
@@ -492,11 +469,12 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     legacyDetailId: number | null,
     clearPreviousItems: boolean,
     expectedContextGeneration: number,
+    loader?: ReviewItemsLoader,
   ): Promise<void> {
     const generation = ++routeItemGeneration
     if (clearPreviousItems) replaceItems([])
     selectQuestion(questionId)
-    await routeItemsLoader(sessionId, questionId)
+    await routeItemsLoader(sessionId, questionId, loader)
     if (
       routeDetached
       || generation !== routeItemGeneration
@@ -539,7 +517,12 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
       return
     }
 
-    await routeQuestionsLoader(sessionId)
+    const entry = takeReviewEntry(sessionId, preferredQuestionId)
+    await routeQuestionsLoader(sessionId, entry ? async (id, signal, options) => {
+      const rows = await entry.questions
+      if (!rows || entry.signal.aborted) return fetchReviewQuestions(id, { ...options, signal })
+      return rows
+    } : undefined)
     if (
       routeDetached
       || generation !== contextGeneration.value
@@ -565,6 +548,11 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
       legacyDetailId,
       false,
       generation,
+      entry && entry.question === questionId ? async (id, question, options) => {
+        const rows = await entry.items
+        if (!rows || entry.signal.aborted) return fetchReviewItems(id, question, options)
+        return rows
+      } : undefined,
     )
   }
 
@@ -814,9 +802,6 @@ export const useReviewQueueStore = defineStore('review-queue', () => {
     setSort,
     setPage,
     moveSelection,
-    stepMarkFocus,
-    setStepMarkHover,
-    setStepMarkClick,
     reset,
   }
 })

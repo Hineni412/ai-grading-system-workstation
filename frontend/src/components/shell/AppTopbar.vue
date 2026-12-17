@@ -2,6 +2,9 @@
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
+import { ListChecks } from '@lucide/vue'
+import { dockPanel } from '../../composables/workspace-dock'
+import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 
 const props = defineProps<{
@@ -34,6 +37,10 @@ const pageTitle = computed(() => String(route.meta.title ?? '工作台'))
       <div class="app-topbar__page-copy">
         <strong>{{ pageTitle }}</strong>
       </div>
+      <AppButton class="app-topbar__tasks" variant="ghost" size="small" aria-haspopup="dialog"
+        :aria-expanded="dockPanel === 'tasks'" @click="dockPanel = dockPanel === 'tasks' ? null : 'tasks'">
+        <template #leading><ListChecks :size="16" /></template>任务中心
+      </AppButton>
     </div>
   </header>
 </template>

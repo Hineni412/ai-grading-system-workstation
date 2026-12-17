@@ -1,5 +1,6 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
+import { readLocalPreference, writeLocalPreference } from '../lib/local-preferences'
 
 import { isPositiveInteger, requireSessionId } from '../api/validation'
 import { ApiError, isAmbiguousWriteError } from '../api/errors'
@@ -29,7 +30,7 @@ import {
 } from '../api/config-workspace'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { useJobStore } from './jobs'
-import { chapterTypeCostNote } from '../api/question-bank'
+import { chapterTypeCostNote } from '../api/chapter-plan'
 import { useConfirm } from '../composables/useConfirm'
 
 export type ExamAnalysisPreview = Awaited<ReturnType<typeof fetchConfigGenerationPreview>>
@@ -126,6 +127,7 @@ export interface ConfigEditorContextToken {
 }
 
 interface ConfigEditorSaveOperation {
+  scoresOnly?: boolean
   context: ConfigEditorContextToken
   sessionId: number
   request: ConfigEditorSaveRequest
@@ -188,7 +190,7 @@ function editorReflectsRequest(
   return request.edits.every(edit => {
     const row = rows.get(edit.row_id)
     return row !== undefined && Object.entries(edit).every(([field, value]) => {
-      if (field === 'row_id' || (value === null && field !== 'answer_only_max_score')) return true
+      if (field === 'row_id' || field === 'suggested_score' || (value === null && field !== 'answer_only_max_score')) return true
       if (['choice', 'fill_blank'].includes(row.question_type)
         && (field === 'require_final_answer' || field === 'final_answer_rule')) return false
       let wanted = typeof value === 'string' ? value.trim()
@@ -446,6 +448,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
 
   const hasDirtyEditor = computed(() => editorDirty.value)
   const hasPendingEditorSave = computed(() => saveOperation.value !== null || pendingEvidenceOperationId.value !== null)
+  const autoSavingScores = computed(() => saveOperation.value?.scoresOnly === true && saveStatus.value === 'saving')
+  const lastScoreRevision = ref('')
   const hasPendingSubmission = computed(() => pendingJobRequestToken.value !== null || hasPendingEditorSave.value)
   const editorDraftLocked = computed(() => hasPendingEditorSave.value
     && (saveStatus.value !== 'saving' || pendingEvidenceOperationId.value !== null))
@@ -533,10 +537,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
 
   function persistSafeIndex(): void {
     const snapshot = safeSnapshot()
-    try {
-      if (snapshot === null) localStorage.removeItem(CONFIG_WORKSPACE_STORAGE_KEY)
-      else localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(snapshot))
-    } catch { /* Storage availability does not change whether the server saved. */ }
+    writeLocalPreference(CONFIG_WORKSPACE_STORAGE_KEY, snapshot === null ? null : JSON.stringify(snapshot))
   }
 
   function resetMemory(): void {
@@ -576,7 +577,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     assetDecisions.value = []
     phase.value = 'draft'
     resetMemory()
-    localStorage.removeItem(CONFIG_WORKSPACE_STORAGE_KEY)
+    writeLocalPreference(CONFIG_WORKSPACE_STORAGE_KEY, null)
   }
 
   function clearWorkspace(discardDirty = false): boolean {
@@ -1080,10 +1081,10 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     loadWorkspace = true,
   ): Promise<void> {
     if (saveOperation.value !== null) return
-    const raw = localStorage.getItem(CONFIG_WORKSPACE_STORAGE_KEY)
+    const raw = readLocalPreference(CONFIG_WORKSPACE_STORAGE_KEY)
     const candidate = parsePersisted(raw)
     if (candidate === null) {
-      if (raw !== null) localStorage.removeItem(CONFIG_WORKSPACE_STORAGE_KEY)
+      if (raw !== null) writeLocalPreference(CONFIG_WORKSPACE_STORAGE_KEY, null)
       if (selectedSessionId !== null && activeSessionIds.includes(selectedSessionId)) {
         if (selectSession(selectedSessionId)) {
           if (loadWorkspace) await loadSelectedSessionWorkspace(selectedSessionId, overrides)
@@ -1249,25 +1250,42 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
         teacherCount.value = null
       }
       if (pendingEvidenceOperationId.value === null) delete sanitized.pendingEvidenceOperationId
-      localStorage.setItem(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(sanitized))
+      writeLocalPreference(CONFIG_WORKSPACE_STORAGE_KEY, JSON.stringify(sanitized))
     }
   }
 
   function updateEditor(edit: ConfigEditorEdit): void {
     if (editorDraftLocked.value) return
     const index = editorEdits.value.findIndex((item) => item.row_id === edit.row_id)
-    if (index < 0) editorEdits.value.push({ ...edit })
-    else editorEdits.value[index] = { ...editorEdits.value[index], ...edit }
+    const next = { ...editorEdits.value[index], ...edit }
+    if ('score' in edit && !edit.suggested_score) delete next.suggested_score
+    // 保存中的请求可能已写入新分值，此时改回旧值仍是一次需要保留的编辑。
+    if (!hasPendingEditorSave.value && ('score' in edit || 'answer_only_max_score' in edit)) {
+      const original = editor.value?.rows.find(row => row.row_id === edit.row_id)
+      if (original) {
+        if ('score' in edit && edit.score === original.score) delete next.score
+        if ('answer_only_max_score' in edit && edit.answer_only_max_score === original.answer_only_max_score) {
+          delete next.answer_only_max_score
+        }
+      }
+    }
+    if (next.score === undefined) delete next.suggested_score
+    if (Object.keys(next).length === 1) {
+      if (index >= 0) editorEdits.value.splice(index, 1)
+    } else if (index < 0) editorEdits.value.push(next)
+    else editorEdits.value[index] = next
     editorContextGeneration += 1
+    // A score-only write owns its original snapshot. Later typing belongs to the next save.
+    if (autoSavingScores.value && saveOperation.value) saveOperation.value.context = captureEditorContext()
     const changedFields = new Set(Object.keys(edit).filter((key) => key !== 'row_id'))
     serverIssues.value = serverIssues.value.filter((issue) => issue.row_id !== null
       && (issue.row_id !== edit.row_id || !changedFields.has(issue.field)))
     editorDraftChanged()
-    editorDirty.value = true
+    editorDirty.value = editorEdits.value.length > 0 || editorCommands.value.length > 0
   }
 
   function addEditorCommand(command: ConfigEditorCommand): void {
-    if (editorDraftLocked.value) return
+    if (editorDraftLocked.value || autoSavingScores.value) return
     if (command.kind === 'replace_question_structure') {
       editorCommands.value = editorCommands.value.filter(item => item.kind !== command.kind
         || item.question_id !== command.question_id)
@@ -1387,9 +1405,16 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   ): void {
     const editorResponse = { ...value }
     delete editorResponse.evidence_save
+    const pending = operation.scoresOnly ? editorEdits.value.map(edit => ({ ...edit })) : []
+    if (operation.scoresOnly) lastScoreRevision.value = value.revision
     saveOperation.value = null
     pendingEvidenceOperationId.value = null
     setEditor(editorResponse)
+    for (const edit of pending) {
+      const row = editorResponse.rows.find(r => r.row_id === edit.row_id)
+      if (row && row.score === edit.score) delete edit.score
+      if (Object.keys(edit).length > 1) updateEditor(edit)
+    }
     saveStatus.value = saved ? 'success' : 'unchanged'
     mappingStatus.value = saved ? mapping : null
     reconciledSave.value = saved && mapping === null
@@ -1476,8 +1501,10 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   async function saveEditorChanges(
     saver: (sessionId: number, request: ConfigEditorSaveRequest) => Promise<ConfigEditorSaveResponse>,
     loader: typeof fetchConfigEditor,
+    scoresOnly = false,
   ): Promise<void> {
     let operation = saveOperation.value
+    if (scoresOnly && (operation || editorCommands.value.length || editor.value?.revision.startsWith('scoring-draft:'))) return
     const continuing = operation !== null
     const continuingBankSave = saveStatus.value === 'bank_saved'
     if (operation !== null) {
@@ -1486,7 +1513,13 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       if (sessionId.value === null || editor.value === null || hasPendingSubmission.value) return
       if (!hasDirtyEditor.value && !editor.value.revision.startsWith('scoring-draft:')) return
       const request = buildSaveRequest()
+      if (scoresOnly) {
+        if (request.edits.some(edit => edit.suggested_score)) return
+        request.edits = request.edits.flatMap(({ row_id, score }) => typeof score === 'number' ? [{ row_id, score }] : [])
+        if (!request.edits.length) return
+      }
       operation = {
+        scoresOnly,
         context: captureEditorContext(),
         sessionId: sessionId.value,
         request,
@@ -1567,7 +1600,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     sourceLoading, sourceError,
     sourceDuplicates, duplicatesUnavailable, loadSourceDuplicates,
     saveStatus, saveFailureReason, bankSaved, reconciledSave, mappingStatus, evidenceReceiptMissing, savedStructureQuestionIds,
-    hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave,
+    hasDirtyEditor, hasPendingSubmission, hasPendingEditorSave, autoSavingScores, lastScoreRevision,
     effectiveEditorRows, effectiveQuestionScores, effectiveTotalScore,
     canGenerate, canGenerateQuestions, hydrateSafeIndex, persistSafeIndex, clearWorkspace,
     selectSession, selectSource, discardEditorDraft, setSource, acceptUploadedSource, acceptScanRevision,

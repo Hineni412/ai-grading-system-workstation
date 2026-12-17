@@ -305,8 +305,13 @@ def save_evidence_editor_config(
         for part in command.get("parts", ()):
             if part.get("answer_update") is None:
                 part.pop("answer_update", None)
+    # Keep existing recovery receipts byte-for-field compatible for ordinary edits.
+    edit_payload = [asdict(edit) for edit in edits]
+    for entry in edit_payload:
+        if not entry.get("suggested_score"):
+            entry.pop("suggested_score", None)
     request = json.loads(json.dumps({"revision": expected_revision,
-        "edits": [asdict(edit) for edit in edits], "commands": command_payload}))
+        "edits": edit_payload, "commands": command_payload}))
     current = load_editor_config(db, session_id)
     receipt = _read_receipt(receipt_path)
     if receipt is not None:
@@ -330,7 +335,8 @@ def save_evidence_editor_config(
         annotate_rubric_payload(base["rubric"], snapshot, session_id, answer_key=base.get("answer_key"))
         candidate = apply_config_editor_changes(base, edits=edits, commands=commands)
         next_snapshot = copy.deepcopy(snapshot)
-        plans = [prepare_evidence_edit(base, candidate, next_snapshot, command, session_id, bank_db_path)
+        row_edits = {edit.row_id: edit for edit in edits}
+        plans = [prepare_evidence_edit(base, candidate, next_snapshot, command, session_id, bank_db_path, row_edits)
                  for command in synced]
         if len({plan["question_id"] for plan in plans}) != len(plans):
             raise invalid_evidence("同一次保存不能同时改写同一道题库题的多处考试引用。")

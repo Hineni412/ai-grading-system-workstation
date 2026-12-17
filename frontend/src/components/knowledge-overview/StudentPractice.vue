@@ -29,7 +29,7 @@ function latestFailure(item: PortraitPractice) { return item.events.find(e => e.
 
 <template>
   <section class="practice" aria-label="补练与复测">
-    <div class="practice-head">
+    <div v-if="items.length" class="practice-head">
       <strong v-if="single">本场失分步骤 · {{ items.length }} 项</strong>
       <div v-else class="app-segmented" role="group" aria-label="补练范围">
         <button v-for="group in groups" :key="group.key" type="button" :aria-pressed="selected === group.key"
@@ -46,7 +46,7 @@ function latestFailure(item: PortraitPractice) { return item.events.find(e => e.
     <div v-for="item in visible" :key="item.key" class="practice-row">
       <div>
         <strong>{{ item.name }}</strong>
-        <small>{{ item.exam_count }} 场 · 失分 {{ item.losses }} 个小问</small>
+        <small>有效作答 {{ new Set(item.events.map(e => e.session_id)).size }} 场 · 失分 {{ item.exam_count }} 场，共 {{ item.losses }} 问</small>
         <small v-if="item.cause">{{ item.cause }} {{ item.cause_count }} 次</small>
       </div>
       <div class="sources">
@@ -65,9 +65,9 @@ function latestFailure(item: PortraitPractice) { return item.events.find(e => e.
 </template>
 
 <style scoped>
-.practice { border-bottom: 1px solid var(--color-border-default); padding-bottom: var(--space-2); font-size: var(--font-size-dense); }
+.practice { font-size: var(--font-size-dense); }
 .practice-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-bottom: var(--space-1); }
-.practice-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 36%); gap: var(--space-2); align-items: center; padding-block: var(--space-2); }
+.practice-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 36%); gap: var(--space-2); align-items: center; padding-block: var(--space-1); }
 .practice-row + .practice-row { border-top: 1px solid var(--color-border-default); }
 .practice-row strong { display: block; overflow-wrap: anywhere; font-weight: var(--font-weight-semibold); }
 small { color: var(--color-text-secondary); font-size: var(--font-size-caption); margin-right: var(--space-2); }

@@ -1,0 +1,98 @@
+/* 保持业务页面的布局、表格尺寸、滚动容器及操作命中范围。 */
+:root .app-shell {
+  & .app-sidebar { background: linear-gradient(175deg, var(--sidebar-bg), var(--color-bg-subtle)); }
+  & .app-sidebar__link { border-radius: var(--radius-control); }
+  & .workspace-dock .wd-panel { border-radius: var(--radius-overlay); }
+  & .app-sidebar__link[aria-current="page"] {
+    font-weight: var(--font-weight-semibold);
+    box-shadow: var(--fx-shadow-primary-rest);
+  }
+  & :is(.workbench-panel, .workbench-banner, .results-panel, .results-center .overview,
+      .score-review .rubric-part, .score-review .rubric-ledger__outline, .score-review .journal) {
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-raised);
+  }
+  & .workbench-banner {
+    --edge: color-mix(in srgb, var(--ink) 18%, white);
+    background: linear-gradient(110deg, var(--color-bg-subtle), color-mix(in srgb, var(--mist) 45%, white) 39%,
+      color-mix(in srgb, var(--sky) 43%, white) 94%);
+    color: var(--color-text-primary);
+  }
+  & .workbench-banner .landscape { opacity: .58; }
+  & .workbench-banner::before { opacity: .35; }
+  & .workbench-banner .player {
+    border-radius: var(--radius-control);
+    background: color-mix(in srgb, var(--color-bg-surface) 53%, transparent);
+  }
+  & .workbench-banner .state { color: var(--color-text-secondary); }
+  & .workbench-banner .copy p { color: var(--color-text-secondary); }
+  & .workbench-banner .copy b { color: var(--color-text-primary); }
+  & .workbench-banner .graphic { border-radius: var(--radius-panel); }
+}
+
+:root .app-shell .results-panel--matrix,
+:root [data-slot="sheet-content"].results-drawer {
+  --score-high: var(--yz-score-full);
+  --score-mid: var(--yz-score-partial);
+  --score-low: var(--yz-score-zero);
+}
+
+:root .app-shell {
+  & .results-panel { border-color: var(--color-border-default); background: var(--color-bg-surface); }
+  & .overview__controls {
+    background: linear-gradient(100deg, var(--color-bg-subtle), var(--color-bg-surface));
+    border-start-start-radius: inherit;
+    border-start-end-radius: inherit;
+  }
+  & .overview__table tbody tr.is-total > * { color: var(--color-accent-hover); }
+  & .results-center .overview__section { border-top-color: var(--color-border-subtle); }
+  & .results-matrix-wrap { border-radius: var(--radius-control); border-color: var(--color-border-default); }
+  & .results-matrix thead th:not([aria-sort="ascending"], [aria-sort="descending"], .is-cross) {
+    color: var(--color-text-secondary);
+    background-color: var(--color-bg-subtle);
+  }
+  & .results-matrix tbody tr:not(.is-cross, .personal-report-highlight) .results-matrix__identity {
+    background: var(--color-bg-surface);
+    box-shadow: inset 0 -1px var(--color-border-subtle);
+  }
+  & .results-matrix .results-matrix__score button { border-radius: var(--radius-tag); }
+  & .score-review {
+    --gray: var(--color-text-secondary);
+    --dim: var(--color-text-muted);
+    --forest: var(--color-teacher);
+    --rose: var(--color-danger);
+    --fade: var(--color-bg-subtle);
+    --hair: var(--color-border-subtle);
+  }
+  & .score-review .nbtn { border-radius: var(--radius-control); }
+  & .score-review .nbtn.primary { box-shadow: var(--fx-shadow-primary-rest); border-color: var(--color-accent); }
+  & .score-review .nbtn.score-trigger { border-color: color-mix(in srgb, var(--color-ai) 28%, white); }
+  & .score-review .journal { border-color: var(--color-border-default); background: var(--color-bg-surface); }
+  & .score-review .journal-head {
+    color: var(--color-ai);
+    background: linear-gradient(100deg, var(--color-ai-subtle), var(--color-bg-surface));
+  }
+  & .score-review .journal textarea {
+    border-radius: var(--radius-control);
+    font: inherit;
+    color: var(--color-text-primary);
+  }
+  & .score-review .journal textarea:focus {
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px var(--color-accent-subtle);
+  }
+  & .score-review .journal .note-entry.active { background: var(--color-accent-subtle); }
+  & .score-review .rubric-part__heading { background: var(--color-bg-subtle); }
+  & .score-review .rubric-unit-card:has(.pin.active:not(.excluded, .structural)) {
+    background: var(--color-bg-selected);
+    box-shadow: inset 3px 0 var(--color-accent);
+    border-radius: var(--radius-tag);
+  }
+  & .score-review .rubric-unit-card__score:not(:focus, [aria-invalid="true"], :disabled) {
+    background-color: var(--color-bg-subtle);
+    color: var(--color-accent-hover);
+    font-weight: var(--font-weight-semibold);
+  }
+  & .score-review .nbtn.pin.active { color: var(--color-accent); }
+  & .score-review .nbtn.pin.active span { color: white; background: var(--color-accent); }
+}

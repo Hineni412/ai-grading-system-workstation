@@ -559,12 +559,12 @@ def get_scan_grading_workspace(
         replacement_clear_links=lambda session_id: clear_question_bank_session_references(
             question_bank_db_path, session_id
         ),
-        config_fingerprint_resolver=lambda session_id, grading_mode: (
+        config_fingerprint_resolver=lambda session_id, grading_mode, *, external_agent=False: (
             session_grading_config_fingerprint(
                 db=db,
                 data_root=data_root,
                 session_id=session_id,
-                grading_mode=grading_mode,
+                grading_mode=grading_mode, external_agent=external_agent,
             )
         ),
         incomplete_result_counter=incomplete_result_count,

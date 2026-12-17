@@ -27,64 +27,43 @@ def learning_portrait_html(views, session_id, *, online):
 
     if not views:
         return ""
+    # No loss ledgers or diagnostic metadata in the parent-facing radar.
     payload = {}
     for key, view in views.items():
-        payload[key] = {k: v for k, v in view.items() if k not in {"spectrum", "student_id", "timelines"}}
-        payload[key]["timelines"] = [{
-            "mechanism": line["mechanism"],
-            "events": [{**{k: v for k, v in event.items() if k != "details"}, "count": len(event["details"])}
-                       for event in line["events"]],
-        } for line in view["timelines"]]
+        payload[key] = {
+            "radar_span": view["radar_span"],
+            "dimensions": [
+                {"dimension": d["dimension"], "comparison": {
+                    name: d["comparison"].get(name) for name in ("gap", "status")}}
+                for d in view["dimensions"]
+            ],
+        }
     encoded = escape(json.dumps(payload, ensure_ascii=False, separators=(",", ":")), quote=True)
+    sources = dict.fromkeys(e["session_name"] for line in views["semester"]["timelines"]
+                            for e in line["events"])
+    scope = escape("、".join(sources))
     toggle = (
-        '<div class="lp-switch" role="group" aria-label="肖像范围">'
-        '<button data-view="semester">本学期（截至本场）</button><button data-view="current">仅看本场</button></div>'
+        '<div class="lp-switch period7" role="group" aria-label="肖像范围">'
+        '<button data-view="semester" aria-pressed="true">本学期</button>'
+        '<button data-view="current" aria-pressed="false">本次</button></div>'
     ) if views["semester"]["session_count"] > 1 else ""
-    return f"""<section class="card lp" data-views="{encoded}" data-current="{int(session_id)}" data-online="{int(online)}">
-<div class="lp-head"><h2>数学学习肖像</h2>{toggle}<span class="lp-scope"></span></div>
-<p class="lp-summary"></p>
-<div class="lp-main"><div>
-<svg viewBox="0 0 360 246" aria-label="数学学习达成率"></svg><div class="lp-scale"></div>
-</div><div>
-<div class="lp-legend"><span>达成率</span><span><i></i>个人</span><span><i></i>本班</span><span>差值</span></div>
-<div class="lp-axes"></div></div></div>
-<div class="lp-reference"></div>
-<div class="lp-focus" aria-live="polite"></div><div class="lp-print"></div>
-<details class="lp-states"><summary>未作答与原因未明的题目</summary><div></div></details></section>"""
+    return f"""<section class="card lp learn3 shortPortrait7" data-views="{encoded}" data-current="{int(session_id)}" data-online="{int(online)}">
+<div class="result3 brief7">
+<div class="head7"><h2>数学学习肖像</h2>{toggle}</div>
+<div class="lp-legend legend7"><span><i></i>同水平同学</span><span class="lp-scale">同题达成率差（百分点）</span></div>
+<div class="figure7"></div><div class="read7" aria-live="polite"></div>
+<div class="lp-print" data-sources="{scope}"></div></div></section>"""
 
 
 PORTRAIT_CSS = """
-.lp-head,.lp-switch,.lp-legend,.lp-reference,.lp-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.lp-head,.lp-row{justify-content:space-between}.lp-head h2{margin:0}
-.lp button{cursor:pointer;font:inherit;color:#414fb8;border:none;background:none;padding:5px 8px;border-radius:6px}
-.lp button:hover,.lp button[aria-pressed=true]{background:#edf0ff;color:#3342b4}
-.lp-switch{background:#f3f5f9;border-radius:8px;padding:3px;font-size:13px;gap:2px}
-.lp-switch button[aria-pressed=true]{background:white;font-weight:650}
-.lp-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(319px,1.15fr);align-items:center;gap:12px}
-.lp svg{display:block;width:100%;max-width:390px;margin:auto}
-.lp svg text{fill:#44516b;font:13px sans-serif}.lp svg g[role]{cursor:pointer;outline:none}
-.lp svg g[role]:focus-visible text{text-decoration:underline}
-.lp svg g[role]:focus-visible circle:first-child{stroke:#3342b4;stroke-width:3}
-.lp svg g[aria-pressed=true] text{fill:#4050c5;font-weight:bold}
-.lp-legend{display:grid;text-align:right;gap:4px;padding:0 8px 4px}
-.lp-scale{text-align:center;font-size:12px;color:#596881}
-.lp svg .lp-tick{font-size:12px;paint-order:stroke;stroke:white;stroke-width:3px;pointer-events:none}
-.lp-legend span:first-child{text-align:left}.lp-legend i{display:inline-block;width:20px;margin-right:4px;vertical-align:middle;border-top:2px solid #515ed2}
-.lp-legend span:nth-child(3) i{border-top:2px dashed #8295b1}
-.lp-legend,.lp-axes button{grid-template-columns:5.2em 1fr 1fr 4em}
-.lp-axes{display:grid;gap:4px}.lp-axes button{display:grid;gap:4px;
-text-align:right;align-items:center;font-size:13px;min-height:34px}.lp-axes button span:first-child{text-align:left}
-.lp-legend,.lp-reference,.lp-axes span:not(:first-child),.lp small,.lp-states{color:#596881;font-size:12px}
-.lp .lp-axes span.below{color:#ae3c25;font-weight:650}.lp .lp-axes span.above{color:#117550;font-weight:650}
-.lp-focus h3{font-size:13px;margin:10px 0 4px}.lp-print div{break-inside:avoid}
-.lp-reference,.lp-focus,.lp-print,.lp-states{border-top:1px solid #dfe5ef;margin-top:12px;padding-top:10px}
-.lp-reference{column-gap:14px}.lp-row{margin-top:6px}.lp summary{cursor:pointer}
-.lp-focus,.lp-print,.lp-scope{font-size:13px}.lp-scope,.lp-print{display:none}.lp-scope{color:#596881}
-.lp:not(:has(.lp-switch)) .lp-scope{display:inline}
+.lp .lp-print{display:none}
 @media print{
- .lp{break-inside:avoid;print-color-adjust:exact}.lp .lp-switch,.lp .lp-focus,.lp .lp-states{display:none}
- .lp .lp-print,.lp .lp-scope{display:block}.lp .lp-main{grid-template-columns:46% 1fr}
- .lp .lp-axes button{font-size:11px;min-height:24px;padding:2px;background:none;color:#202e49}
+ .lp{break-inside:avoid;print-color-adjust:exact}
+ .lp .lp-switch,.lp .lp-legend,.lp .combined4,.jump,.summaryCard,.loss3,.gains6,.filter,.layer3{display:none}
+ .lp .lp-print{display:block}
+ .lp .figure7 svg{display:block;margin:auto;width:320px}
+ .lp .read7 b{margin-right:10px}
+ .page>.card[hidden]{display:block}
 }
 /* ---- 成绩走势、长期薄弱点与共性卡点 ---- */
 .v2-trend-wrap{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
@@ -223,18 +202,6 @@ def rank_trend_html(history: list[dict[str, Any]] | None) -> str:
     )
 
 
-def _state(tier: Any, obs: int, full: int) -> str:
-    if tier == "stable":
-        return "stable"
-    if obs >= 1 and full == obs:
-        return "allright"
-    if tier == "weak" and obs:
-        return "weak"
-    if tier == "unsteady" and obs:
-        return "unsteady"
-    return "watch"
-
-
 def _clean_label(name: Any) -> str:
     leaf = str(name or "").split("｜")[-1].split("|")[-1]
     return re.sub(r"^(?:技能|题型|知识点)[·・：:]\s*", "", leaf).strip()
@@ -273,16 +240,11 @@ def build_portrait_view(data, student, history):
         if not chapter:
             continue
         obs = int(m.get("observation_count") or 0)
-        full = int(m.get("full_correct_count") or 0)
         targets.append({"key": key, "label": _clean_label(item.get("knowledge_point")),
-                        "chapter": chapter, "section": section, "obs": obs, "full": full,
-                        "trend": m.get("recent_trend"),
-                        "state": _state(m.get("tier"), obs, full)})
+                        "chapter": chapter, "section": section, "obs": obs,
+                        "state": m.get("tier")})
     if not targets:
         return None
-    counts: dict[str, int] = {}
-    for t in targets:
-        counts[t["state"]] = counts.get(t["state"], 0) + 1
     by_chapter: dict[str, dict] = {}
     for t in targets:
         by_chapter.setdefault(t["chapter"], {}).setdefault(t["section"], []).append(t)
@@ -348,7 +310,7 @@ def build_portrait_view(data, student, history):
         "session_name": str(data.session_name),
         "target_label": {"type": "题型", "mixed": "训练目标"}.get(
             data.knowledge_structure.get("target_kind"), "知识点"),
-        "counts": counts, "targets": targets, "chapters": chapters,
+        "chapters": chapters,
         "exams": [{"sid": sid, "short": short_week_label(name_by_sid[sid])}
                   for sid in scored_ids],
         "current_sid": current_sid,
@@ -544,16 +506,17 @@ def _question_type_group(tags: list[dict[str, Any]]) -> tuple[str, str] | None:
 
 def _common_step(class_step_diagnosis, qids: list[str]):
     """同一关键步骤只计算当前题组，分母为有明确达成或独立失分的学生。"""
+    from backend.step_trace import trace_outcomes
+
     skills = defaultdict(lambda: {"met": set(), "independent": set()})
     labels = {}
     for sid, questions in class_step_diagnosis.students.items():
         for qid in qids:
             for step in questions.get(qid, {}).get("steps", []):
-                state = step["state"]
-                if state not in ("met", "independent"):
-                    continue
-                for target in step["key_steps"]:
+                for target, state in trace_outcomes(step):
                     key = target["key"]
+                    if state not in ("met", "independent") or not key.startswith("sk_"):
+                        continue
                     labels[key] = target["name"]
                     skills[key][state].add(sid)
     candidates = []
@@ -701,152 +664,7 @@ def common_bottlenecks_card_html(
 
 
 PORTRAIT_JS = """
-(function(){
-  const root = document.querySelector('.lp[data-views]');
-  if (!root) return;
-  const views = JSON.parse(root.dataset.views);
-  const get = sel => root.querySelector(sel);
-  const add = (parent, tag, text) => {
-    const el = document.createElement(tag);
-    if (text != null) el.textContent = text;
-    parent.append(el);
-    return el;
-  };
-  const score = (d, peer=false) => (peer ? d.class_sufficient : d.sufficient)
-    ? (peer ? d.class_score : d.score) + '%' : '暂未充分考查';
-  const svg = get('svg');
-  const draw = (parent, tag, attrs) => {
-    const e = document.createElementNS(svg.namespaceURI, tag);
-    for (const [k,v] of Object.entries(attrs)) e.setAttribute(k,v);
-    parent.append(e);
-    return e;
-  };
-  const pos = (i, r) => [180 + r*Math.sin(i*Math.PI/3),123 - r*Math.cos(i*Math.PI/3)];
-  let view;
-  function radar(ds) {
-    svg.replaceChildren();
-    const start=view.scale_start, radius=n=>90*(n-start)/(100-start);
-    get('.lp-scale').textContent='刻度 '+start+'%–100%';
-    const grid = '#dbe3ef', ink = '#515ed2', peer = '#8295b1';
-    const line = ([x1,y1],[x2,y2],stroke,width=1,dash='none') =>
-      draw(svg,'line',{x1,y1,x2,y2,stroke,'stroke-width':width,'stroke-dasharray':dash});
-    for (const r of [90,67.5,45,22.5]) {
-      draw(svg,'polygon',{points:ds.map((_,i)=>pos(i,r).join(',')).join(' '),fill:'none',stroke:grid});
-    }
-    ds.forEach((_,i)=>line(pos(i,0),pos(i,90),grid));
-    for (const isPeer of [false,true]) {
-      const points = ds.map((d,i)=>(isPeer?d.class_sufficient:d.sufficient)
-        ? pos(i,radius(isPeer?d.class_score:d.score)) : null);
-      points.forEach((p,i)=>{
-        const next = points[(i+1)%6];
-        if (p && next) line(p,next,isPeer?peer:ink,isPeer?1.6:2.5,isPeer?'5 4':'none');
-        if (p && isPeer) draw(svg,'circle',{cx:p[0],cy:p[1],r:2.5,fill:peer});
-      });
-    }
-    [start,(100+start)/2,100].forEach((n,i)=>{
-      draw(svg,'text',{class:'lp-tick',x:173,y:127-i*45,'text-anchor':'end'}).textContent=n+'%';
-    });
-    ds.forEach((d,i)=>{
-      const g = draw(svg,'g',{role:'button',tabindex:0,'data-axis':i,'aria-label':d.dimension+' '+score(d)});
-      const [cx,cy] = pos(i,d.sufficient ? radius(d.score) : 90);
-      const [x,y] = pos(i,i%3 ? 110 : 108);
-      draw(g,'circle',{cx,cy,r:4,fill:d.sufficient?ink:'white',stroke:d.sufficient?ink:peer,
-                        'stroke-dasharray':d.sufficient?'none':'2 2'});
-      draw(g,'circle',{cx,cy,r:13,fill:'transparent'});
-      draw(g,'text',{x,y:y+4,'text-anchor':i%3===0?'middle':i<3?'start':'end'}).textContent=d.dimension;
-      g.addEventListener('keydown',e=>{
-        if (e.key==='Enter'||e.key===' ') {e.preventDefault(); focus(i);}
-      });
-    });
-  }
-  function question(parent,e,title) {
-    const item=add(parent,'div');
-    const current=e.session_id===Number(root.dataset.current);
-    const label=(current?'本场':e.session_name)+' · '+e.question_id;
-    if (root.dataset.online==='1') {
-      const link=add(item,'button',label+' · 原卷');
-      link.className='mechanism-evidence';
-      Object.assign(link.dataset,{sid:e.session_id,questionId:e.question_id,label:title});
-    } else if (!current) add(item,'span',label+' ');
-    if (current) add(item,'button',root.dataset.online==='1'?'报告详情':label+' · 详情').dataset.openQ=e.question_id;
-    return item;
-  }
-  function events(parent,lines,states=false) {
-    for (const line of lines) {
-      const row=add(parent,'div');
-      row.className='lp-row';
-      add(row,'strong',line.mechanism+' · '+line.events.reduce((n,e)=>n+e.count,0)+' 次');
-      for (const e of line.events) {
-        const item=question(parent,e,line.mechanism);
-        add(item,'small',(e.previous&&!states?'以前也错过 · ':'')+'本班同题同'+(states?'状态 ':'机制 ')+e.class_count+' 人（含本人）');
-      }
-    }
-  }
-  const matches = d => view.timelines.filter(t=>d.mechanisms.includes(t.mechanism));
-  const related = d => view.related_losses.filter(r=>r.dimensions.includes(d.dimension));
-  function focus(i) {
-    root.querySelectorAll('[data-axis]').forEach(b=>b.setAttribute('aria-pressed',Number(b.dataset.axis)===i));
-    const d=view.dimensions[i], panel=get('.lp-focus');
-    panel.replaceChildren();
-    add(panel,'strong',d.dimension+' · 个人 '+score(d)+' / 本班 '+score(d,true));
-    add(panel,'small',' · 考查 '+d.opportunity_count+' 个评分项');
-    add(panel,'h3','解答过程失误机制');
-    add(panel,'div','失误 '+d.error_count+' 次，占明确失分 '+d.error_share+'%');
-    events(panel,matches(d));
-    if (i!==5) {
-      add(panel,'h3','选填与未作答失分题');
-      const losses=related(d);
-      if (!losses.length) add(panel,'small','该维度没有相关失分题。');
-      for (const r of losses) {
-        const label=r.kind==='blank'?'未作答':'选填失分（不推测过程）';
-        add(question(panel,r,label),'small',label+' · '+r.score+'/'+r.max_score+' 分');
-      }
-    }
-  }
-  function render(key) {
-    view=views[key];
-    root.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.view===key));
-    get('.lp-scope').textContent=key==='current'?'仅看本场':'本学期（截至本场）';
-    get('.lp-summary').textContent=view.summary;
-    radar(view.dimensions);
-    const axes=get('.lp-axes'), print=get('.lp-print');
-    axes.replaceChildren();
-    print.replaceChildren();
-    view.dimensions.forEach((d,i)=>{
-      const btn=add(axes,'button');
-      btn.dataset.axis=i;
-      for (const text of [d.dimension,score(d),score(d,true)]) add(btn,'span',text);
-      const gap=d.delta;
-      add(btn,'span',gap==null?'—':(gap>0?'+':'')+gap+'%').className=gap>0?'above':gap<0?'below':'';
-      const losses=related(d), blanks=losses.filter(r=>r.kind==='blank').length;
-      const details=matches(d).map(t=>t.mechanism+' '+t.events.reduce((n,e)=>n+e.count,0)+' 次');
-      if(losses.length>blanks) details.push('选填失分（不推测过程）'+(losses.length-blanks)+' 题');
-      if(blanks) details.push('未作答 '+blanks+' 题');
-      if(details.length) add(print,'div',d.dimension+' · '+details.join('、'));
-    });
-    const ref=get('.lp-reference'), obj=view.objective_summary, states=view.honest_states;
-    ref.replaceChildren();
-    add(ref,'strong','完整作答参照');
-    if(obj) add(ref,'span','选填得分率 '+obj.score_rate+'% / 本班 '+obj.class_score_rate+'%');
-    add(ref,'span','未作答 '+states.blank_count+' 处');
-    add(ref,'span','原因未明 '+states.unknown_count+' 处');
-    const old=states.unlabeled_sessions;
-    if(old.length) add(ref,'span','未补标 '+old.length+' 场，已作答解答题未计入 '+old.map(s=>s.session_name).join('、'));
-    const other=view.timelines.filter(t=>!view.dimensions.some(d=>d.mechanisms.includes(t.mechanism)));
-    const detail=get('.lp-states');
-    detail.open=false;
-    detail.hidden=!other.length;
-    get('.lp-states div').replaceChildren();
-    events(get('.lp-states div'),other,true);
-    focus(view.focus_index);
-  }
-  root.addEventListener('click',e=>{
-    const mode=e.target.closest('[data-view]'), axis=e.target.closest('[data-axis]');
-    if (mode) render(mode.dataset.view);
-    if (axis) focus(Number(axis.dataset.axis));
-  });
-  render(get('.lp-switch')?'semester':'current');
-})();
+// The rank chart remains the printable fallback.
 (function(){
   function escT(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
   document.querySelectorAll('.v2-trend-box[data-trend]').forEach(function(box){

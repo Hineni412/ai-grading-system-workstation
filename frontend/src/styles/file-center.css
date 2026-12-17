@@ -249,11 +249,6 @@
   color: var(--color-text-primary);
 }
 
-.excel-settings-dialog input:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: var(--focus-offset);
-}
-
 .file-link-button {
   min-height: var(--control-height-default);
   border-radius: var(--radius-control);

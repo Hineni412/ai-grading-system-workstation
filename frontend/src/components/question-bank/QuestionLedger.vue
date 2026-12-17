@@ -15,6 +15,7 @@ import QuestionSimilarSheet from './QuestionSimilarSheet.vue'
 
 const props = withDefaults(defineProps<{
   paperMode?: boolean
+  firstScreen?: boolean
   selectionInTray?: boolean
   retryList?: () => void
   showRestore?: boolean
@@ -26,6 +27,23 @@ const props = withDefaults(defineProps<{
 
 const store = useQuestionBankStore()
 const ledger = ref<HTMLElement | null>(null)
+// 首次按标签进入时只先创建可见题卡。勾选、总数、翻页始终使用完整题单；
+// 返回旧位置或指定题目时一次挂载，供定位与焦点恢复使用。
+const firstScreenOnly = ref(Boolean(props.firstScreen && !store.selectedQuestionId))
+const screenRows = Math.max(4, Math.ceil(window.innerHeight / 150))
+const cards = computed(() => firstScreenOnly.value && !store.selectedQuestionId
+  ? store.questions.slice(0, screenRows) : store.questions)
+if (firstScreenOnly.value) {
+  let frame = 0
+  let finish = 0
+  watch(() => store.questions, items => {
+    if (!items.length || frame) return
+    frame = requestAnimationFrame(() => {
+      finish = window.setTimeout(() => { firstScreenOnly.value = false }, 0)
+    })
+  }, { immediate: true })
+  onBeforeUnmount(() => { cancelAnimationFrame(frame); clearTimeout(finish) })
+}
 const cleared = ref<number[]>([])
 const selectionToggle = ref<InstanceType<typeof AppButton> | null>(null)
 let clearedFor = store.appliedFilters
@@ -143,7 +161,7 @@ function collapseOnBlank(event: MouseEvent) {
     <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="retry" />
     <StatePanel v-else-if="store.listState === 'empty'" kind="empty" :title="paperMode ? '这份试卷还没有入库题目' : '当前范围没有试题'" />
     <div v-else v-content-change="store.page" class="qb-question-list">
-      <QuestionCard v-for="question in store.questions" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
+      <QuestionCard v-for="question in cards" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
     </div>
 
     <footer v-if="store.totalPages > 1" class="qb-pagination">

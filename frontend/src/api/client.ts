@@ -14,6 +14,7 @@ export interface ApiRequestOptions<T> {
   signal?: AbortSignal
   timeoutMs?: number
   onResponseHeaders?: (headers: Headers) => void
+  notModified?: () => T
 }
 
 export interface ApiBinaryResponse {
@@ -237,6 +238,9 @@ export function createApiClient(
               signal: controller.signal,
             })
             const responseRequestId = response.headers.get('x-request-id')?.trim() || requestId
+            if (response.status === 304 && method === 'GET' && options.notModified && headers['if-none-match']) {
+              return options.notModified()
+            }
             let payload: unknown
             try {
               payload = await response.json()

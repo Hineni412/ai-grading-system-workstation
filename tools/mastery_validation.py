@@ -8,16 +8,21 @@ import sqlite3
 import sys
 import time
 from collections import Counter, defaultdict
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 
-from question_bank.mastery.model import MasteryModel, MasteryParameters, build_exam_observations, classify, lineage
+from question_bank.mastery.current import CurrentMasteryCalculator
+from question_bank.mastery.model import MasteryModel, MasteryParameters, build_exam_observations, method_observations
 
 
 def load_semester(data_root, volume_id):
+    return _validation_inputs(data_root, volume_id)[:4]
+
+
+def _validation_inputs(data_root, volume_id):
     from backend.repositories.grading_database import open_grading_repositories
     from integration.diagnosis_profile_service import DiagnosisProfileService
     from integration.evidence_scope import EvidenceScopeResolver
@@ -35,12 +40,11 @@ def load_semester(data_root, volume_id):
         rows = service._projected_tag_evidence(student_ids=[str(s["id"]) for s in resolved.students], session_ids=ids, projection_by_session=service._tag_projections(ids))
         resolver = CurrentKnowledgeResolver.from_active_database(bank)
         observations = build_exam_observations(rows, resolver, service.mastery_session_times(exam_scope=scope))
-        from question_bank.mastery.current import CurrentMasteryCalculator
         observations = CurrentMasteryCalculator(bank, resolver, data_root=data_root).model_observations(
             {"exam_scope": scope, "_mastery_observations": observations,
              "_mastery_session_times": service.mastery_session_times(exam_scope=scope)})
         parent = {r.source_key: r.target_key for r in resolver.relations if r.relation_type == "parent"}
-        return observations, parent, ids, resolved.score_profiles
+        return observations, parent, ids, resolved.score_profiles, resolver
     finally:
         connection.close()
 
@@ -80,22 +84,27 @@ def ratio_predictions(train, test):
                   np.mean(abilities[o["student"]]) if abilities[o["student"]] else .65) for key, w in o["links"].items()) for o in test]
 
 
-def tier_validation(model, test):
+def _tier_map(calculator, rows, when, difficulties):
+    mastery = calculator.calculate({}, prepared_observations=rows, as_of=when,
+                                   include_unobserved=False, bank_difficulties=difficulties)
+    direct = {(o["student"], key) for o in rows for key in o["links"]}
+    return {identity: value.tier for identity, value in mastery.items() if identity in direct}
+
+
+def tier_validation(before, test):
     values = defaultdict(list)
-    week = max(o["week"] for o in test)
-    supported = {(o["student"], k) for o in model.observations for k in o["links"]}
     for o in test:
         for key in o["links"]:
-            if (o["student"], key) in supported:
-                values[o["student"], key].append(o["y"])
-    tiers, realized = Counter(), Counter()
-    for (student, key), observed in values.items():
-        tier = classify(*model.mastery(student, key, week), model.parameters)
-        tiers[tier] += 1
-        rate = float(np.mean(observed))
-        realized[tier] += (rate >= .75 if tier == "stable" else rate < .60 if tier == "weak" else rate < .75 if tier == "unsteady" else False)
-    return {"coverage": round(1-tiers["insufficient"]/max(len(values), 1), 4), "tiers": {
-        name: {"count": tiers[name], "realized_rate": round(realized[name]/tiers[name], 4) if tiers[name] and name != "insufficient" else None}
+            identity = o["student"], key
+            if identity in before:
+                values[identity].append(o["y"])
+    by_tier = defaultdict(list)
+    for identity, observed in values.items():
+        by_tier[before[identity]].append(float(np.mean(observed)))
+    covered = len(values) - len(by_tier["insufficient"])
+    return {"coverage": round(covered / len(values), 4) if values else None, "tiers": {
+        name: {"count": len(by_tier[name]), "mean_score_rate": round(float(np.mean(by_tier[name])), 4)
+               if by_tier[name] else None}
         for name in ("stable", "unsteady", "weak", "insufficient")}}
 
 
@@ -121,17 +130,15 @@ def main():
     parser.add_argument("--data-root", type=Path, default=Path("user_data"))
     parser.add_argument("--volume", default="bnu24-math-g8-upper")
     parser.add_argument("--grid", action="store_true")
-    parser.add_argument("--initial", action="store_true", help="Reproduce the recorded prototype parameters")
     args = parser.parse_args()
     start = time.perf_counter()
-    observations, parent, sessions, score_profiles = load_semester(args.data_root.resolve(), args.volume)
+    root = args.data_root.resolve()
+    observations, parent, sessions, _, resolver = _validation_inputs(root, args.volume)
+    observations = method_observations(observations)
     if len(sessions) < 2:
         raise SystemExit("需要至少两次考试才能进行前向检验。")
     print(json.dumps({"observations": len(observations), "exams": len(sessions), "read_seconds": round(time.perf_counter()-start, 3)}), flush=True)
     parameters = MasteryParameters()
-    if args.initial:
-        parameters = replace(parameters, sigma_kc=1., sigma_section=.5, sigma_chapter=.5, sigma_item=.5,
-                             confirmed_success_discount=parameters.conflict_discount)
     def split(stop):
         test = [o for o in observations if o.get("session") == sessions[stop]]
         if not test:
@@ -143,35 +150,27 @@ def main():
     train, test = split(len(sessions)-1)
     if args.grid:
         parameters = select_parameters(train, test, parent)
+    calculator = CurrentMasteryCalculator(root / "databases/question_bank.db", resolver,
+                                          data_root=root, parameters=parameters)
+    difficulties = calculator.bank_difficulty_medians()
     for stop in range(1, len(sessions)):
         train, test = split(stop)
-        model = MasteryModel(parent, parameters).fit(train)
+        when = max(o["occurred_at"] for o in test)
+        before = _tier_map(calculator, train, when, difficulties)
+        after = _tier_map(calculator, train + test, when, difficulties)
+        _, model = calculator._fit_model(train, laplace=False)
         ability = MasteryModel(parent, parameters, ability_only=True).fit(train, laplace=False)
         report = {"forward_exam_number": stop+1, "test_observations": len(test),
                   "new_model": metrics(test, [model.predict(o) for o in test]),
                   "ability_only": metrics(test, [ability.predict(o) for o in test]),
                   "direct_ratio": metrics(test, ratio_predictions(train, test)),
-                  "tiers": tier_validation(model, test)}
-        if stop == 2:
-            report["recorded_v2_baseline"] = {"log_loss": .5501, "brier": .1771, "auc": .588}
-        next_model = MasteryModel(parent, parameters).fit(train+test)
-        identities = {(o["student"], k) for o in train for k in o["links"]}
-        week = max(o["week"] for o in test)
-        changes = sum(classify(*model.mastery(s, k, week), parameters) != classify(*next_model.mastery(s, k, week), parameters) for s, k in identities)
-        report["tier_change_rate"] = round(changes/max(len(identities), 1), 4)
+                  "tiers": tier_validation(before, test)}
+        changes = sum(tier != after.get(identity) for identity, tier in before.items())
+        report["tier_change_rate"] = round(changes / len(before), 4) if before else None
         print(json.dumps(report, ensure_ascii=False), flush=True)
-    full = MasteryModel(parent, parameters).fit(observations)
-    week = max(o["week"] for o in observations)
-    identities = {(o["student"], k) for o in observations for k in o["links"]}
-    distribution = Counter(classify(*full.mastery(s, k, week), parameters) for s, k in identities)
-    cases = []
-    for reference in (.985, .21):
-        known = [(s, p["score_rate"]) for s, p in score_profiles.items() if p.get("score_rate") is not None]
-        if known:
-            student, rate = min(known, key=lambda v: abs(v[1]-reference))
-            counts = Counter(classify(*full.mastery(s, k, week), parameters) for s, k in identities if s == student)
-            cases.append({"score_rate": rate, "tiers": dict(counts)})
-    print(json.dumps({"full_semester_tiers": dict(distribution), "cases": cases, "parameter_version": parameters.version, "total_seconds": round(time.perf_counter()-start, 3)}, ensure_ascii=False))
+    full = _tier_map(calculator, observations, max(o["occurred_at"] for o in observations), difficulties)
+    print(json.dumps({"full_semester_tiers": dict(Counter(full.values())), "parameter_version": parameters.version,
+                      "total_seconds": round(time.perf_counter()-start, 3)}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

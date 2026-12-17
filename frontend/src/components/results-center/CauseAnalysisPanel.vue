@@ -1,348 +1,342 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { ChevronRight, Info } from '@lucide/vue'
+import { causeRead } from './entry-reads'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowDown, ArrowUp, BookmarkCheck, ChevronDown, ChevronRight, Info, NotebookPen, Search, Table2 } from '@lucide/vue'
+import { causeApi, cohorts, type Attempt, type CauseRow, type Cohort, type Context, type Lens, type Missing, type Selection } from '../../api/cause-analysis'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
-import { formatClassName as classLabel } from '../../utils/class-label'
-import {
-  getCauseOverview,
-  type MechanismCross,
-  type CauseOverview,
-  type CauseTheme,
-  type CauseThemeManifestation,
-} from '../../api/cause-overview'
-import AppButton from '../design-system/AppButton.vue'
-import CauseRanking from './CauseRanking.vue'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
+import AppDialog from '../design-system/AppDialog.vue'
 import StatePanel from '../design-system/StatePanel.vue'
-import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import CauseDetailDrawer, { type CauseDetailTarget } from './CauseDetailDrawer.vue'
-
-import CauseSteps from './CauseSteps.vue'
-import CauseMatrix from './CauseMatrix.vue'
-import FindingExamples from './FindingExamples.vue'
-import { useResultsCenterStore } from '../../stores/results-center'
-import { repeatStudents, isMechanism } from './mechanisms'
-import { useFindings, useScoredFindings } from './useFindings'
-import type { CauseLink, CauseView } from './results-navigation'
+import CauseFocus from './CauseFocus.vue'
+import CauseHistory from './CauseHistory.vue'
+import CauseAgenda from './CauseAgenda.vue'
+import CauseExtras from './CauseExtras.vue'
+import { unique, volume, textQuery, byQuestion, questions, useCauseRead, scopeLabel, historical, unavailable,
+  displayName, type Case, type Choice, type CauseWorkspace } from './cause-workspace'
+import type { CauseLink } from './results-navigation'
+import '../../styles/cause-workspace.css'
 
 const props = defineProps<{
-  sessionId: number | null
-  revision?: number
-  className?: string
-  location?: CauseLink
-  importSession?: boolean
+  sessionId: number | null; revision?: number; className?: string; location?: CauseLink; importSession?: boolean
 }>()
 const emit = defineEmits<{
-  previewPipeline: []
-  'update:className': [value: string]
-  navigate: [location: CauseLink]
-  openQuestion: [questionId: string]
+  previewPipeline: []; 'update:className': [value: string]; navigate: [location: CauseLink]; openQuestion: [questionId: string]
 }>()
-const view = computed(() => props.location?.causeView ?? 'mechanisms')
-const views = { mechanisms: '按失误机制', steps: '按关键步骤', cross: '交叉分析' }
-function switchView(next: CauseView) {
-  if (next === view.value) return
-  if (next === 'steps') emit('navigate', { causeView: next, step: '' })
-  else if (next === 'mechanisms') emit('navigate', { causeView: next, mechanism: '' })
-  else emit('navigate', { causeView: next })
-}
-
-const overview = ref<CauseOverview | null>(null)
-const loading = ref(false)
-const errorText = ref('')
-const scope = computed({
-  get: () => props.className ?? '',
-  set: (value: string) => emit('update:className', value),
-})
-const classNames = ref<string[]>([])
-const panel = ref<'info' | 'students' | 'topic' | null>(null)
-const topicKey = ref('')
+const workspace = defineModel<CauseWorkspace>('workspace')
+const restored = workspace.value?.session === props.sessionId && workspace.value?.revision === props.revision
+  ? workspace.value : undefined
+let restoreFocus = !!restored
+const limit = ref(restored?.limit ?? 3)
+const axis = ref<Lens>('skill')
+const skilled = computed(() => axis.value === 'skill')
+const scope = computed(() => props.className || '')
+const target = ref('')
+const search = ref('')
+const filter = ref<Cohort>('all')
+const sort = ref<Cohort>('all')
+const descending = ref(true)
+const drill = ref('')
+const expanded = ref(false)
+const pastOpen = ref(restored?.pastOpen ?? false)
 const question = ref('')
-const showAllStudents = ref(false)
-const detailTarget = ref<CauseDetailTarget | null>(null)
-const showAllRepeatStudents = ref(false)
-let detailOrigin: HTMLElement | null = null
-let controller: AbortController | null = null
-
-const categories = computed(() => overview.value?.categories ?? [])
-const themes = computed(() => categories.value.flatMap(c => c.themes.filter(isMechanism)))
-const withErrors = computed(() => new Set(themes.value.flatMap(t => t.students.map(s => s.student_id))).size)
-const current = computed(() => themes.value.find(t => t.key === topicKey.value))
-const isRepeated = (s: { question_ids: string[]; earlier: unknown[] }) => s.question_ids.length >= 2 || s.earlier.length > 0
-const rail = computed(() => repeatStudents(overview.value?.repeat_students ?? []))
-const store = useResultsCenterStore()
-const { response, failed, retry } = useFindings(() => props.sessionId, () => scope.value || null, () => props.revision,
-  () => !props.importSession && (view.value === 'cross' || panel.value === 'topic'))
-const { data: findings, questions } = useScoredFindings(
-  () => store.sessionId === props.sessionId ? store.results : null, () => scope.value, () => response.value,
-)
-const topicExamples = computed(() => findings.value.facts.filter(f =>
-  f.kind === current.value?.theme && f.question_id === question.value))
-
-function showState(theme: CauseTheme, event: MouseEvent) {
-  const session = overview.value?.session
-  if (!session || !theme.students.length) return
-  const students = theme.students.map(s => ({
-    ...s, papers: [{ sessionId: session.id, sessionName: session.name, questionIds: s.question_ids }],
-  }))
-  showDetail({ kind: 'roster', title: '作答状态', reason: theme.theme, students, initialId: students[0]!.student_id }, event)
-}
-
-const students = computed(() => (current.value?.students ?? [])
-  .filter(s => !question.value || s.question_ids.includes(question.value))
-  .sort((a, b) => Number(isRepeated(b)) - Number(isRepeated(a))))
-const reasons = computed(() => (current.value?.manifestations ?? []).flatMap(m => {
-  if (!question.value) return [m]
-  const hit = m.questions.find(q => q.question_id === question.value)
-  return hit ? [{ ...m, student_count: hit.count, questions: [hit] }] : []
-}).sort((a, b) => b.student_count - a.student_count))
-
-function inspect(theme: CauseTheme, qid = '') {
-  topicKey.value = theme.key
-  question.value = qid
-  showAllStudents.value = false
-  panel.value = 'topic'
-}
-
-watch(current, theme => {
-  if (!theme && panel.value === 'topic') panel.value = null
-  if (!theme?.questions.some(q => q.question_id === question.value)) question.value = ''
+const plan = ref(false)
+const preview = ref(false)
+const extra = ref<'help' | 'links' | 'missing' | 'methods'>()
+const sheet = shallowRef<CauseDetailTarget | null>(null)
+const image = ref('')
+const paperExam = ref(0)
+const paperName = ref('')
+const list = ref<HTMLElement>()
+const saved = ref<Record<string, Choice[]>>(restored?.picks ?? {})
+const versions = restored?.versions ?? new Map<string, string>()
+const picks = computed({ get: () => saved.value[scope.value] || [], set: v => { saved.value[scope.value] = v } })
+const picked = computed(() => picks.value.map(p => p.item.id))
+const covered = computed(() => unique(picks.value.flatMap(p => p.item.events.filter(e => p.selected.includes(e.q)).map(e => e.uid))))
+const ctx = computed<Context>(() => ({ session: props.sessionId || 0, className: scope.value, limit: limit.value }))
+const { value: data, busy, error, reload } = useCauseRead(() => {
+  const context = ctx.value
+  void props.revision
+  if (context.session) return signal => causeRead.read(signal, context)
 })
-watch(question, () => { showAllStudents.value = false })
-
-const axes = { step: '关键步骤', type: '题型', knowledge: '知识点', point: '判定点' }
-const axis = ref<MechanismCross['axis']>('step')
-const highFrequency = computed(() => overview.value?.crosses?.filter(c =>
-  c.axis === axis.value && themes.value.some(t => t.theme === c.mechanism)) ?? [])
-watch(view, () => {
-  axis.value = 'step'
-  panel.value = null
-  detailTarget.value = null
+watch(data, snapshot => {
+  if (!snapshot) return
+  const previous = versions.get(scope.value)
+  if (previous && previous !== snapshot.current_revision) picks.value = []
+  versions.set(scope.value, snapshot.current_revision)
+  if (restored && restoreFocus && previous === snapshot.current_revision && axis.value === restored.axis
+      && (!target.value || target.value === restored.key)) {
+    target.value = restored.key
+    const row = snapshot[axis.value].find(r => r.key === target.value)
+    expanded.value = restored.expanded
+    if (row && (!restored.question || row.cells[restored.question])) {
+      question.value = restored.question
+      drill.value = restored.drill
+    }
+  }
+  restoreFocus = false
 })
-function openCross(cross: MechanismCross, event: Event) {
-  const theme = themes.value.find(t => t.theme === cross.mechanism)
-  if (theme) showReason(theme, { ...cross, reason: cross.label, source: 'fixed' }, event)
+const past = computed(() => skilled.value && filter.value === 'all' && !textQuery(search.value)
+  ? data.value?.skill.filter(historical) || [] : [])
+watch([data, target, axis], () => {
+  if (past.value.some(r => r.key === target.value)) pastOpen.value = true
+})
+const rows = computed(() => {
+  const term = textQuery(search.value)
+  const key = sort.value
+  return (data.value?.[axis.value] || []).filter(r => (filter.value === 'all' || r.counts[filter.value])
+    && (pastOpen.value || !past.value.length || !historical(r))
+    && (!term || [displayName(r), r.name, r.subtitle, ...r.terms, ...Object.keys(r.cells)].some(v => textQuery(v).includes(term))))
+    .sort((a, b) => Number(historical(a)) - Number(historical(b))
+      || Number(unavailable(a, key)) - Number(unavailable(b, key))
+      || (descending.value ? 1 : -1) * (b.counts[key] - a.counts[key]) || b.counts.all - a.counts.all)
+})
+function togglePast() {
+  if (pastOpen.value && active.value && historical(active.value)) choose(axis.value)
+  pastOpen.value = !pastOpen.value
+  nextTick(() => list.value?.querySelector(pastOpen.value ? '[data-past=true]' : '[aria-current=true]')
+    ?.scrollIntoView({ block: 'nearest' }))
 }
-
-async function load(): Promise<void> {
-  controller?.abort()
-  if (props.sessionId === null) {
-    overview.value = null
-    loading.value = false
-    errorText.value = ''
+function caption(row: CauseRow) {
+  if (row.subtitle) return row.subtitle
+  if (row.counts.all) return '仅确认本步失分'
+  if (row.counts.better) return '本场有改善'
+  if (row.counts.pending) return '有待核对的作答'
+  return '历史失分 · 本场未观测'
+}
+const active = computed(() => rows.value.find(r => r.key === target.value) || rows.value[0])
+const selection = computed<Selection | undefined>(previous => {
+  if (!data.value || !active.value) return
+  const next = { ...ctx.value, axis: axis.value, key: active.value.key, revision: data.value.revision }
+  return previous && previous.session === next.session && previous.className === next.className
+    && previous.limit === next.limit && previous.revision === next.revision && previous.axis === next.axis
+    && previous.key === next.key ? previous : next
+})
+const { value: detail, error: failed, reload: retry } = useCauseRead(() => {
+  const selected = selection.value
+  if (selected) return signal => causeApi.detail(selected, signal)
+})
+const columns = computed(() => unique(rows.value.flatMap(r => Object.keys(r.cells))).sort(byQuestion))
+const maxCell = computed(() => Math.max(1, ...rows.value.flatMap(r => Object.values(r.cells))))
+const maxCount = computed(() => Math.max(1, ...rows.value.map(r => r.counts.all)))
+const comparable = computed(() => data.value?.[axis.value].some(r => r.comparable > 0))
+const sorts = computed<Cohort[]>(() => skilled.value ? ['all', 'repeat', 'again', 'better'] : ['all', 'repeat', 'again'])
+const filters = computed<Cohort[]>(() => skilled.value ? ['repeat', 'again', 'both', 'better', 'pending', 'absent'] : ['repeat', 'again', 'both'])
+type Roster = { group: Cohort; id?: number; base?: string; subset?: number[]; title?: string }
+const roster = ref<Roster>()
+const blocked = computed(() => !!(roster.value || sheet.value || image.value || preview.value || extra.value || plan.value))
+function resetFilters() { search.value = ''; filter.value = 'all' }
+function resetFocus() { drill.value = ''; question.value = ''; roster.value = undefined }
+function closeLayers() {
+  resetFocus()
+  plan.value = false
+  preview.value = false
+  extra.value = undefined
+  image.value = ''
+  sheet.value = null
+}
+watch([() => props.sessionId, () => props.revision], () => {
+  saved.value = {}
+  resetFilters()
+  expanded.value = false
+  pastOpen.value = false
+  closeLayers()
+})
+watch([scope, limit], () => { closeLayers(); pastOpen.value = false; filter.value = 'all' })
+function refresh() {
+  closeLayers()
+  saved.value = {}
+  reload()
+}
+watch(() => props.location, loc => {
+  const lens = loc?.causeView === 'mechanisms' ? 'kind' : 'skill'
+  const key = loc?.causeView === 'steps' ? loc.step : loc?.causeView === 'mechanisms' ? loc.mechanism : ''
+  if (key !== target.value || lens !== axis.value) {
+    resetFocus()
+    target.value = key
+    axis.value = lens
+    resetFilters()
+    sort.value = 'all'
+    descending.value = true
+  }
+}, { immediate: true })
+function choose(lens: Lens, key = '', q = '', item = '') {
+  if (lens !== axis.value && question.value && !item) {
+    const matching = data.value?.[lens].find(r => (!key || r.key === key) && r.cells[question.value])
+    if (matching) { q = question.value; key = matching.key }
+  }
+  resetFocus()
+  extra.value = undefined
+  if (axis.value !== lens || item) {
+    resetFilters()
+    sort.value = 'all'
+    descending.value = true
+  }
+  axis.value = lens
+  target.value = key
+  question.value = q
+  drill.value = item
+  emit('navigate', lens === 'skill' ? { causeView: 'steps', step: key } : { causeView: 'mechanisms', mechanism: key })
+}
+function reorder(g: Cohort) {
+  descending.value = g !== sort.value || !descending.value
+  sort.value = g
+}
+function show(group: Cohort, id?: number, base?: string, subset?: number[], title?: string) {
+  roster.value = { group, id, base, subset, title }
+}
+function people(key: string, g: Cohort) {
+  choose(axis.value, key)
+  show(g)
+}
+function pick(item: Case) {
+  picks.value = picked.value.includes(item.id) ? picks.value.filter(p => p.item.id !== item.id)
+    : [...picks.value, { item, selected: question.value ? [question.value] : questions(item.events) }]
+}
+function original(e: Attempt | Missing, examName?: string) {
+  const id = 'exam' in e ? e.exam : ctx.value.session
+  if (e.image && e.image.startsWith('/api/sessions/' + id + '/score-import/')) {
+    image.value = e.image
     return
   }
-  const current = new AbortController()
-  controller = current
-  loading.value = true
-  errorText.value = ''
-  try {
-    const loaded = await getCauseOverview(props.sessionId, scope.value || null, current.signal)
-    if (!current.signal.aborted) {
-      overview.value = loaded
-      classNames.value = loaded.class_names
-    }
-  } catch (err) {
-    if (!current.signal.aborted) errorText.value = err instanceof Error ? err.message : '读取错因分析失败'
-  } finally {
-    if (controller === current) loading.value = false
+  paperExam.value = id
+  paperName.value = examName || data.value?.exams.find(x => x.id === id)?.name || '历史考试'
+  const member = 'reason' in e ? e.member : detail.value?.members.find(m => m.id === e.uid)
+  sheet.value = { kind: 'roster', title: 'reason' in e ? e.reason : e.name || e.kind || '作答记录', reason: '学生作答',
+    initialId: e.uid, questionId: e.q, students: [{ student_id: e.uid, student_name: member?.name || '学生',
+      class_name: member?.group || scope.value, papers: [{ sessionId: id, sessionName: paperName.value, questionIds: [e.q] }] }] }
+}
+function openQuestion(q: string) { emit('openQuestion', q) }
+function keydown(e: KeyboardEvent) {
+  if (e.ctrlKey || e.altKey || e.metaKey || (e.target as HTMLElement).closest('input,textarea,select,[contenteditable]')) return
+  if (plan.value && !preview.value && e.key === 'Escape') { plan.value = false; return }
+  if (e.key === 'Escape' && !blocked.value) {
+    queueMicrotask(() => {
+      if (e.defaultPrevented) return
+      if (drill.value) drill.value = ''
+      else if (question.value) question.value = ''
+      else expanded.value = false
+    })
+    return
   }
+  if (blocked.value || !active.value || !['ArrowUp', 'ArrowDown'].includes(e.key)) return
+  e.preventDefault()
+  const next = rows.value[rows.value.indexOf(active.value) + (e.key === 'ArrowDown' ? 1 : -1)]
+  if (next) choose(axis.value, next.key)
 }
-watch([() => props.sessionId, scope, () => props.revision], ([sessionId], [previousSession]) => {
-  if (sessionId !== previousSession) classNames.value = []
-  overview.value = null
-  panel.value = null
-  topicKey.value = ''
-  question.value = ''
-  detailTarget.value = null
-  detailOrigin = null
-  showAllRepeatStudents.value = false
-  void load()
-}, { immediate: true })
-onBeforeUnmount(() => controller?.abort())
-
-function showDetail(target: CauseDetailTarget, event: Event): void {
-  detailOrigin = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-  detailTarget.value = target
-}
-function showReason(theme: CauseTheme, cause: CauseThemeManifestation, event: Event): void {
-  const students = theme.students.flatMap(s => {
-    const questions = cause.questions.filter(q => q.student_ids?.includes(s.student_id))
-    if (!questions.length) return []
-    return [{
-      student_id: s.student_id, student_name: s.student_name, class_name: s.class_name,
-      papers: [{ sessionId: props.sessionId!, sessionName: overview.value!.session.name,
-        questionIds: questions.map(q => q.question_id) }],
-      examples: Object.fromEntries(questions.map(q => [q.question_id,
-        q.examples?.filter(e => e.student_ids.includes(s.student_id)).map(e => e.description) ?? []])),
-    }]
-  })
-  const first = students[0]
-  if (first) {
-    showDetail({ kind: 'roster', title: theme.theme, reason: cause.reason, students, initialId: first.student_id }, event)
-  } else if (cause.questions[0]) {
-    showDetail({ kind: 'question', questionId: cause.questions[0].question_id }, event)
+watch([() => active.value?.key, expanded, data], () => nextTick(() => {
+  list.value?.querySelector('[aria-current=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}))
+onMounted(() => window.addEventListener('keydown', keydown))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', keydown)
+  workspace.value = {
+    session: ctx.value.session, revision: props.revision, limit: limit.value, picks: saved.value, versions,
+    expanded: expanded.value, pastOpen: pastOpen.value, question: question.value, drill: drill.value, key: active.value?.key ?? '', axis: axis.value,
   }
-}
-function restoreDetailFocus(): void {
-  detailOrigin?.focus({ preventScroll: true })
-}
+})
 </script>
 
 <template>
-  <div class="cause-overview">
-    <div class="cause-overview__toolbar">
-      <div class="cause-views" role="group" aria-label="错因分析视角">
-        <button v-for="(label, key) in views" :key="key" :aria-pressed="view === key"
-          @click="switchView(key)">{{ label }}</button>
-      </div>
-      <div class="cause-overview__scope">
-        <AppClassFilter :model-value="scope" :classes="classNames" all-value=""
-          aria-label="错因分析班级" @update:model-value="scope = $event ?? ''" />
-        <template v-if="overview">
-          <span>有明确错因 <b>{{ withErrors }}</b> 人</span>
-          <AppButton variant="ghost" size="small" @click="panel = 'students'">
-            反复出错 {{ rail.length }} 人 <ChevronRight :size="14" aria-hidden="true" />
-          </AppButton>
-        </template>
-      </div>
-      <div v-if="overview" class="cause-overview__scope">
-        <AppButton size="small" @click="panel = 'info'">
-          <template #leading><Info :size="16" aria-hidden="true" /></template>统一口径说明
-        </AppButton>
-      </div>
-    </div>
-    <StatePanel
-      v-if="errorText"
-      kind="error"
-      title="错因分析暂时无法读取"
-      :description="errorText"
-      retry-label="重新加载"
-      @retry="load"
-    />
-    <StatePanel v-if="loading && !overview" kind="loading" title="正在读取错因分析" />
-    <StatePanel v-else-if="overview && view === 'mechanisms' && !overview.categories.length" kind="empty"
-      :title="scope ? '本班暂无可统计的失分步骤' : '本场暂无可统计的失分步骤'"
-      description="按当前最终分统计。选填题的参考诱因只在作答分布中显示。">
-      <template v-if="scope" #actions>
-        <AppButton size="small" @click="scope = ''">查看全部班级</AppButton>
-      </template>
-    </StatePanel>
-    <template v-else-if="overview">
-      <CauseRanking v-if="view === 'mechanisms'" :categories="categories"
-        :mechanism="location?.causeView === 'mechanisms' ? location.mechanism : ''"
-        @inspect="inspect" @state="showState" @question="emit('openQuestion', $event)"
-        @select="mechanism => emit('navigate', { causeView: 'mechanisms', mechanism })" />
-      <CauseSteps v-else-if="view === 'steps'" :session-id="overview.session.id" :class-name="scope" :revision="revision"
-        :step="location?.causeView === 'steps' ? location.step : ''"
-        @select="step => emit('navigate', { causeView: 'steps', step })" @question="emit('openQuestion', $event)" />
-      <section v-else class="mechanism-cross" aria-label="交叉分析">
-        <div class="question-filter" role="group" aria-label="选择交叉维度">
-          <button v-for="(label, key) in axes" :key="key" type="button" class="qchip"
-            :aria-pressed="axis === key" @click="axis = key">{{ label }} × 机制</button>
-        </div>
-        <template v-if="axis === 'step'">
-          <StatePanel v-if="failed" kind="error" title="交叉记录读取失败" retry-label="重试" @retry="retry++" />
-          <StatePanel v-else-if="importSession" kind="empty" title="导入成绩暂无逐步作答记录" />
-          <StatePanel v-else-if="!response" kind="loading" title="正在整理交叉记录" />
-          <CauseMatrix v-else :key="JSON.stringify([sessionId, scope, revision])"
-            :session-id="overview.session.id" :session-name="overview.session.name" :data="findings"
-            :questions="questions" :reading="!!detailTarget" @detail="showDetail" @question="emit('openQuestion', $event)" />
-        </template>
-        <div v-else-if="highFrequency.length" class="mechanism-cross__rows">
-          <button v-for="(row, index) in highFrequency" :key="index" type="button" @click="openCross(row, $event)">
-            <span>{{ row.label }}</span><span>{{ row.mechanism }}</span>
-            <b>{{ row.student_count }} 人</b><ChevronRight :size="16" aria-hidden="true" />
-          </button>
-        </div>
-        <p v-else>当前范围暂无该维度的明确错因。</p>
-      </section>
-    </template>
-    <template v-if="overview">
-      <Sheet :open="panel !== null" @update:open="value => { if (!value) panel = null }">
-        <SheetContent class="cause-panel" :aria-describedby="undefined">
-          <SheetHeader>
-            <SheetTitle>{{ panel === 'info' ? '统一口径说明' : panel === 'students' ? `反复出错的学生 · ${rail.length} 人` : current?.theme }}</SheetTitle>
-          </SheetHeader>
-          <div class="cause-panel__body">
-            <template v-if="panel === 'info'">
-              <p>14 项明确失误机制按当前最终分统计，沿用前错不重复计入。未作答或全部作废、未做完、仅有错答但过程原因未明作为三类作答状态单列，不进入机制排行、反复人数和交叉分析。</p>
-              <p>本场跨题指同一学生在至少两道题出现同一机制。同册跨考指本场和同册以往考试都出现这一机制。反复人数取两者并集，每名学生只计一次。</p>
-              <p>关键步骤按独立失分人数除以观测人数排序。观测包括独立失分和完成的学生。反复卡住指至少两道题在同一步独立失分。</p>
-              <p>交叉表只统计能直接关联到同一关键步骤的明确机制。选填题参考诱因仅供讲评。</p>
-            </template>
-            <template v-else-if="panel === 'students'">
-              <p class="cause-overview__warn">含学生姓名，请勿直接外发</p>
-              <p v-if="rail.length" class="cause-overview__note">跨场反复的在前</p>
-              <TransitionGroup name="fx-disclosure">
-                <button
-                  v-for="r in showAllRepeatStudents ? rail : rail.slice(0, 6)" :key="r.student_id"
-                  type="button" class="cause-learner" @click="showDetail({ kind: 'student', studentId: r.student_id, themeKey: r.repeated[0]?.key }, $event)"
-                >
-                  <span class="cause-learner__meta">
-                    <b class="app-action-label">{{ r.student_name }}</b>
-                    <span>{{ classLabel(r.class_name) }}</span>
-                    <span class="cause-learner__count">{{ r.repeated.length }} 项机制 · 跨题 {{ r.within_count }} 项 · 跨考 {{ r.cross_count }} 项</span>
-                  </span>
-                  <span v-for="t in r.repeated.slice(0, 2)" :key="t.key" class="cause-learner__theme">
-                    <span>{{ t.theme }}<small v-if="t.earlier.length" class="cause-learner__history">以前也错</small></span>
-                    <span v-if="t.question_ids.length" class="cause-learner__questions">
-                      {{ t.question_ids.slice(0, 2).join('、') }}<template v-if="t.question_ids.length > 2"> ＋{{ t.question_ids.length - 2 }} 题</template>
-                    </span>
-                  </span>
-                  <span v-if="r.repeated.length > 2" class="cause-learner__questions">另 {{ r.repeated.length - 2 }} 项机制</span>
-                </button>
-              </TransitionGroup>
-              <p v-if="!rail.length" class="cause-overview__note">当前范围没有反复犯错的学生。</p>
-              <AppButton v-if="rail.length > 6" variant="disclosure" size="small" :aria-expanded="showAllRepeatStudents" @click="showAllRepeatStudents = !showAllRepeatStudents">{{ showAllRepeatStudents ? '收起名单' : `查看其余 ${rail.length - 6} 人` }}</AppButton>
-            </template>
-            <template v-else-if="current">
-              <p class="cause-overview__note">
-                {{ current.category }} · 涉及 {{ current.student_count }} 人，反复 {{ current.repeat_count }} 人
-                （本场多题 {{ current.within_count }} 人，跨场再错 {{ current.earlier_count }} 人，可重叠）
-                <template v-if="current.earlier_only_count">。另有 {{ current.earlier_only_count }} 人以前错过、本场未再错。</template>
-              </p>
-              <div v-if="current.questions.length" class="question-filter" role="group" aria-label="按题目筛选错法和学生">
-                <button type="button" class="qchip" :aria-pressed="!question" @click="question = ''">全部题目</button>
-                <button v-for="q in current.questions" :key="q.question_id" type="button"
-                  class="qchip" :aria-pressed="question === q.question_id" @click="question = q.question_id">
-                  {{ q.question_id }} · {{ q.count }} 人
-                </button>
-              </div>
-              <AppButton v-if="question" variant="preview" size="small" @click="showDetail({ kind: 'question', questionId: question }, $event)">
-                查看 {{ question }} 全部错因与作答
-              </AppButton>
-              <AppButton v-if="question" size="small" @click="emit('openQuestion', question)">去试题诊断看这题</AppButton>
-              <FindingExamples v-if="question && topicExamples.length" :key="question" :rows="topicExamples" />
-              <h3>具体错法</h3>
-              <p v-if="!reasons.length" class="cause-overview__note">暂无具体错法，可从下方名单查看作答。</p>
-              <div v-for="m in reasons" :key="m.reason" class="cause-mani">
-                <button type="button" class="cause-mani__reason" @click="showReason(current, m, $event)">
-                  <QuestionHtmlBlock :text="m.reason" inline wrap />
-                  <span>{{ m.student_count }} 人</span><ChevronRight :size="14" aria-hidden="true" />
-                </button>
-                <small v-if="!question">{{ m.questions.map(q => q.question_id).join('、') }}</small>
-              </div>
-              <h3>涉及学生 · {{ students.length }} 人</h3>
-              <p class="cause-overview__warn">反复出错的学生在前。含学生姓名，请勿直接外发。</p>
-              <div class="stu-line">
-                <button v-for="s in showAllStudents ? students : students.slice(0, 8)" :key="s.student_id"
-                  type="button" class="s" @click="showDetail({ kind: 'student', studentId: s.student_id, themeKey: current.key, questionId: question || undefined }, $event)">
-                  {{ s.student_name }}
-                  <span v-if="s.question_ids.length >= 2" class="badge repeat">本场 {{ s.question_ids.length }} 题</span>
-                  <span v-if="s.earlier.length" class="badge cross">以前也错</span>
-                </button>
-              </div>
-              <AppButton v-if="students.length > 8" variant="disclosure" size="small" :aria-expanded="showAllStudents"
-                @click="showAllStudents = !showAllStudents">{{ showAllStudents ? '收起学生' : `查看其余 ${students.length - 8} 人` }}</AppButton>
-            </template>
+  <div class="cause-overview c4 c4-main">
+    <StatePanel v-if="error" kind="error" title="错因分析读取失败" :description="error" retry-label="重新加载" @retry="refresh" />
+    <StatePanel v-else-if="busy" kind="loading" title="正在核对本场和历次作答" />
+    <template v-else-if="data">
+      <header class="c4-line c4-wrap c4-scope">
+        <AppClassFilter :model-value="scope" :classes="data.classes" all-value="" aria-label="错因分析班级" @update:model-value="emit('update:className', $event ?? '')" />
+        <span>参考 <b>{{ data.total }}</b> 人</span><span>有明确错因 <b>{{ data.known }}</b> 人</span>
+        <label>对比 <select v-model.number="limit" aria-label="对比范围" :title="data.exams.slice(1).map(e => e.name).join('、')">
+          <option :value="3">本册此前 3 场</option><option :value="1">仅上一场</option>
+        </select></label>
+        <button class="push c4-soft" @click="extra = 'missing'">未归因 {{ data.missing }} 条 ›</button>
+        <button class="c4-link" @click="extra = 'help'"><Info :size="15" /> 统计口径</button>
+        <button class="c4-btn" :aria-pressed="expanded" @click="expanded = !expanded; question = ''"><Table2 :size="16" />{{ expanded ? '收起整卷分布' : '整卷分布' }}</button>
+        <button class="c4-btn" :aria-pressed="plan" @click="plan = !plan"><NotebookPen :size="16" />讲评清单 {{ picks.length || '' }}</button>
+      </header>
+      <div v-if="data.warnings.length" class="c4-warning">{{ data.warnings.join(' ') }} <button class="c4-link" @click="refresh">刷新</button></div>
+      <div class="c4-split" :class="{ matrix: expanded }">
+        <section class="c4-card c4-rank">
+          <div class="c4-line c4-wrap c4-tools">
+            <div class="c4-seg"><button :aria-pressed="skilled" @click="choose('skill')">按关键步骤</button>
+              <button :aria-pressed="!skilled" @click="choose('kind')">按失误机制</button></div>
+            <label class="c4-search push"><Search :size="15" /><input v-model="search" type="search" placeholder="搜步骤、错法或题号" aria-label="搜步骤、错法或题号" @input="resetFocus" /></label>
+            <select v-model="filter" aria-label="范围筛选" @change="resetFocus"><option value="all">全部</option>
+              <option v-for="g in filters" :key="g" :value="g" :disabled="!comparable && ['again', 'both', 'better'].includes(g)">{{ cohorts[g] }}</option></select>
           </div>
-        </SheetContent>
-      </Sheet>
+          <div class="c4-line c4-context">
+            <button class="c4-soft" title="查看各场证据" @click="extra = 'help'">{{ scopeLabel(data, axis) }} ›</button>
+            <button v-if="data.methods" class="push warn" @click="extra = 'methods'">解法待核 {{ data.methods }} 条 ›</button>
+          </div>
+          <div v-if="!rows.length" class="c4-empty">
+            <p>{{ search || filter !== 'all' ? '没有匹配的记录' : skilled && data.coverage[0]?.import_only === data.coverage[0]?.items && data.total
+              ? '本场仅导入成绩，暂无过程诊断' : skilled ? '暂无可确认的关键步骤失分或改善记录' : '本场暂无明确的失误机制' }}</p>
+            <button v-if="search || filter !== 'all'" class="c4-link" @click="resetFilters">清除筛选</button>
+            <button v-else-if="skilled && data.kind.length" class="c4-link" @click="choose('kind')">查看失误机制 ›</button>
+            <button v-else class="c4-link" @click="extra = 'missing'">查看未归因记录 ›</button>
+          </div>
+          <div v-else ref="list" class="c4-scroll">
+            <table v-if="expanded" class="c4-grid">
+              <thead><tr><th>{{ skilled ? '关键步骤' : '失误机制' }}</th>
+                <th v-for="q in columns" :key="q">{{ q }}</th><th>合计</th></tr></thead>
+              <tbody><tr v-for="row in rows" :key="row.key" :aria-current="row === active" :data-past="historical(row)">
+                <td><button :title="row.name" @click="choose(axis, row.key)">{{ displayName(row) }}</button></td>
+                <td v-for="q in columns" :key="q"><button v-if="row.cells[q]" :aria-pressed="row === active && question === q"
+                  :style="{ '--heat': Math.round(10 + 88 * row.cells[q]! / maxCell) + '%', color: row.cells[q]! / maxCell > .55 ? 'white' : 'var(--color-text-primary)' }"
+                  :title="row.name + ' · ' + q + ' · ' + row.cells[q] + ' 人'" @click="choose(axis, row.key, q)">{{ row.cells[q] }}</button></td>
+                <td><button :disabled="!row.counts.all" @click="people(row.key, 'all')">{{ row.counts.observed ? row.counts.all : '—' }}</button></td>
+              </tr></tbody>
+            </table>
+            <div v-else :class="{ mechanisms: !skilled }">
+              <div class="c4-row c4-head"><span></span><span>{{ skilled ? '关键步骤' : '失误机制' }} · {{ rows.length }} 项</span>
+                <button v-for="g in sorts" :key="g" :class="{ 'c4-link': sort === g }" @click="reorder(g)">
+                  {{ g === 'all' ? skilled ? '独立失分 / 观测' : '本场涉及' : cohorts[g] }}
+                  <component :is="descending ? ArrowDown : ArrowUp" v-if="sort === g" :size="13" />
+                </button><span></span>
+              </div>
+              <div v-for="(row, index) in rows" :key="row.key" class="c4-row" :aria-current="row === active" :data-past="historical(row)">
+                <small>{{ String(index + 1).padStart(2, '0') }}</small>
+                <button class="c4-name" :title="row.name + ' ' + row.subtitle" @click="choose(axis, row.key)">
+                  <span><b>{{ displayName(row) }}</b><small v-if="row.volume">{{ volume(row.volume) }}</small>
+                    <BookmarkCheck v-if="picks.some(p => p.item[axis] === row.key)" :size="15" /></span>
+                  <small :class="{ good: !row.counts.all && row.counts.better }">{{ caption(row) }}</small>
+                </button>
+                <button v-for="g in sorts" :key="g" :class="{ good: g === 'better' && row.counts[g], warn: g === 'again' && row.counts[g], zero: !row.counts[g] }"
+                  :title="unavailable(row, g) ? (row.counts.observed ? '暂无可比记录' : '本场无有效观测') : cohorts[g]"
+                  :disabled="!row.counts[g]" :aria-label="cohorts[g] + ' · ' + row.name + (unavailable(row, g) ? ' 无可比记录' : ' ' + row.counts[g] + ' 人')" @click="people(row.key, g)">
+                  <template v-if="g === 'all'">
+                    <i class="c4-meter"><i :style="{ width: 100 * row.counts.all / (skilled ? row.counts.observed || 1 : maxCount) + '%' }" /></i>
+                    <b>{{ skilled && !row.counts.observed ? '—' : row.counts.all }}</b><small v-if="skilled && row.counts.observed">/ {{ row.counts.observed }}</small>
+                  </template>
+                  <b v-else>{{ unavailable(row, g) ? '—' : row.counts[g] }}</b>
+                </button>
+                <button :aria-label="'查看' + row.name" @click="choose(axis, row.key)"><ChevronRight :size="15" /></button>
+              </div>
+            </div>
+          </div>
+          <button v-if="past.length" class="c4-past" :aria-expanded="pastOpen" @click="togglePast">
+            <ChevronDown :size="15" />{{ pastOpen ? '收起' : '展开' }}历史失分 · 本场未观测 {{ past.length }} 项
+          </button>
+          <div class="c4-line c4-bottom"><small>{{ expanded ? '点格子查看小问，点行名返回整卷。合计按学生去重。' : '↑ ↓ 换行　W / S 换学生　— 表示无观测或不可比' }}</small>
+            <button class="c4-link push" @click="extra = 'links'">其他关联 ›</button></div>
+        </section>
+        <aside class="c4-card c4-scroll">
+          <CauseFocus v-if="detail && selection && active" :key="axis + active.key" :selection="selection" :row="active" :detail="detail"
+            :exams="data.exams" :question="question" :drill="drill" :picked="picked" :covered="covered" :blocked="blocked"
+            @drill="drill = $event" @filter="question = $event" @pick="pick" @flip="choose(skilled ? 'kind' : 'skill', $event)"
+            @question="openQuestion" @paper="original" @roster="show" />
+          <div v-else class="c4-empty">{{ failed || (active ? '正在读取作答…' : '请在左侧选择一项查看作答') }}
+            <template v-if="failed"><button @click="retry">重试</button><button @click="refresh">刷新统计</button></template></div>
+        </aside>
+      </div>
+      <CauseAgenda v-model:picks="picks" v-model:opened="plan" v-model:preview="preview" :total="data.total" :group="scope"
+        @locate="choose($event.skill ? 'skill' : 'kind', $event.skill || $event.kind, '', $event.id)" />
+      <CauseHistory v-if="roster && selection && detail && active" :selection="selection" :row="active" :detail="detail"
+        :initial="roster.group" :initial-id="roster.id" :base="roster.base" :subset="roster.subset" :title="roster.title"
+        :reading="!!sheet || !!image" :book="data.exams[0]!.order" @close="roster = undefined" @paper="original" @question="openQuestion" @reload="refresh" />
+      <CauseExtras v-if="extra" :mode="extra" :data="data" :ctx="ctx" @close="extra = undefined" @reload="refresh"
+        @go="(key, q) => choose('kind', key, q)" @paper="original" />
+      <AppDialog :open="!!image" title="导入答卷" width="wide" @update:open="image = ''"><img v-if="image" :src="image" alt="导入答卷图像" /></AppDialog>
+      <CauseDetailDrawer v-if="sheet" :target="sheet" :session-id="paperExam" :session-name="paperName" :themes="[]" :class-name="scope" @close="sheet = null" />
     </template>
-    <CauseDetailDrawer v-if="overview" :session-id="overview.session.id" :session-name="overview.session.name" :themes="themes" :target="detailTarget" :class-name="scope" @close="detailTarget = null" @restore-focus="restoreDetailFocus" />
-
+    <StatePanel v-else kind="empty" title="请选择考试" />
   </div>
 </template>
-
-<style src="../../styles/cause-analysis.css" scoped></style>

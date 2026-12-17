@@ -1,0 +1,14 @@
+/* 精修只调整表面与状态，间距、行高、指针命中区域沿用原页面。 */
+:root {
+  --yz-mist: color-mix(in srgb, var(--color-accent-subtle) 55%, var(--color-bg-surface));
+  --yz-wash: linear-gradient(102deg, var(--yz-mist), var(--color-bg-surface) 86%);
+  --yz-edge: color-mix(in srgb, var(--color-accent) 30%, var(--color-bg-surface));
+  --yz-rail: inset 3px 0 var(--color-accent);
+  --yz-panel: 0 1px 2px rgb(38 40 84 / 3%), 0 3px 9px rgb(38 40 84 / 3%);
+  --yz-head: color-mix(in srgb, var(--color-text-primary) 76%, var(--color-accent));
+  --yz-focus: 0 0 0 3px color-mix(in srgb, var(--color-accent) 14%, transparent);
+  --yz-footer-shadow: 0 -3px 12px rgb(36 39 85 / 5%);
+  --yz-canvas: #e9ecf5;
+  --yz-rule: var(--color-border-subtle);
+  --yz-ok: var(--color-teacher);
+}

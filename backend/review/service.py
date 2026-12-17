@@ -6,7 +6,7 @@ import math
 import pickle
 import re
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field, fields
 from operator import attrgetter
@@ -31,6 +31,8 @@ from integration.result_cache import (
     get_or_compute_versioned,
 )
 from backend.question_id_contract import (
+    rubric_scoring_items,
+    rubric_score_map,
     QuestionIdCatalog,
     QuestionIdContractError,
     canonical_parent_id,
@@ -1436,37 +1438,7 @@ def _load_score_map(
     session: dict[str, Any],
     db: GradingRepositoryAccess,
 ) -> dict[str, float]:
-    rubric = _load_review_rubric(session, db)
-    questions = rubric.get("questions") if isinstance(rubric, dict) else []
-    if not isinstance(questions, list):
-        return {}
-
-    return {
-        qid: score for question in questions if isinstance(question, dict)
-        for qid, score in _review_scoring_items(question, include_parent=True)
-    }
-
-
-def _review_scoring_items(question: dict, *, include_parent: bool) -> Iterator[tuple[str, float]]:
-    qid = str(question.get("question_id") or "").strip()
-    parts = question.get("parts")
-    parts = parts if isinstance(parts, list) else []
-    part_scores = [
-        (str(part["part_id"]).strip(), part.get("part_score", 0))
-        for part in parts if isinstance(part, dict) and str(part.get("part_id") or "").strip()
-    ]
-    sole_same = len(parts) == len(part_scores) == 1 and part_scores[0][0] == qid
-    entries = [(pid, score) for pid, score in part_scores if pid != qid]
-    if qid and (include_parent or not part_scores or sole_same):
-        maximum = question.get("max_score", 0)
-        if sole_same and question.get("max_score") is None:
-            maximum = part_scores[0][1]
-        entries.append((qid, maximum))
-    for item_id, maximum in entries:
-        try:
-            yield item_id, float(maximum)
-        except (TypeError, ValueError, OverflowError):
-            continue
+    return rubric_score_map(_load_review_rubric(session, db))
 
 
 def _load_scoring_item_map(
@@ -1495,7 +1467,9 @@ def _load_scoring_item_map(
         question_type = _clean_optional_text(question.get("question_type"))
         if question_type is not None:
             question_type = question_type.lower()
-        for question_id, score in _review_scoring_items(question, include_parent=False):
+        for question_id, score in rubric_scoring_items(question):
+            if score is None:
+                continue
             scores[question_id] = score
             question_type_by_id[question_id] = question_type
     current_id_by_resolved: dict[str, str] = {}
@@ -1561,7 +1535,7 @@ def _review_group_resolver(rubric: dict, catalog: QuestionIdCatalog | None) -> C
             QuestionIdCatalog.from_document({"questions": [question]})
         except QuestionIdContractError:
             continue
-        known.extend(qid for qid, _ in _review_scoring_items(question, include_parent=False))
+        known.extend(qid for qid, _ in rubric_scoring_items(question))
     return lambda raw: resolve_known_question_id(raw, known)
 
 

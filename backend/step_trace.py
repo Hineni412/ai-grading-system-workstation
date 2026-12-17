@@ -2,10 +2,13 @@
 import re
 from collections import Counter, defaultdict
 
-from backend.error_causes import mechanism_of
+from backend.error_causes import ambiguous_transposition, mechanism_of
 from question_bank.taxonomy.key_step_prerequisites import describe, prerequisites
 
 STATES = ("independent", "met", "carried", "blank", "uncertain")
+SUBSTITUTE = "sk_bnu24_math_g8_upper_5_2_201"
+ELIMINATE = "sk_bnu24_math_g8_upper_5_2_202"
+METHODS = {SUBSTITUTE, ELIMINATE}
 
 _MOVE_TERM = "sk_bnu24_math_g7_upper_5_2_202"
 _CLEAR_DENOMINATORS = "sk_bnu24_math_g7_upper_5_2_201"
@@ -32,9 +35,8 @@ def _process_skills(step):
     if _UNCONFIRMED.search(reason) or _UNCONFIRMED.search(brief):
         return
     text = reason + "；" + brief
-    if _MOVE_ERROR.search(text) or (
-        step.get("mechanism") == "符号与变向失误" and re.search(r"移项(?:错误|有误|出错)", text)
-    ):
+    sign_error = step.get("mechanism") == "符号与变向失误" and re.search(r"移项(?:错误|有误|出错)", text)
+    if (_MOVE_ERROR.search(text) or sign_error) and not ambiguous_transposition(text):
         yield _MOVE_TERM
     if _INTEGER_MISSED.search(text) and "去括号" not in text and (
         "去分母" in text or "去分母" in str(step.get("goal") or "")
@@ -42,14 +44,65 @@ def _process_skills(step):
         yield _CLEAR_DENOMINATORS
 
 
+def _checks(step):
+    checks = {}
+    for check in step.get("operation_checks") or ():
+        if not isinstance(check, dict):
+            continue
+        key = check.get("stable_key")
+        if not isinstance(key, str) or not key.startswith("sk_"):
+            continue
+        state = check.get("state")
+        if state not in ("met", "independent", "uncertain", "carried") or checks.get(key, state) != state:
+            state = "uncertain"
+        checks[key] = state
+    return checks
+
+
+def _displaced(key, checks):
+    # 评分目标中的参考解法不能与本次实际使用的另一解法同时获得证据。
+    return key in METHODS and key not in checks and bool(METHODS.intersection(checks))
+
+
+def verified_actions(step):
+    """Only actions evidenced on this scoring step. Never expand a prerequisite."""
+    if step.get("process_unconfirmed") or step.get("state") not in ("met", "independent"):
+        return {}
+    checks = _checks(step)
+    actions = {key: state for key, state in checks.items()
+               if state == "met" or state == "independent" == step["state"]}
+    if step["state"] == "independent":
+        for key in _process_skills(step):
+            if key not in checks:
+                actions[key] = "independent"
+    if step.get("explicit_step") and len(step.get("key_steps", ())) == 1:
+        key = step["key_steps"][0]["key"]
+        # A local execution error cannot also prove failure of its broader goal.
+        if (key not in checks and not _displaced(key, checks) and (key not in PROCESS_ERRORS or step.get("teacher_step")) and
+                (step["state"] == "met" or
+                 (step.get("learning_impact") != "local" and "independent" not in actions.values()))):
+            actions[key] = step["state"]
+    return actions
+
+
+def trace_outcomes(step):
+    """Use one reading of a scored step across the graph, its sources and the portrait."""
+    state = step.get("state")
+    if state not in STATES or (step.get("process_unconfirmed") and state in {"independent", "met"}):
+        return
+    actions = verified_actions(step)
+    checks = _checks(step)
+    for target in step.get("key_steps") or ():
+        key = target["key"]
+        if _displaced(key, checks) or checks.get(key) in {"uncertain", "carried"}:
+            continue
+        yield target, actions.pop(key, state)
+    for key, outcome in actions.items():
+        yield {"key": key, "name": describe(key)[0], "from_process": True}, outcome
+
+
 def trace_targets(step):
-    """仅扩充卡点读数，不改变整题评分要求、题型或掌握度的直接挂接。"""
-    targets = step.get("key_steps") or ()
-    if step.get("state") != "independent" or step.get("process_unconfirmed"):
-        return targets
-    extra = tuple({"key": key, "name": describe(key)[0], "from_process": True}
-                  for key in _process_skills(step) if not any(t["key"] == key for t in targets))
-    return (*targets, *extra) if extra else targets
+    return tuple(target for target, _ in trace_outcomes(step))
 
 
 def observations(diagnoses, student_id):
@@ -61,17 +114,19 @@ def observations(diagnoses, student_id):
                 if state not in STATES:
                     continue
                 sid = str(step["step_id"])
-                targets = trace_targets(step)
-                process = tuple((t["key"], t["name"]) for t in targets if t.get("from_process"))
-                for target in targets:
+                outcomes = list(trace_outcomes(step))
+                process = tuple((t["key"], t["name"]) for t, result in outcomes
+                                if t.get("from_process") and result == "independent")
+                for target, outcome in outcomes:
                     key = target["key"]
                     if key.startswith("sk_"):
                         added = bool(target.get("from_process"))
                         links = diagnosis.supporting.get((qid, sid, key), ())
                         if process and not added:
                             links = (*links, *process)
-                        yield (diagnosis.session_id, str(qid), key, target.get("name") or key, state,
-                               links, mechanism_of(step.get("mechanism")) if state == "independent" else "", added)
+                        yield (diagnosis.session_id, str(qid), key, target.get("name") or key, outcome,
+                               links, mechanism_of(step.get("mechanism")) if outcome == "independent" else "",
+                               added and outcome == "independent")
 
 
 def _buckets(rows, personal):

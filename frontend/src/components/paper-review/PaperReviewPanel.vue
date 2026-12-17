@@ -2,7 +2,8 @@
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import AppButton from '../design-system/AppButton.vue'
-import { paperReviewApi, type PaperReview, type PaperMark } from '../../api/paper-review'
+import type { PaperReview, PaperMark } from '../../api/paper-review'
+import { paperRead } from '../results-center/entry-reads'
 import StatePanel from '../design-system/StatePanel.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import PaperHero from './PaperHero.vue'
@@ -27,7 +28,7 @@ async function load(session: number | null, keepView = false) {
   if (session == null) { loading.value = false; return }
   loading.value = true
   try {
-    const data = await paperReviewApi.get(session, controller.signal)
+    const data = await paperRead.read(controller.signal, session)
     if (current !== request || !alive) return
     review.value = data
     if (cls.value && !Object.hasOwn(data.classes, cls.value)) cls.value = ''

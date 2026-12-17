@@ -822,7 +822,7 @@ def _key_step_type_stats(evidence, volume_id=None):
             question_group["question_ids"].add(qid)
             if state == "independent":
                 bucket["independent"].add(student_id)
-                bucket["fails"].setdefault(student_id, set()).add(qid)
+                bucket["fails"].setdefault(student_id, set()).add((session_id, qid))
     rates_by_type = {
         type_key: {
             key: len(values["independent"]) / len(values["observed"])
@@ -883,6 +883,7 @@ def _key_step_type_stats(evidence, volume_id=None):
     from backend.step_trace import trace
     traces = {sid: items for sid, items in evidence.get("traces", {}).items() if sid in student_ids}
     return TrainingKeyStepTypeStatsResponse(
+        step_mastery={sid: items for sid, items in evidence.get("step_mastery", {}).items() if sid in student_ids},
         types=result, chains=chains, student_stuck_counts=stuck_counts,
         trace=trace(traces, student_names))
 

@@ -185,7 +185,10 @@ async function restoreDefaults(): Promise<void> {
 
 async function changePurpose(purpose: PaperRules['purpose']): Promise<void> {
   if (settings.value.purpose === purpose) return
-  settings.value = { ...settings.value, purpose }
+  const current = settings.value
+  const count = current.question_count === defaultPaperRules(current.purpose).question_count
+    ? defaultPaperRules(purpose).question_count : current.question_count
+  settings.value = { ...current, purpose, question_count: count }
   await saveSettings()
   if (rangeError.value) rulesOpen.value = true
 }

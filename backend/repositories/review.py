@@ -1077,30 +1077,6 @@ class ReviewRepository:
         ).fetchone()
         return dict(row) if row else None
 
-    def update_result_detail(
-        self,
-        detail_id: int,
-        score_awarded: float,
-        deduction_reason: str | None,
-        error_category: str | None = None,
-        error_summary: str | None = None,
-    ) -> None:
-        self.session.connection.execute(
-            """
-            UPDATE session_details
-            SET score_awarded = ?, deduction_reason = ?,
-                error_category = ?, error_summary = ?
-            WHERE id = ?
-            """,
-            (
-                float(score_awarded),
-                deduction_reason,
-                error_category,
-                error_summary,
-                detail_id,
-            ),
-        )
-
     def recalculate_result_score(self, result_id: int) -> None:
         row = self.session.connection.execute(
             """
@@ -1124,63 +1100,6 @@ class ReviewRepository:
             """,
             (float(total), result_id),
         )
-
-    def update_session_detail_scores(
-        self,
-        session_id: int,
-        adjustments: list[dict[str, Any]],
-    ) -> dict[str, int]:
-        if not adjustments:
-            return {"updated_details": 0, "updated_results": 0}
-        detail_ids = [int(item["detail_id"]) for item in adjustments]
-        if len(detail_ids) != len(set(detail_ids)):
-            raise ValueError("同一评分明细不能重复调整。")
-        placeholders = ",".join("?" for _ in detail_ids)
-        rows = self.session.connection.execute(
-            f"""
-            SELECT sd.id AS detail_id, sd.result_id
-            FROM session_details sd
-            JOIN session_results sr ON sr.id = sd.result_id
-            WHERE sr.session_id = ? AND sd.id IN ({placeholders})
-            """,
-            [int(session_id), *detail_ids],
-        ).fetchall()
-        result_by_detail = {
-            int(row["detail_id"]): int(row["result_id"]) for row in rows
-        }
-        missing_ids = [
-            detail_id
-            for detail_id in detail_ids
-            if detail_id not in result_by_detail
-        ]
-        if missing_ids:
-            raise ValueError(f"评分明细不属于当前考试：{missing_ids}")
-
-        for item in adjustments:
-            self.session.connection.execute(
-                """
-                UPDATE session_details
-                SET score_awarded = ?,
-                    ai_score_awarded = CASE
-                        WHEN ai_score_awarded IS NULL
-                          AND (
-                              confidence_score IS NOT NULL
-                              OR deduction_reason IS NOT NULL
-                          )
-                        THEN score_awarded
-                        ELSE ai_score_awarded
-                    END
-                WHERE id = ?
-                """,
-                (float(item["score_awarded"]), int(item["detail_id"])),
-            )
-        result_ids = sorted(set(result_by_detail.values()))
-        for result_id in result_ids:
-            self.recalculate_result_score(result_id)
-        return {
-            "updated_details": len(adjustments),
-            "updated_results": len(result_ids),
-        }
 
     def upsert_annotated_result(
         self,
@@ -1464,43 +1383,6 @@ class ReviewRepositoryGateway:
                 result_id,
                 detail_id,
             )
-
-    def update_result_detail(
-        self,
-        detail_id: int,
-        score_awarded: float,
-        deduction_reason: str | None,
-        error_category: str | None = None,
-        error_summary: str | None = None,
-    ) -> None:
-        with self._sessions.session() as session:
-            with session.transaction():
-                ReviewRepository(session).update_result_detail(
-                    detail_id,
-                    score_awarded,
-                    deduction_reason,
-                    error_category,
-                    error_summary,
-                )
-
-    def recalculate_result_score(self, result_id: int) -> None:
-        with self._sessions.session() as session:
-            with session.transaction():
-                ReviewRepository(session).recalculate_result_score(result_id)
-
-    def update_session_detail_scores(
-        self,
-        session_id: int,
-        adjustments: list[dict[str, Any]],
-    ) -> dict[str, int]:
-        if not adjustments:
-            return {"updated_details": 0, "updated_results": 0}
-        with self._sessions.session() as session:
-            with session.transaction():
-                return ReviewRepository(session).update_session_detail_scores(
-                    session_id,
-                    adjustments,
-                )
 
     def upsert_annotated_result(
         self,

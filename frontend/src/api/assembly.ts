@@ -54,7 +54,10 @@ export interface AssemblyContext {
   target_kind?: 'skill' | 'type' | 'knowledge' | 'mixed'
   sources: Record<string, { key: string; label: string; skill_keys: string[]; original?: boolean }>
 }
-export const defaultPaperRules = (): PaperRules => ({ purpose: 'handout', question_count: 10, difficulty_max: 8, max_questions_per_skill: 1, max_written_questions: 2, recent_activity_count: 3 })
+export const defaultPaperRules = (purpose: PaperRules['purpose'] = 'handout'): PaperRules => ({
+  purpose, question_count: purpose === 'handout' ? 20 : 10, difficulty_max: 8,
+  max_questions_per_skill: 1, max_written_questions: 2, recent_activity_count: 3,
+})
 export function createTrainingFromAssembly(body: { class_ids: string[]; draft_revision: string; rules: PaperRules }): Promise<{ draft_id: string }> {
   return apiClient.request('/api/training/personalized-drafts/from-assembly', { method: 'POST', body, timeoutMs: 120_000,
     decode: value => { if (!isRecord(value) || !isRevision(value.draft_id)) throw new Error('Invalid training draft'); return { draft_id: value.draft_id } },
@@ -439,7 +442,11 @@ export function decodeAssemblyDraft(value: unknown): AssemblyDraft {
   ) {
     throw new Error('Invalid assembly draft')
   }
-  return value as unknown as AssemblyDraft
+  const draft = value as unknown as AssemblyDraft
+  // 旧版布尔开关对应当时的 10 题讲义，和服务端 legacy_rules 保持一致。
+  return draft.practice_rules === true
+    ? { ...draft, practice_rules: { ...defaultPaperRules(), question_count: 10 } }
+    : draft
 }
 
 function isAssemblyQuestion(value: unknown): value is AssemblyQuestion {
@@ -667,10 +674,33 @@ export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & {
   })
 }
 
-export function fetchAssemblyCandidates(body: AssemblyAssistantRequest, signal?: AbortSignal, onRefreshing?: (refreshing: boolean) => void): Promise<AssemblyAssistantResult> {
-  return apiClient.request('/api/question-assembly/assistant/candidates', {
-    method: 'POST', readOnly: true, body, decode: decodeAssemblyAssistant, signal, timeoutMs: 120_000,
+export type AssemblySelection = Pick<AssemblyAssistantRequest, 'target_keys' | 'source_exam_item'>
+
+export function fetchAssemblyCandidatePages(
+  request: AssemblyAssistantRequest, selections: AssemblySelection[], previewCount: number,
+  signal: AbortSignal, onRefreshing: (refreshing: boolean) => void,
+): Promise<{ pages: AssemblyAssistantResult[]; previews: AssemblyQuestionList }> {
+  return apiClient.request('/api/question-assembly/assistant/candidate-pages', {
+    method: 'POST', readOnly: true, signal, timeoutMs: 120_000,
+    body: { ...request, target_keys: undefined, source_exam_item: undefined, selections, preview_count: previewCount },
     onResponseHeaders: refreshHeaderHandler(onRefreshing),
+    decode: value => {
+      if (!isRecord(value) || !Array.isArray(value.pages) || value.pages.length !== selections.length) {
+        throw new Error('Invalid candidate pages')
+      }
+      const pages = value.pages.map((raw, i) => {
+        const page = decodeAssemblyAssistant(raw)
+        const selection = selections[i]!
+        const source = selection.source_exam_item
+        if (page.source_match?.session_id !== source?.session_id || page.source_match?.question_id !== source?.question_id
+          || page.selected_target_keys.some(key => selection.target_keys && !selection.target_keys.includes(key))) {
+          throw new Error('Candidate page does not match selection')
+        }
+        return page
+      })
+      const previews = decodeAssemblyQuestionList(value.previews)
+      return { pages, previews }
+    },
   })
 }
 

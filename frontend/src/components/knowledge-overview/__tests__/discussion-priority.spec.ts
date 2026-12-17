@@ -46,8 +46,8 @@ describe('优先讲评', () => {
     expect(nodeMastery(common)).toBeCloseTo(.65)
     expect(focusScore(common)).toBeCloseTo((1 + .45) / 4 * (1 + 2 * (.754 - .65)) * 1.175)
     expect([hard, common].sort(compareFocusNodes)).toEqual([common, hard])
-    expect(discussionPriority(1 + .45, 4, 3.8, .65, 3)).toBeCloseTo(focusScore(common))
-    expect(discussionPriority(0, 0, 4, null, 0)).toBe(0)
+    expect(discussionPriority({ weak: 1, unsteady: 1 }, 4, 3.8, .65, 3)).toBeCloseTo(focusScore(common))
+    expect(discussionPriority(undefined, 0, 4, null, 0)).toBe(0)
     const countsForClass = { attempted_loss_student_count: 17, avoidable_loss_count: 8, max_fit_count: 12 }
     expect(targetCounts(countsForClass)).toEqual([17, 8, 12])
     expect(targetCounts()).toEqual(['—', '—', '—'])
@@ -114,7 +114,8 @@ describe('优先讲评', () => {
     expect(referenceDifficulty(legacy)).toBe(4)
     expect(referenceDifficulty({ ...legacy, students: [{ ...legacy.students[0]!, reference_difficulty: 5.2 }] })).toBe(5.2)
     expect(priorityFocusCounts(legacy)).toBeUndefined()
-    expect(focusScore(legacy)).toBeCloseTo(1 / 2 * (1 + 2 * (.73 - .5)))
+    expect(focusScore(legacy)).toBe(0)
+    expect(focusScore(legacy, { legacy: { weak: 1, unsteady: 1 } })).toBeCloseTo(1.45 / 2 * (1 + 2 * (.73 - .5)))
     const low = { ...rankedStudent('1', .2, .35, 'support'), standing: { semester: null, recent: null } }
     const high = { ...low, student_id: '2', score_rate: .84 }
     expect(sortStudentChips(legacy.students, new Map([['1', low], ['2', high]]), new Map())

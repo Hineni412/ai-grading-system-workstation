@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from question_bank.parsers.type_detector import SourceQuestionTask
 
 from question_bank.solution_evidence.contracts import _reject_score_fields
+from question_bank.solution_evidence.result_rules import repeats_choice, repeats_numeric_equivalence
 
 _ROOT_FIELDS = {
     "schema_version",
@@ -296,6 +297,8 @@ def normalize_model_solution_evidence(
         if mode not in {"exact_objective", "short_answer_points"} and not points:
             raise ValueError(f"第 {part_index} 个小问没有返回判定点，不能根据答案自动编造步骤")
 
+    if len(parts) == 1 and not requires_review:
+        _omit_redundant_result_rules(parts[0], response_shape if response_shape != "unknown" else question_type)
     _regenerate_identities_and_dependencies(parts, notes=notes)
     if schema_version == "question-solution-evidence-v1":
         _preserve_v1_point_shape(parts)
@@ -313,6 +316,24 @@ def normalize_model_solution_evidence(
         notes=tuple(dict.fromkeys(notes)),
         requires_review=requires_review,
     )
+
+
+def _omit_redundant_result_rules(part: dict[str, Any], shape: str) -> None:
+    points = part["evidence_points"]
+    answer = part["canonical_answer"]
+    if (part["response_mode"] != "exact_objective" or not answer or len(points) != 1
+            or points[0].get("answer_kind") == "conditions"):
+        return
+    point = points[0]
+    if shape == "single_choice" and not set(part["accepted_forms"]).difference({answer}):
+        point["equivalent_rules"] = [rule for rule in point["equivalent_rules"] if not repeats_choice(rule, answer)]
+        point["counterexamples"] = [
+            rule for rule in point["counterexamples"] if not repeats_choice(rule, answer, excluded=True)
+        ]
+    elif shape in {"single_blank", "fill_blank"}:
+        point["equivalent_rules"] = [
+            rule for rule in point["equivalent_rules"] if rule != answer and not repeats_numeric_equivalence(rule, answer)
+        ]
 
 
 def _source_task_label(value: object) -> str:

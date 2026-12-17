@@ -19,13 +19,14 @@ export function restoreOverlayFocus(event: Event, opener: HTMLElement | null) {
 }
 
 // 翻页或换对象时只提示正文已更新，保留输入焦点、滚动容器和组件实例。
+const contentChanges = new WeakMap<HTMLElement, Animation>()
 export const vContentChange: FunctionDirective<HTMLElement> = (element, { value, oldValue }) => {
   if (value === oldValue || oldValue === undefined || !element.animate
     || !window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return
-  element.getAnimations().find(animation => animation.id === 'content-change')?.cancel()
-  const duration = parseFloat(getComputedStyle(element).getPropertyValue('--duration-fast'))
+  contentChanges.get(element)?.cancel()
+  const duration = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--duration-fast'))
   if (!(duration > 0)) return
-  element.animate([{ opacity: 0.65 }, { opacity: 1 }], { id: 'content-change', duration, easing: 'ease-out' })
+  contentChanges.set(element, element.animate([{ opacity: 0.92 }, { opacity: 1 }], { id: 'content-change', duration, easing: 'ease-out' }))
 }
 
 // 指示线挂在当前页签上，窗口、文字或栏宽改变时由页签直接定位。
@@ -39,8 +40,9 @@ export function positionTabIndicator(bar: HTMLElement, previous?: DOMRect) {
   line.style.transition = 'none'
   line.style.transform = ''
   tab.append(line)
-  const to = tab.getBoundingClientRect()
-  if (from?.width && to.width && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+  if (from?.width && window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) {
+    const to = tab.getBoundingClientRect()
+    if (!to.width) { line.style.transition = ''; return }
     line.style.transform = `translateX(${from.left - to.left}px) scaleX(${from.width / to.width})`
     // 提交起点后只过渡装饰线，连续改选从屏幕上当前的位置接续。
     line.getBoundingClientRect()
@@ -50,7 +52,9 @@ export function positionTabIndicator(bar: HTMLElement, previous?: DOMRect) {
 }
 
 export const vTabIndicator: FunctionDirective<HTMLElement, string> = (bar, { value, oldValue }) => {
-  if (value !== oldValue) positionTabIndicator(bar)
+  if (value === oldValue) return
+  if (oldValue === undefined) positionTabIndicator(bar)
+  else requestAnimationFrame(() => { if (bar.isConnected) positionTabIndicator(bar) })
 }
 
 // 小数难度归入最近的整数档（半上取整）：6.4→6、6.5→7、7.5→8、10.0→10。

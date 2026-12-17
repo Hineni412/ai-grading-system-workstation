@@ -10,7 +10,7 @@ export type StatusTone =
 </script>
 
 <script setup lang="ts">
-import { Tag } from 'tdesign-vue-next'
+import Tag from 'tdesign-vue-next/es/tag'
 import { computed } from 'vue'
 
 const props = defineProps<{

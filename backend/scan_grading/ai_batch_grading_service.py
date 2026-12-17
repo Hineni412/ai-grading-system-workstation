@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import re
+import time
 from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
@@ -17,8 +18,10 @@ from backend.scan_grading.ai_grader import (
     _without_legacy_knowledge_fields,
 )
 from backend.scan_grading.answer_normalizer import SCORE_BAIT_REVIEW_REASON, grading_item_bait_status
-from backend.scan_grading.answer_key_utils import answer_forms_for_question, answer_material_without_scores
-from backend.scan_grading.compact_grading_prompt import CompactPlan, compact_material, compact_plan, retain_operations
+from backend.scan_grading.answer_key_utils import answer_forms_for_question, answer_material_without_scores, rubric_for_prompt
+from backend.scan_grading.compact_grading_prompt import CompactPlan, compact_material, compact_plan, operation_plan as build_operation_plan
+from backend.scan_grading.operation_evidence import retain_operations
+from question_bank.taxonomy.key_step_matching import StepIndex
 from backend.domain_models import ExamPaperGroup, GradingResult, QuestionGradingDetail
 from backend.equation_policy import part_policy
 from backend.scan_grading.equation_checks import (
@@ -34,7 +37,7 @@ from backend.scan_grading.objective_batch_recognition_service import (
     run_until_paused,
     wait_to_send_grading_request,
 )
-from backend.question_id_contract import canonical_parent_id, question_id_coordinates
+from backend.question_id_contract import canonical_parent_id, question_id_coordinates, rubric_question_maximum, rubric_scoring_items
 from backend.scan_grading.scoring_prompt_rules import MAJOR_GRADING_RULES, major_response_format
 from backend.scan_grading.solution_answer_guard import (
     answer_location_metadata,
@@ -46,15 +49,17 @@ from backend.scan_grading.solution_answer_guard import (
     final_simplification_deduction,
     integer_business_score,
     normalize_candidate_scores,
+    part_requires_process,
     response_mode_requires_process,
     rubric_question_meta,
+    reasoning_conflicts,
     rubric_response_mode,
     rubric_scoring_unit_steps,
     uncertain_step_ids,
     validate_step_assessments,
 )
 from backend.llm.usage import usage_fields
-from backend.llm.errors import LLMRequestDeferred
+from backend.llm.errors import AwaitingAgentReply, LLMRequestDeferred
 from backend.llm.llm_client import LLMClient
 
 OBJECTIVE_TYPES = NON_SUBJECTIVE_GRADING_TYPES
@@ -72,6 +77,10 @@ def _without_embedded_image_data(value: Any) -> Any:
     return value
 
 
+# API 与外部 Agent 发起的正式批改共用此开关，已保存的成绩不依赖它。
+USE_COMPACT_GRADING = True
+
+
 @dataclass(frozen=True)
 class PaperEntry:
     paper_key: str
@@ -86,7 +95,7 @@ class MajorQuestionSpec:
     detail_question_ids: list[str]
     rubric: dict[str, Any]
     answer_key: dict[str, Any]
-    max_score: float
+    max_score: float | None
 
 
 @dataclass(frozen=True)
@@ -120,6 +129,8 @@ def run_ai_batch_grading(
     target_questions_by_student: Mapping[Any, Sequence[str] | set[str]] | None = None,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     should_pause: Callable[[], bool] | None = None,
+    step_index: StepIndex | None = None,
+    comparison_observer: Callable | None = None,
 ) -> AIBatchRunResult:
     entries = build_paper_entries(paper_groups)
     specs = build_major_question_specs(rubric, answer_key)
@@ -146,6 +157,7 @@ def run_ai_batch_grading(
             skipped_questions_by_student=skipped_questions_by_student,
             target_questions_by_student=target_questions_by_student,
             should_pause=should_pause,
+            **({"comparison_observer": comparison_observer} if comparison_observer else {}),
         )
         deferred_questions.update(objective_run.deferred_questions)
         for paper_key, details in objective_run.details_by_paper_key.items():
@@ -197,7 +209,7 @@ def run_ai_batch_grading(
             major_tasks.append(
                 (
                     spec,
-                    batch_index,
+                    batch_entries[0].group.request_position or batch_index,
                     batch_entries,
                     targets_by_paper_key,
                 )
@@ -246,6 +258,9 @@ def run_ai_batch_grading(
                     rate_limiter=rate_limiter,
                     question_tag_context=question_tag_context,
                     target_detail_question_ids_by_paper_key=targets_by_paper_key,
+                    compact_prompt=USE_COMPACT_GRADING,
+                    **({"comparison_observer": comparison_observer} if comparison_observer else {}),
+                    step_index=step_index,
                     should_pause=should_pause,
                 )
             except LLMRequestDeferred:
@@ -362,7 +377,7 @@ def build_paper_entries(paper_groups: list[ExamPaperGroup]) -> list[PaperEntry]:
     for index, group in enumerate(paper_groups, start=1):
         student_part = group.student_id if group.student_id is not None else "unknown"
         source_part = _safe_path_part(group.source_label or group.front_image.name)
-        paper_key = f"paper_{index:03d}_student_{student_part}_{source_part}"
+        paper_key = f"paper_{group.request_position or index:03d}_student_{student_part}_{source_part}"
         entries.append(
             PaperEntry(
                 paper_key=paper_key,
@@ -390,14 +405,14 @@ def build_major_question_specs(rubric: dict[str, Any], answer_key: dict[str, Any
         qtype = str(question.get("question_type") or "").strip()
         if qtype in OBJECTIVE_TYPES:
             continue
-        detail_ids = _detail_question_ids(question)
+        detail_ids = [item_id for item_id, _ in rubric_scoring_items(question)]
         result.append(
             MajorQuestionSpec(
                 question_id=qid,
                 detail_question_ids=detail_ids,
                 rubric=dict(question),
                 answer_key=dict(answer_questions.get(qid) or {}),
-                max_score=_question_max_score(question),
+                max_score=rubric_question_maximum(question),
             )
         )
     return result
@@ -732,6 +747,11 @@ def _scaled_int_bbox(bbox: Mapping[str, Any], scale: float) -> dict[str, int]:
     }
 
 
+def _request_step_actions(rubric, qid):
+    # 作图不要求文字推导，仍可独立核对作弧、交点和成图。
+    return rubric_response_mode(rubric, qid) == "visual_construction" or part_requires_process(rubric, qid)
+
+
 def grade_major_question_batch(
     *,
     session_id: int | str,
@@ -753,6 +773,9 @@ def grade_major_question_batch(
     validation_retry_limit: int = 1,
     should_pause: Callable[[], bool] | None = None,
     compact_prompt: bool = False,
+    request_ops: bool = True,
+    step_index: StepIndex | None = None,
+    comparison_observer: Callable | None = None,
 ) -> dict[str, Any]:
     atlas_builder = builder or FullPageEvidenceBuilder()
     atlas = atlas_builder.build(
@@ -773,8 +796,16 @@ def grade_major_question_batch(
         spec.rubric.get("question_image_base64"), rubric_images_dir, f"{spec.question_id}_stem",
     )
 
-    plan = compact_plan(spec, question_tag_context) if compact_prompt else None
-    operation_keys = plan.operations if plan else ()
+    plan = None
+    if compact_prompt:
+        targets = {q for item in atlas["manifest"].get("items", ())
+                   for q in (item.get("target_detail_question_ids") or spec.detail_question_ids)}
+        request_ops = request_ops and any(_request_step_actions(spec.rubric, q) for q in targets)
+        try:
+            plan = compact_plan(spec, question_tag_context, index=step_index, with_ops=request_ops)
+        except (ValueError, OSError, TypeError, KeyError, AttributeError):
+            # 本地词表不可用时先回到完整请求。此处尚未发送任何图片。
+            plan = None
     system_prompt, static_prompt, dynamic_prompt = build_ai_major_prompt(
         spec,
         atlas["manifest"],
@@ -796,6 +827,9 @@ def grade_major_question_batch(
         current["image_count"] = img_count
         current["effective_uncached_tokens"] = (current.get("total_tokens") or 0) - (current.get("cached_tokens") or 0)
         usage_attempts.append(current)
+        if comparison_observer:
+            comparison_observer(completion, kwargs, started, spec.detail_question_ids,
+                                static_images + dynamic_images, "compact" if plan else "full")
 
     image_bytes = atlas["atlas_bytes"]
 
@@ -821,10 +855,14 @@ def grade_major_question_batch(
 
     response_format = major_response_format(
         with_equations=uses_checks(spec), with_verification=uses_verification(spec),
-        compact=compact_prompt, with_ops=bool(operation_keys),
+        compact=plan is not None, with_ops=plan is not None and request_ops,
     )
 
+    started = 0.0
+
     def _call_model(prompt_text: str) -> dict[str, Any]:
+        nonlocal started
+        started = time.monotonic()
         if should_pause is not None and should_pause():
             raise LLMRequestDeferred()
         if callable(json_from_images_once):
@@ -872,7 +910,8 @@ def grade_major_question_batch(
         spec,
         min_confidence=min_confidence,
         question_tag_context=question_tag_context,
-        operation_keys=operation_keys,
+        operation_plan=plan,
+        step_index=step_index,
     )
     # 成绩契约错误保留为失败，由教师决定后续操作，不能自动追加模型费用。
     if failed and validation_retry_limit > 0 and not any(
@@ -880,6 +919,8 @@ def grade_major_question_batch(
     ):
         try:
             retry_response = _call_model(dynamic_prompt + _validation_retry_hint(failed, spec))
+        except AwaitingAgentReply:
+            raise
         except LLMRequestDeferred:
             # This question has already been sent. Keep the first attempt's result.
             pass
@@ -890,7 +931,8 @@ def grade_major_question_batch(
                 spec,
                 min_confidence=min_confidence,
                 question_tag_context=question_tag_context,
-                operation_keys=operation_keys,
+                operation_plan=plan,
+                step_index=step_index,
             )
             accepted, failed = _merge_validation_attempts(
                 (accepted, failed),
@@ -995,7 +1037,7 @@ def build_ai_major_prompt(
         "question_id": spec.question_id,
         "detail_question_ids": detail_ids,
         "rubric": _without_legacy_knowledge_fields(
-            _without_embedded_image_data(spec.rubric)
+            _without_embedded_image_data(rubric_for_prompt(spec.rubric))
         ),
         "answer_key": _without_legacy_knowledge_fields(
             _without_embedded_image_data(answer_material_without_scores(spec.answer_key))
@@ -1147,8 +1189,15 @@ def validate_ai_major_response(
     *,
     min_confidence: float = 80.0,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    operation_keys: tuple[str, ...] = (),
+    operation_plan: CompactPlan | None = None,
+    step_index: StepIndex | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    # Shared by the normal batch and assistant import. No change to the model request.
+    if operation_plan is None:
+        try:
+            operation_plan = build_operation_plan(spec, question_tag_context, index=step_index)
+        except (ValueError, OSError, TypeError, KeyError, AttributeError):
+            operation_plan = None
     expected = {str(item.get("paper_key")): item for item in manifest.get("items", [])}
     all_detail_qids = list(spec.detail_question_ids or [spec.question_id])
     all_allowed_normalized_qids = {
@@ -1254,7 +1303,7 @@ def validate_ai_major_response(
                 spec=spec,
                 manifest=manifest,
                 question_tag_context=question_tag_context,
-                operation_keys=operation_keys,
+                operation_plan=operation_plan,
             )
             if reason:
                 if not item_failed_reason:
@@ -1315,7 +1364,7 @@ def _detail_from_ai_item(
     spec: MajorQuestionSpec | None = None,
     manifest: dict[str, Any] | None = None,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
-    operation_keys: tuple[str, ...] = (),
+    operation_plan: CompactPlan | None = None,
 ) -> tuple[QuestionGradingDetail | None, str, dict[str, Any] | None]:
     if not isinstance(detail, dict):
         return None, "invalid_detail", None
@@ -1494,6 +1543,8 @@ def _detail_from_ai_item(
         candidate["score"] for candidate in normalize_candidate_scores(detail.get("candidate_scores"))
         if "score" in candidate and (full_score is None or candidate["score"] <= full_score)
     }
+    if spec and not (blank_or_no_work or prompt_injection_seen or smudge_conflict):
+        scoring_conflicts.extend(reasoning_conflicts(spec.rubric, qid, normalized_assessments))
     if len(candidate_values) > 1:
         scoring_conflicts.append("模型给出不同候选分，需要核对作答读法或给分依据")
     if presentation_deduction and format_issue != "missing_braces" and any(
@@ -1588,9 +1639,18 @@ def _detail_from_ai_item(
         has_ink_box="answer_evidence_box" in detail_metadata,
     ))
     detail_metadata["needs_human_review"] = bool(needs_review or step_assessments_error or detail.get("score_contract_error"))
-    if (operation_keys and normalized_assessments and has_work and not detail_metadata["needs_human_review"]
+    if (operation_plan and normalized_assessments and has_work and not detail_metadata["needs_human_review"]
             and not detail_metadata["answer_only_correct"]):
-        retain_operations(normalized_assessments, original_steps, operation_keys)
+        try:
+            # A diagnosis failure must never invalidate an accepted score or trigger a retry.
+            annotated = [dict(step) for step in normalized_assessments]
+            # 只判结果的小问不采信模型列出的过程。但若所求结果本身就是关系式，
+            # 沿用原有的本地笔迹核对，不能丢掉学生直接写出的建模证据。
+            retain_operations(annotated, original_steps, operation_plan,
+                              accept_ops=bool(spec and _request_step_actions(spec.rubric, qid)))
+            detail_metadata["step_assessments"] = annotated
+        except (ArithmeticError, ValueError, TypeError, KeyError, AttributeError, IndexError):
+            pass
     if not has_work or clear_errors or detail_metadata["needs_human_review"]:
         for step in detail_metadata["step_assessments"]:
             if isinstance(step, dict):
@@ -1771,39 +1831,13 @@ def _source_image_path(group: ExamPaperGroup, page: str) -> Path:
     return Path(group.enhanced_front_image or group.front_image)
 
 
-def _detail_question_ids(question: dict[str, Any]) -> list[str]:
-    parts = question.get("parts")
-    if isinstance(parts, list) and parts:
-        return [str(part.get("part_id") or "").strip() for part in parts if isinstance(part, dict) and str(part.get("part_id") or "").strip()]
-    return [str(question.get("question_id") or "").strip()]
-
-
-def _question_max_score(question: dict[str, Any]) -> float:
-    score = _float_value(question.get("max_score") or question.get("score"), None)
-    if score is not None:
-        return score
-    parts = question.get("parts")
-    if isinstance(parts, list):
-        return sum(_float_value(part.get("part_score") or part.get("score") or part.get("max_score"), 0.0) for part in parts if isinstance(part, dict))
-    return 100.0
-
-
 def _detail_full_score(spec: MajorQuestionSpec, question_id: str) -> float | None:
     normalized_id = normalize_sub_question_id(question_id)
-    parts = spec.rubric.get("parts")
-    if isinstance(parts, list):
-        for part in parts:
-            if not isinstance(part, dict):
-                continue
-            part_id = str(part.get("part_id") or part.get("question_id") or "").strip()
-            if normalize_sub_question_id(part_id) != normalized_id:
-                continue
-            return _float_value(
-                part.get("part_score") or part.get("score") or part.get("max_score"),
-                None,
-            )
     if normalize_sub_question_id(spec.question_id) == normalized_id:
-        return float(spec.max_score)
+        return spec.max_score
+    for part_id, maximum in rubric_scoring_items(spec.rubric):
+        if normalize_sub_question_id(part_id) == normalized_id:
+            return maximum
     return None
 
 

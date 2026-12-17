@@ -1,8 +1,9 @@
 import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
+import { readLocalPreference, writeLocalPreference } from '../lib/local-preferences'
 
 import { ApiError } from '../api/errors'
-import { jobApi, subscribeTaskUpdates, type JobResponse, TERMINAL_JOB_STATUSES } from '../api/jobs'
+import { jobApi, JOB_STATUSES, subscribeTaskUpdates, type JobResponse, TERMINAL_JOB_STATUSES } from '../api/jobs'
 
 export const JOB_STORAGE_KEY = 'ai-grading:tracked-jobs:v1'
 
@@ -13,6 +14,7 @@ export interface PersistedJobReference {
   terminal?: true
   readAt?: string
   dismissedAt?: string
+  mutedStatus?: JobResponse['status']
 }
 
 interface JobSyncError {
@@ -33,6 +35,7 @@ function isPersistedReference(value: unknown): value is PersistedJobReference {
     candidate.trackedAt.length > 0 &&
     (candidate.readAt === undefined || (typeof candidate.readAt === 'string' && Number.isFinite(Date.parse(candidate.readAt)))) &&
     (candidate.dismissedAt === undefined || (typeof candidate.dismissedAt === 'string' && Number.isFinite(Date.parse(candidate.dismissedAt)))) &&
+    (candidate.mutedStatus === undefined || JOB_STATUSES.some(status => status === candidate.mutedStatus)) &&
     (candidate.terminal === undefined || candidate.terminal === true)
   )
 }
@@ -86,15 +89,15 @@ export const useJobStore = defineStore('jobs', () => {
   let initializationPromise: Promise<void> | undefined
 
   function persistReferences(): void {
-    if (!references.size) localStorage.removeItem(JOB_STORAGE_KEY)
-    else localStorage.setItem(
+    if (!references.size) writeLocalPreference(JOB_STORAGE_KEY, null)
+    else writeLocalPreference(
       JOB_STORAGE_KEY,
       JSON.stringify([...references.values()].sort((left, right) => left.id - right.id)),
     )
   }
 
   function readReferences(): void {
-    const raw = localStorage.getItem(JOB_STORAGE_KEY)
+    const raw = readLocalPreference(JOB_STORAGE_KEY)
     if (!raw) return
     try {
       const parsed: unknown = JSON.parse(raw)
@@ -102,12 +105,12 @@ export const useJobStore = defineStore('jobs', () => {
       const now = Date.now()
       for (const reference of parsed.filter(isPersistedReference)) {
         if (references.has(reference.id) || (reference.dismissedAt && now - Date.parse(reference.dismissedAt) >= 86_400_000)) continue
-        const { id, jobType, trackedAt, terminal, readAt, dismissedAt } = reference
-        references.set(id, { id, jobType, trackedAt, terminal, readAt, dismissedAt })
+        const { id, jobType, trackedAt, terminal, readAt, dismissedAt, mutedStatus } = reference
+        references.set(id, { id, jobType, trackedAt, terminal, readAt, dismissedAt, mutedStatus })
       }
       persistReferences()
     } catch {
-      localStorage.removeItem(JOB_STORAGE_KEY)
+      writeLocalPreference(JOB_STORAGE_KEY, null)
     }
   }
 
@@ -142,8 +145,10 @@ export const useJobStore = defineStore('jobs', () => {
         window.dispatchEvent(new CustomEvent('api-data-written', { detail: path }))
       }
     }
-    if (terminal !== (reference.terminal === true)) {
-      references.set(id, { ...reference, terminal: terminal ? true : undefined })
+    // 只收起当时的状态。任务恢复或结束后，新的进度和结果仍可见。
+    const changed = reference.mutedStatus !== undefined && reference.mutedStatus !== job.status
+    if (terminal !== (reference.terminal === true) || changed) {
+      references.set(id, { ...reference, terminal: terminal ? true : undefined, mutedStatus: changed ? undefined : reference.mutedStatus })
       persistReferences()
     }
     trackResultJobs(job)
@@ -346,24 +351,14 @@ export const useJobStore = defineStore('jobs', () => {
     if (changed) persistReferences()
   }
 
-  function clearCompleted() {
-    const ids = [...references.values()].filter(ref => ref.terminal && !ref.dismissedAt && jobs.value[ref.id])
-      .map(ref => ref.id)
-    dismiss(ids)
-    // 仅恢复本次隐藏的条目。已经移除、替换或再次隐藏的记录保持后来状态。
-    const hidden = ids.map(id => references.get(id)!)
-    return {
-      count: hidden.length,
-      undo() {
-        let changed = false
-        for (const entry of hidden) {
-          if (references.get(entry.id) !== entry) continue
-          references.set(entry.id, { ...entry, dismissedAt: undefined })
-          changed = true
-        }
-        if (changed) persistReferences()
-      },
+  function setMuted(ids: number[], muted: boolean): void {
+    for (const id of ids) {
+      const reference = references.get(id)
+      const job = jobs.value[id]
+      if (!reference || !job || reference.dismissedAt) continue
+      references.set(id, { ...reference, mutedStatus: muted ? job.status : undefined })
     }
+    persistReferences()
   }
 
   onScopeDispose(() => {
@@ -376,6 +371,6 @@ export const useJobStore = defineStore('jobs', () => {
 
   return {
     jobs, syncErrors, references, announcements, completions,
-    initialize, track, announce, markRead, dismiss, refresh, refreshTracked, cancel, remove, clearCompleted,
+    initialize, track, announce, markRead, dismiss, refresh, refreshTracked, cancel, remove, setMuted,
   }
 })

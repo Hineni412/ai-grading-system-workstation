@@ -17,8 +17,8 @@ from backend.api.routers.jobs import _job_response
 from backend.api.routers.score_import import reject_if_import_session
 from backend.api.routers.sessions import _require_session
 from backend.api.schemas.grading import (
-    AssistantGradingResultRequest,
-    AssistantGradingTaskRequest,
+    AgentBatchRequest,
+    AgentReplyRequest,
     GradingPlanRequest,
     GradingPlanResponse,
     GradingRunCancelRequest,
@@ -107,51 +107,51 @@ def _grading_input_error(exc: ScanGradingWorkspaceError) -> ApiError:
     return ApiError(409, "grading_input_not_ready", str(exc))
 
 
-@router.post("/sessions/{session_id}/grading/assistant-task")
-def issue_assistant_grading_task(
+@router.get("/sessions/{session_id}/grading/agent-status")
+def agent_grading_status(
     session_id: int,
-    request: AssistantGradingTaskRequest,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
-    templates_dir: Path = Depends(get_templates_dir),
 ) -> dict:
-    from backend.scan_grading.assistant_grading import prepare_assistant_grading
-
+    # Keep the existing desktop workspace contract stable for installed clients.
     _require_session(db.sessions, session_id)
-    reject_if_import_session(templates_dir, session_id)
-    _require_exam_intake_complete(db, session_id)
+    current = workspace.get_workspace(session_id)
+    return {"run": current["grading_run"], "job": current["grading_job"]}
+
+
+@router.post("/sessions/{session_id}/grading/runs/{run_id}/agent/batch")
+def claim_agent_requests(
+    session_id: int,
+    run_id: int,
+    request: AgentBatchRequest,
+    workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
+) -> dict:
     try:
-        return prepare_assistant_grading(db, workspace, session_id, **request.model_dump())
+        with workspace.agent_queue(session_id, run_id) as queue:
+            return queue.batch(request.limit, request.worker)
     except ScanGradingWorkspaceError as exc:
         raise _grading_input_error(exc) from exc
-    except OriginalPagesCleared as exc:
-        raise ApiError(409, "original_pages_cleared", str(exc)) from exc
-    except (OSError, ValueError) as exc:
-        raise ApiError(422, "assistant_grading_task_unavailable", str(exc)) from exc
+    except (OriginalPagesCleared, OSError, ValueError) as exc:
+        raise ApiError(409, "agent_queue_unavailable", "外部任务不可用，请核对原卷和批改状态。") from exc
 
 
-@router.post("/sessions/{session_id}/grading/assistant-task/{task_id}/submit")
-def accept_assistant_grading_result(
+@router.post("/sessions/{session_id}/grading/runs/{run_id}/agent/{task_id}/reply")
+def receive_agent_reply(
     session_id: int,
+    run_id: int,
     task_id: str,
-    request: AssistantGradingResultRequest,
-    db: GradingRepositoryAccess = Depends(get_grading_db),
+    request: AgentReplyRequest,
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
-    templates_dir: Path = Depends(get_templates_dir),
 ) -> dict:
-    from backend.scan_grading.assistant_grading import submit_assistant_grading
-
-    _require_session(db.sessions, session_id)
-    reject_if_import_session(templates_dir, session_id)
-    _require_exam_intake_complete(db, session_id)
     try:
-        return submit_assistant_grading(db, workspace, session_id, task_id, request.result_json, request.model)
+        with workspace.agent_queue(session_id, run_id) as queue:
+            return queue.receive(task_id, request.result_json, request.model, request.worker)
     except ScanGradingWorkspaceError as exc:
         raise _grading_input_error(exc) from exc
-    except OriginalPagesCleared as exc:
-        raise ApiError(409, "original_pages_cleared", str(exc)) from exc
-    except (OSError, ValueError) as exc:
-        raise ApiError(422, "assistant_grading_result_rejected", str(exc)) from exc
+    except (OriginalPagesCleared, OSError) as exc:
+        raise ApiError(409, "agent_queue_unavailable", "外部任务不可用，请核对原卷和批改状态。") from exc
+    except ValueError as exc:
+        raise ApiError(422, "agent_reply_invalid", str(exc)) from exc
 
 
 @router.post(
@@ -420,6 +420,7 @@ def run_session_grading(
             job = workspace.submit_start(
                 session_id,
                 grading_mode=request.grading_mode,
+                executor=request.executor,
                 upload_revision=request.upload_revision,
                 decision_revision=request.decision_revision,
                 confirm_pending_issues=request.confirm_pending_issues,
@@ -460,6 +461,8 @@ def run_session_grading(
             ) from exc
         return _job_response(job)
 
+    if request.executor == "external_agent":
+        raise ApiError(409, "scan_preflight_required", "外部 Agent 批改需要已预检的扫描批次。")
     if request.resume_run_id is not None:
         from backend.scan_grading.grading_run_store import GradingRunStore
 

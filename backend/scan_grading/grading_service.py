@@ -175,6 +175,17 @@ class GradingService:
             rubric=rubric,
         ).context_by_item()
 
+    def _operation_index(self):
+        if self.question_bank_db_path is None:
+            return None
+        import sqlite3
+        from question_bank.taxonomy.step_observation import release_step_index
+        from question_bank.current_knowledge import CurrentKnowledgeResolver, CurrentKnowledgeUnavailable
+        try:
+            return release_step_index(CurrentKnowledgeResolver.from_active_database(self.question_bank_db_path))
+        except (CurrentKnowledgeUnavailable, sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+            return None
+
     def run_session_grading(
         self,
         session_id: int,
@@ -219,9 +230,19 @@ class GradingService:
         resolved_grading_mode = "ai"
         from backend.scan_grading.paper_assignment import graded_paper_assignments, corrected_scan_decisions
         saved_assignments = graded_paper_assignments(self.db, session_id)
+        from backend.scan_grading.agent_exchange import AgentGradingClient
+
+        external_agent = isinstance(self.llm_client, AgentGradingClient)
         starts_fresh = not failed_only and not supplement_only and resume_run_id is None
         if starts_fresh and any(row["student_id"] is None for row in saved_assignments):
             raise ValueError("本场有待认领或已弃用答卷，原批改资料需保留。可补批其他答卷。")
+        # Older assistant submissions may already have published a subset before the
+        # first formal run. Preserve their result IDs, teacher edits and annotations.
+        retained_students = set()
+        if starts_fresh and (external_agent or saved_assignments):
+            existing = self.results.get_session_results(session_id, include_raw_json=not external_agent)
+            if external_agent or any((row["raw_json"] or {}).get("assistant_task_id") for row in existing):
+                retained_students = {int(row["student_id"]) for row in existing}
         teacher_locks = (
             self.db.reviews.list_teacher_score_locks(
                 session_id,
@@ -277,7 +298,7 @@ class GradingService:
         run: GradingRun | None = None
         config_fingerprint = ""
         run_record_write_failed = False
-        strict_existing_run = resume_run_id is not None or supplement_run_id is not None
+        strict_existing_run = external_agent or resume_run_id is not None or supplement_run_id is not None
 
         def _record_run_write_failure(action: str, exc: BaseException) -> None:
             nonlocal run_record_write_failed
@@ -304,6 +325,7 @@ class GradingService:
                 answer_regions=answer_regions,
                 grading_mode=resolved_grading_mode,
                 grading_model=grading_model or "",
+                external_agent=external_agent,
                 reasoning_effort=getattr(getattr(self.llm_client, "settings", None), "grading_reasoning_effort", None),
             )
             run_store = GradingRunStore(self.db.db_path)
@@ -424,7 +446,7 @@ class GradingService:
         if _cancel_requested():
             yield _finish_run("cancelled")
             return
-        if starts_fresh:
+        if starts_fresh and not retained_students and not external_agent:
             self.db.sessions.clear_session_run_data(session_id)
         if _cancel_requested():
             yield _finish_run("cancelled")
@@ -564,6 +586,11 @@ class GradingService:
                         if _cancel_requested():
                             yield _finish_run("cancelled")
                             return
+                        continue
+
+                    if int(student["id"]) in retained_students:
+                        yield {"event": "paper_skipped", "kind": "existing",
+                               "student_name": group.student_name, "reason": "已有成绩，保留原记录"}
                         continue
 
                     if supplement_only and int(student["id"]) in supplement_student_ids:
@@ -819,6 +846,18 @@ class GradingService:
             yield _finish_run("completed")
             return
 
+        if external_agent:
+            if run is None or any(pid not in batch_run_item_by_paper for pid, _, _ in matched_records):
+                yield _finish_run("failed")
+                raise RuntimeError("批改队列未完整登记，未交付外部 Agent。")
+            try:
+                self.llm_client.bind_run(page_data_root, run, matched_records)
+            except (OSError, ValueError):
+                for pid, _, student_id in matched_records:
+                    _restore_paper(pid, student_id)
+                yield _finish_run("paused")
+                raise
+
         completed = 0
         try:
             objective_completed = 0
@@ -849,6 +888,7 @@ class GradingService:
                     skipped_questions_by_student=skipped_questions_by_student,
                     target_questions_by_student=targets_by_student,
                     question_tag_context=grader.question_tag_context,
+                    step_index=self._operation_index(),
                     should_pause=lambda: _pause_requested() or _cancel_requested(),
                 )
                 # The batch joins its workers before returning. Queue a final
@@ -889,6 +929,8 @@ class GradingService:
                         "message": f"{label}已处理 {processed}/{target} {unit}" if target else f"本次无需{label}",
                     }
                 batch_run = future.result()
+            if external_agent:
+                self.llm_client.finish_round()
             if _cancel_requested():
                 yield _cancel_batch(matched_records)
                 return

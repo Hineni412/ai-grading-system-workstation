@@ -429,6 +429,7 @@ class EquationPolicy(BaseModel):
 class ConfigEditorEditRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    suggested_score: bool = Field(default=False, strict=True)
     row_id: str = Field(min_length=1, max_length=64)
     score: float | None = Field(default=None, allow_inf_nan=False)
     core_goal: str | None = Field(default=None, max_length=20_000)
@@ -598,9 +599,27 @@ class EditorEvidenceResponse(BaseModel):
     operation_id: str | None = None
 
 
+class ScoreNote(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    row_ids: list[str] = Field(min_length=1, max_length=200)
+    anchor: str | None = Field(default=None, max_length=64)
+    text: str = Field(min_length=1, max_length=1500)
+
+
+class ScoreSuggestionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    revision: str = Field(min_length=1, max_length=256)
+    notes: list[ScoreNote] = Field(min_length=1, max_length=60)
+    confirmed: bool
+    request_limit: int = Field(ge=1, le=1)
+
+
 class ConfigEditorRowResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    manual_score: bool = False
     row_id: str
     question_id: str
     part_id: str

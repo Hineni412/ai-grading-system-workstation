@@ -169,9 +169,9 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-ribbon strong { width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 14px; font-weight: 600; margin-bottom: 3px; }
 .ce-ribbon small { font-size: 12px; color: var(--ce-muted); margin-right: 7px; }
 .ce-ribbon button:hover { background: var(--ce-soft); }
-.ce-ribbon button[aria-current=true] { color: var(--ce-blue); background: var(--ce-tint); border-color: #a0b2fc; }
+.ce-ribbon button[aria-current=true] { color: var(--ce-blue); background: var(--ce-tint); border-color: var(--yz-exam-selected-border); }
 .ce-pair { width: 100%; display: flex; align-items: center; gap: 6px; font-size: 13px; line-height: 1.2; }
-.ce-pair > i, .ce-weak > i { flex: 1; display: block; background: #ebeff6; height: 7px; border-radius: 5px; }
+.ce-pair > i, .ce-weak > i { flex: 1; display: block; background: var(--yz-exam-track); height: 7px; border-radius: 5px; }
 .ce-pair > i > i, .ce-weak > i > i { display: block; border-radius: inherit; height: 100%; background: var(--key); }
 .ce-pair b { width: 36px; text-align: right; font-weight: 600; }
 .ce-ribbon .ce-pair { font-size: 12px; }
@@ -213,7 +213,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-bars, .ce-zero { display: grid; gap: 3px; }
 .ce-delta { font-size: 14px; font-weight: 600; color: var(--ce-muted); }
 .ce-delta.up { color: var(--ce-green); }
-.ce-delta.down { color: #ac5a2d; }
+.ce-delta.down { color: var(--yz-exam-warning); }
 .ce-zero { margin-top: 6px; }
 .ce-mix { gap: 4px; line-height: 1.25; font-size: 12px; }
 .ce-mix + .ce-mix { margin-top: 3px; }
@@ -232,11 +232,11 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-weak--action:is(:hover, :focus-visible) { background: var(--color-bg-selected); color: var(--color-accent); }
 .ce-card .ce-head:has(.ce-weak--action) { flex-wrap: wrap; }
 
-.ce-weak > i > i { background: #90a2ce; }
+.ce-weak > i > i { background: var(--yz-exam-chart-peer); }
 .ce-weak b { width: 36px; font-weight: 600; }
 .ce-weak small { min-width: 66px; }
-.ce-row.flagged .ce-weak > i > i, .ce-mark { background: #ea9d40; }
-.ce-row.flagged .ce-weak b, .ce-row .flagged { color: #a65a0c; }
+.ce-row.flagged .ce-weak > i > i, .ce-mark { background: var(--yz-exam-chart-alert); }
+.ce-row.flagged .ce-weak b, .ce-row .flagged { color: var(--yz-exam-alert-ink); }
 
 .ce-skill-note { margin: 7px 0 0; }
 .ce-skill-row { grid-template-columns: minmax(0,1fr) minmax(145px,.9fr) 52px; }
@@ -281,7 +281,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-card .ce-head { gap: 5px; }
 .ce-card .ce-head > h2 { margin-right: 5px; }
 .ce-peer { margin-right: auto; }
-.ce-prep { background: var(--ce-tint); border-color: #dce3ff; color: var(--ce-blue); margin-left: 4px; font-size: 13px; gap: 3px; }
+.ce-prep { background: var(--ce-tint); border-color: var(--yz-exam-selection); color: var(--ce-blue); margin-left: 4px; font-size: 13px; gap: 3px; }
 .ce-card-name { justify-content: space-between; gap: 14px; margin-top: 8px; }
 .ce-card-name h3 { font-size: 16px; font-weight: 600; margin: 0; overflow-wrap: anywhere; }
 .ce-source { color: var(--ce-muted); margin-top: 4px; font-size: 13px; gap: 8px; }
@@ -501,7 +501,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 
 .cep-stage-dot.is-final {
   border: 1px solid var(--cep-final);
-  background: #e7b342;
+  background: var(--yz-exam-flag);
 }
 
 .cep-tier-tabs {
@@ -529,12 +529,12 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 
 .cep-tier-tabs > button.is-mid[aria-pressed='true'] {
   background: var(--cep-tier-mid);
-  color: #fff;
+  color: var(--yz-on-action);
 }
 
 .cep-tier-tabs > button.is-hard[aria-pressed='true'] {
   background: var(--cep-tier-hard);
-  color: #fff;
+  color: var(--yz-on-action);
 }
 
 /* 典型题放大浏览（对话框 portal 到 body，不用 .chapter-exam 前缀）。 */

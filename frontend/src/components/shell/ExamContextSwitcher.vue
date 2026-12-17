@@ -1,8 +1,5 @@
 <script setup lang="ts">
-import { vSelectInput } from '../../lib/utils'
-import { Option as TOption } from 'tdesign-vue-next'
-import TSelect from '../design-system/AppSelect.vue'
-import { computed, inject, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, inject, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ListboxContent,
@@ -24,11 +21,12 @@ import { examStatusLabel, examStatusTone } from '../../lib/session-status'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
 import { useSessionStore } from '../../stores/session'
 import { examPickerKey, useSessionSwitch } from '../../composables/useSessionSwitch'
-import SessionManagementDrawer from '../sessions/SessionManagementDrawer.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 
 type SwitcherMode = 'expanded' | 'rail' | 'drawer'
 
+const SessionManagementDrawer = defineAsyncComponent(() => import('../sessions/SessionManagementDrawer.vue'))
+const CurriculumPicker = defineAsyncComponent(() => import('./CurriculumPicker.vue'))
 const props = defineProps<{ mode?: SwitcherMode }>()
 const emit = defineEmits<{ navigate: []; openChange: [open: boolean] }>()
 
@@ -261,15 +259,7 @@ function onCloseAutoFocus(event: Event): void {
         >
           <div v-if="showCurriculumScope" class="exam-switcher-popover__section">
             <label class="exam-switcher-popover__field-label" for="current-curriculum-volume">教学学期</label>
-            <TSelect v-select-input class="app-select"
-              id="current-curriculum-volume"
-              :value="curriculumScope.selectedVolumeId ?? ''"
-              :disabled="curriculumScope.loadState === 'loading' || curriculumScope.loadState === 'error'"
-              @change="selectCurriculumVolume"
-            >
-              <TOption value="" :label="(knowledgeTraining ? '请选择教学学期' : '未选择（显示全部）')" />
-              <TOption v-for="volume in curriculumScope.volumes" :key="volume.id" :value="volume.id" :label="(volume.label)" />
-            </TSelect>
+            <CurriculumPicker :knowledge-training="knowledgeTraining" @change="selectCurriculumVolume" />
             <FeedbackBanner
               v-if="curriculumScope.loadState === 'error'"
               role="alert"
@@ -305,7 +295,7 @@ function onCloseAutoFocus(event: Event): void {
               highlight-on-hover
               selection-behavior="replace"
             >
-              <div ref="listRoot" class="exam-switcher-popover__search">
+              <div ref="listRoot" class="exam-switcher-popover__search app-input-group">
                 <Search :size="15" :stroke-width="1.8" aria-hidden="true" />
                 <ListboxFilter
                   v-model="searchQuery"
@@ -382,6 +372,6 @@ function onCloseAutoFocus(event: Event): void {
       </PopoverPortal>
     </PopoverRoot>
 
-    <SessionManagementDrawer v-model:open="managementOpen" />
+    <SessionManagementDrawer v-if="managementOpen" v-model:open="managementOpen" />
   </div>
 </template>

@@ -143,7 +143,12 @@ async function addToBasket() {
     }
     await assembly.whenSaved()
     const pending = ids.filter(id => !assembly.draft.basket_ids.includes(id))
-    if (pending.length && !await assembly.addQuestions(pending)) throw new Error(assembly.message || '试卷篮保存失败。')
+    if (pending.length && !await assembly.addQuestions(pending)) {
+      const reason = assembly.message || '试卷篮保存失败。'
+      // 已恢复的规则提示由本页展示，不把本次送题的提示带到别的页面。
+      if (assembly.saveState === 'idle') assembly.message = ''
+      throw new Error(reason)
+    }
     return pending.length
   })
   if (count === null) {

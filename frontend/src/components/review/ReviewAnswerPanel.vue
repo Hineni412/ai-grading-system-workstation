@@ -148,7 +148,10 @@ const rubricState = ref<'loading' | 'ready' | 'error'>('loading')
 let rubricGeneration = 0
 
 const subIndex = computed(() => subQuestionOf(props.questionId)?.index ?? null)
-const currentPartOnly = computed(() => !props.embedded && subIndex.value !== null)
+const expandedQuestion = ref(false)
+const partUnavailable = ref(false)
+const currentPartOnly = computed(() => subIndex.value !== null
+  && (!props.embedded || (props.diagnosis === true && !expandedQuestion.value)))
 const stepCountStates = ['independent', 'carried', 'blank', 'uncertain'] as const
 
 interface AnswerStep {
@@ -208,6 +211,11 @@ async function loadPreview(): Promise<void> {
       { currentPartOnly: currentPartOnly.value },
     )
     if (generation !== previewGeneration) return
+    if (props.embedded && props.diagnosis && currentPartOnly.value && !loaded.text?.trim() && !loaded.rich_content.question_blocks.length) {
+      partUnavailable.value = true
+      expandedQuestion.value = true
+      return
+    }
     previewCache.set(cacheKey, loaded)
     preview.value = loaded
     previewState.value = 'ready'
@@ -232,14 +240,12 @@ async function loadRubric(): Promise<void> {
   }
 }
 
-watch(
-  () => [props.sessionId, props.questionId, currentPartOnly.value],
-  () => {
-    void loadPreview()
-    void loadRubric()
-  },
-  { immediate: true },
-)
+watch([() => props.sessionId, () => props.questionId], () => {
+  expandedQuestion.value = false
+  partUnavailable.value = false
+  void loadRubric()
+}, { immediate: true })
+watch([() => props.sessionId, () => props.questionId, currentPartOnly], loadPreview, { immediate: true })
 </script>
 
 <template>
@@ -273,6 +279,14 @@ watch(
       <section class="review-answer-panel__section review-answer-panel__stem"
         :aria-labelledby="diagnosis ? undefined : 'review-answer-question-title'" :aria-label="diagnosis ? '原题' : undefined">
         <h4 v-if="!diagnosis" id="review-answer-question-title">{{ currentPartOnly ? `第 ${subIndex} 小问题干` : '原题' }}</h4>
+        <div v-else-if="subIndex !== null && !partUnavailable" class="diagnosis-stem-switch">
+          <b>{{ currentPartOnly ? '当前小问' : '整题题面' }}</b>
+          <button type="button" class="app-text-action" :aria-expanded="expandedQuestion"
+            @click="expandedQuestion = !expandedQuestion">
+            {{ currentPartOnly ? '展开整题' : '只看当前小问' }}
+            <component :is="currentPartOnly ? ChevronDown : ChevronUp" :size="15" />
+          </button>
+        </div>
         <div
           v-if="previewState === 'loading'"
           class="review-answer-panel__skeleton"

@@ -144,7 +144,7 @@ class ScanGradingWorkspace:
         replacement_check: Callable[[int], None] | None = None,
         replacement_reset: Callable[[int, str], object] | None = None,
         replacement_clear_links: Callable[[int], object] | None = None,
-        config_fingerprint_resolver: Callable[[int, str], str] | None = None,
+        config_fingerprint_resolver: Callable[..., str] | None = None,
         incomplete_result_counter: Callable[[int], int] | None = None,
         incomplete_item_counter: Callable[[int], int] | None = None,
         max_file_bytes: int = 100 * 1024 * 1024,
@@ -230,6 +230,7 @@ class ScanGradingWorkspace:
         result: dict[str, Any] = {
             "run_id": run.id,
             "mode": run.grading_mode,
+            "executor": run.executor,
             "state": projected_state,
             "outcome": self._job_grading_outcome(latest_job) if projected_state == "completed" else None,
             "counts": counts,
@@ -516,6 +517,7 @@ class ScanGradingWorkspace:
             "failed_only": False,
             "enhance_images": bool(self.batch_enhance_images(session_id)),
             "resume_run_id": run.id,
+            **({"executor": run.executor} if run.executor == "external_agent" else {}),
         }
         return payload
 
@@ -526,6 +528,7 @@ class ScanGradingWorkspace:
             current = self.config_fingerprint_resolver(
                 int(session_id),
                 str(run.grading_mode),
+                **({"external_agent": True} if run.executor == "external_agent" else {}),
             )
         except Exception as exc:
             raise GradingConfigChangedError(
@@ -574,6 +577,7 @@ class ScanGradingWorkspace:
             "failed_only": True,
             "enhance_images": bool(self.batch_enhance_images(session_id)),
             "source_run_id": run.id,
+            **({"executor": run.executor} if run.executor == "external_agent" else {}),
         }
         return payload
 
@@ -605,9 +609,25 @@ class ScanGradingWorkspace:
             "failed_only": False,
             "supplement_only": True,
             "supplement_run_id": run.id,
+            **({"executor": run.executor} if run.executor == "external_agent" else {}),
             "enhance_images": bool(self.batch_enhance_images(session_id)),
         }
         return payload
+
+    @contextmanager
+    def agent_queue(self, session_id: int, run_id: int):
+        from .agent_exchange import AgentQueue
+
+        with self._lock(session_id):
+            self._require_no_replacement(session_id)
+            self._require_original_pages(session_id)
+            run, _ = self._require_run(session_id, run_id)
+            summary = self.get_grading_run(session_id)
+            if (not summary or summary["run_id"] != run.id or run.executor != "external_agent"
+                    or summary["state"] != "paused" or self._active_grading_job(session_id)):
+                raise ScanGradingWorkspaceError("仅当前已暂停的外部 Agent 批改任务可以领取和回填。")
+            self._require_current_config(session_id, run)
+            yield AgentQueue(self.data_root or self.exams_root.parent, run)
 
     def submit_resume(self, session_id: int, run_id: int) -> Any:
         if self.job_manager is None:
@@ -682,39 +702,6 @@ class ScanGradingWorkspace:
             payload["requests_per_minute"] = int(requests_per_minute)
         return payload
 
-    @contextmanager
-    def assistant_grading_inputs(self, session_id: int, *, confirm_pending_issues: bool):
-        """Use the current frozen preflight without opening a model job."""
-        from backend.answer_regions.answer_region_session_lock import get_answer_region_session_lock
-        from backend.config_workspace.locks import session_config_lock
-
-        config_dir = (self.data_root or self.exams_root.parent) / "config" / "uploaded"
-        with (self._lock(session_id), get_answer_region_session_lock(self._session_dir(session_id)),
-              session_config_lock(config_dir, session_id)):
-            manifest = self._load_or_create_manifest(session_id)
-            job = self._grading_job(session_id, str(manifest["batch_id"]))
-            run = GradingRunStore(self.grading_db_path).latest(int(session_id)) if self.grading_db_path else None
-            active = self._active_grading_job(session_id, job)
-            if active or (run and self._run_in_batch(run, manifest) and
-                          self._run_state(run, None, latest_job=job) not in (*FINISHED_RUN_STATES, "cancelled")):
-                raise ScanGradingWorkspaceError("本场已有批改运行，请先结束该运行。")
-            plan, binding, snapshot = self._start_plan(
-                session_id, "ai", manifest, allow_existing_run=True,
-            )
-            if plan["blockers"]:
-                raise ScanGradingBlockedError(plan["blockers"])
-            if plan["counts"]["skipped_papers"] and not confirm_pending_issues:
-                raise PendingScanIssuesError("仍有异常答卷，请先处理或确认跳过。")
-            analysis, identity = snapshot
-            decisions = self._read_decision_state(session_id, analysis, identity, persist=False)
-            yield {
-                **binding,
-                "scan_batch_id": str(manifest["batch_id"]),
-                "upload_revision": int(manifest["revision"]),
-                "analysis_identity": identity,
-                "decision_revision": int(decisions["revision"]),
-            }, analysis, decisions["internal_decisions"]
-
     def preview_plan(self, session_id: int, mode: Literal["ai", "manual"]) -> dict[str, Any]:
         with self._lock(session_id):
             manifest = self._load_or_create_manifest(session_id)
@@ -723,7 +710,7 @@ class ScanGradingWorkspace:
 
     def _start_plan(
         self, session_id: int, mode: Literal["ai", "manual"], manifest: dict[str, Any],
-        *, restore_legacy: bool = False, allow_existing_run: bool = False,
+        *, restore_legacy: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any], tuple[dict[str, Any], str]]:
         from backend.config_workspace.publish import load_editor_config
         from backend.question_id_contract import canonicalize_grading_config_payload
@@ -732,7 +719,7 @@ class ScanGradingWorkspace:
 
         self._require_no_replacement(session_id)
         batch_id = str(manifest["batch_id"])
-        if mode == "ai" and not allow_existing_run:
+        if mode == "ai":
             job = self._grading_job(session_id, batch_id)
             if (self.get_grading_run(session_id, manifest=manifest, latest_job=job) is not None
                     or (job and job.status in {"queued", "running", "paused", "succeeded"})):
@@ -795,6 +782,7 @@ class ScanGradingWorkspace:
         max_workers: int | None,
         requests_per_minute: int | None,
         expected_batch_id: str | None = None,
+        executor: Literal["configured", "external_agent"] = "configured",
     ) -> Any:
         """Validate the current batch and create its only active job atomically."""
         if self.job_manager is None:
@@ -813,6 +801,8 @@ class ScanGradingWorkspace:
                     requests_per_minute=requests_per_minute,
                     expected_batch_id=expected_batch_id,
                 )
+                if executor == "external_agent":
+                    payload["executor"] = executor
                 from backend.jobs.store import GradingSubmissionChangedError
 
                 try:

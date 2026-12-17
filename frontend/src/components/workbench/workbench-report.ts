@@ -23,7 +23,7 @@ export function reportFor(data: ResultsCenterResponse) {
     students: students.filter(s => bandOfRate(studentRate(s)!) === band.id)
       .sort((a, b) => b.current_score - a.current_score),
   }))
-  const groups = combinedGroupMembers(data.questions, students)
+  const groups = combinedGroupMembers(data.questions, data.students)
   const members = combinedMemberMap(groups)
   const ids = data.questions.map(q => q.question_id)
   const rates = questionRatesFor(students, ids)

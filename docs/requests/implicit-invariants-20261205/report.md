@@ -60,7 +60,7 @@
 | E14 | 成立。中断的导入诊断在归档、重新验收前不可作为已确认的学情证据。 | 中断结算按原请求回执分为 `response_saved` 或 `unknown_result`。两个分支同时把 `usable` 置 0，并让涉及的分数核对失效。 [导入诊断状态](../../../backend/score_import/diagnosis_repository.py) |
 | E15 | 成立。已认可的填空分差只覆盖被认可的题组修订。 | 认可事务只在请求修订等于当前修订时写认证值，令 `confirmed_revision=revision`。重新核对条件改变时，修订推进并清空旧认证值。 [填空分差核对](../../../backend/score_import/diagnosis_repository.py) |
 | E16 | 成立。配置绑定成功后，题框刷新另行结算。 | 先准备文件，比较本场旧路径，绑定成功后再调用独立的映射刷新；绑定拒绝时清理本次准备文件。后续刷新失败由专用状态保留已经保存的配置。 [配置发布](../../../backend/config_workspace/publish.py) |
-| E17 | 反例。助手能够替换仍被运行项引用的本场部分成绩。 | 在真实 SQLite 仓储核对旧结果确为缺项、新结果已齐，再用助手提交的保存入口替换。预期结果编号相符，写入仍失败，因为完整替换要删除运行明细外键所引用的旧结果。 [助手提交](../../../backend/scan_grading/assistant_grading.py) · [完整替换](../../../backend/repositories/results.py) · [运行明细外键](../../../migrations/grading/002_add_grading_run_ledger.sql) |
+| E17 | 反例。助手能够替换仍被运行项引用的本场部分成绩。 | 在真实 SQLite 仓储核对旧结果确为缺项、新结果已齐，再用助手提交的保存入口替换。预期结果编号相符，写入仍失败，因为完整替换要删除运行明细外键所引用的旧结果。 当时的独立提交入口现已移除。[完整替换](../../../backend/repositories/results.py) · [运行明细外键](../../../migrations/grading/002_add_grading_run_ledger.sql) |
 
 ## 题库与知识标准
 

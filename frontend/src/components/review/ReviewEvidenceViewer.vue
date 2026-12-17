@@ -20,12 +20,14 @@ import {
   type ViewerPoint,
 } from '../../composables/use-evidence-viewer'
 import PaperMarksLayer from '../results-center/PaperMarksLayer.vue'
-import StepNotes from '../results-center/StepNotes.vue'
+import ReviewStepNotes from './ReviewStepNotes.vue'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
+import StepMarkRail from '../results-center/StepMarkRail.vue'
+import { provideStepFocus, useStepFocus } from '../results-center/step-focus'
 import {
   answerMarksFor,
+  blankCaption,
   buildStepMarks,
-  draftStepsToScoreMap,
   hasAnswerLocation,
   hasStepMarks,
   pageBoxToCropRect,
@@ -35,8 +37,6 @@ import {
 import { loadSessionResults } from '../results-center/session-results-cache'
 import { paperMarks, regionWorkspaceFor, type PaperMark } from '../results-center/student-paper'
 import { loadReviewRubric } from './review-rubric-cache'
-import { reviewDraftKey, useReviewDraftStore } from '../../stores/review-drafts'
-import { useReviewQueueStore } from '../../stores/review-queue'
 
 const props = withDefaults(defineProps<{
   item: ReviewItemLike
@@ -45,7 +45,7 @@ const props = withDefaults(defineProps<{
   source: EvidenceSource
   expandable?: boolean
   marksVersion?: number
-  annotations?: { steps: StepMark[]; cropLayout: CropLayoutSegment[] | null }
+  annotations?: { steps: StepMark[]; cropLayout: CropLayoutSegment[] | null; items: ReviewItemLike[] }
   wasdShortcuts?: boolean
 }>(), { expandable: true, marksVersion: 0 })
 
@@ -66,8 +66,7 @@ const viewer = useEvidenceViewer()
 const canvasElement = ref<HTMLElement | null>(null)
 const isDragging = ref(false)
 const reviewItem = computed(() => resolveReviewItem(props.item))
-const reviewQueue = useReviewQueueStore()
-const draftStore = useReviewDraftStore()
+const focus = props.expandable ? useStepFocus() : provideStepFocus(() => reviewItem.value.review_item_id)
 const stepRubric = ref<ReviewRubricSection | null>(null)
 const stepCropLayout = ref<CropLayoutSegment[] | null>(null)
 
@@ -104,12 +103,7 @@ watch(
 const stepMarks = computed<StepMark[]>(() => {
   if (props.annotations) return props.annotations.steps
   const item = reviewItem.value
-  const draft = draftStore.drafts[reviewDraftKey(item)]
-  return buildStepMarks(
-    item,
-    stepRubric.value,
-    teacherStepsFor(item) ?? draftStepsToScoreMap(draft?.stepScores ?? []),
-  )
+  return buildStepMarks(item, stepRubric.value, teacherStepsFor(item))
 })
 const issues = computed(() => stepMarks.value.filter(mark => mark.tone !== 'success'))
 const cropStepMarks = computed<StepMark[]>(() => {
@@ -123,25 +117,21 @@ const pageStepMarks = computed<StepMark[]>(() => {
   const page: PageRole = viewer.source.value === 'original_back' ? 'back' : 'front'
   return stepMarks.value.filter((m) => m.box?.page === page)
 })
+const grouped = computed(() => props.annotations?.items.map(resolveReviewItem))
+const blanks = computed(() => grouped.value
+  ? grouped.value.map(item => blankCaption(item, item.question_id + ' ')).filter(Boolean)
+  : [blankCaption(reviewItem.value)].filter(Boolean))
 const answerMarks = computed(() => {
-  if (props.annotations) return []
   const source = viewer.source.value
   const view = source === 'crop' ? 'crop' : source === 'original_back' ? 'back' : 'front'
+  if (grouped.value) return grouped.value.flatMap(item =>
+    answerMarksFor(item, null, props.annotations?.cropLayout ?? null, view)
+      .map(mark => ({ ...mark, prefix: item.question_id + ' ' })))
   return answerMarksFor(reviewItem.value, stepRubric.value, stepCropLayout.value, view)
 })
-const stepActiveKey = computed(() => {
-  if (props.annotations) return null
-  const focus = reviewQueue.stepMarkFocus
-  return focus && focus.reviewItemId === reviewItem.value.review_item_id
-    ? focus.stepKey
-    : null
-})
-function onStepHover(key: string | null): void {
-  reviewQueue.setStepMarkHover(reviewItem.value.review_item_id, key)
-}
-function onStepSelect(key: string): void {
-  reviewQueue.setStepMarkClick(reviewItem.value.review_item_id, key)
-}
+watch(viewer.source, focus.reset)
+watch(marksVisible, visible => { if (!visible) focus.reset() })
+watch(focus.pinned, fixed => { if (fixed) marksVisible.value = true })
 
 const mediaUrls = computed<Record<EvidenceSource, string | null>>(() => {
   const item = reviewItem.value
@@ -280,15 +270,17 @@ function pointerPosition(event: PointerEvent): ViewerPoint {
 }
 
 function onPointerDown(event: PointerEvent): void {
+  pointerTravel = 0
   if (
     event.button !== 0 ||
-    (event.target instanceof Element && event.target.closest('button'))
+    (event.target instanceof Element && event.target.closest('button:not(.smp-box)'))
   ) return
   activePointerId = event.pointerId
   lastPointer = pointerPosition(event)
-  pointerTravel = 0
   isDragging.value = true
-  ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  const target = event.target as HTMLElement
+  const capture = target.closest<HTMLElement>('.smp-box') ?? event.currentTarget as HTMLElement
+  capture.setPointerCapture?.(event.pointerId)
 }
 
 function onPointerMove(event: PointerEvent): void {
@@ -424,7 +416,7 @@ onBeforeUnmount(() => {
         @click="emit('expand')"
       />
       <button
-        v-if="isOriginalSource || issues.length || answerMarks.some(mark => mark.tone === 'danger' || mark.tone === 'warning')"
+        v-if="isOriginalSource || stepMarks.length || blanks.length || answerMarks.some(mark => mark.tone !== 'neutral')"
         type="button"
         :aria-pressed="marksVisible"
         :aria-keyshortcuts="wasdShortcuts ? 'M' : undefined"
@@ -446,6 +438,7 @@ onBeforeUnmount(() => {
       @pointerup="stopDragging"
       @pointercancel="stopDragging"
       @lostpointercapture="stopDragging"
+      @click.capture="pointerTravel >= 5 && $event.detail && $event.stopPropagation()"
       @click="expandable !== false && pointerTravel < 5 && emit('expand')"
     >
       <div
@@ -484,10 +477,8 @@ onBeforeUnmount(() => {
               v-if="marksVisible && viewer.loadState.value === 'ready' && (pageStepMarks.length || answerMarks.length)"
               :marks="pageStepMarks"
               :answers="answerMarks"
-              :active-key="stepActiveKey"
-              :interactive="!annotations"
-              @hover="onStepHover"
-              @select="onStepSelect"
+              :scale="viewer.scale.value"
+              :rotation="viewer.rotation.value"
             />
           </Transition>
         </div>
@@ -513,10 +504,8 @@ onBeforeUnmount(() => {
             v-if="marksVisible && viewer.loadState.value === 'ready' && (cropStepMarks.length || answerMarks.length)"
             :marks="cropStepMarks"
             :answers="answerMarks"
-            :active-key="stepActiveKey"
-            :interactive="!annotations"
-            @hover="onStepHover"
-            @select="onStepSelect"
+            :scale="viewer.scale.value"
+            :rotation="viewer.rotation.value"
           />
         </Transition>
       </div>
@@ -530,11 +519,15 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <StepNotes v-if="marksVisible && issues.length" class="viewer-notes" :marks="issues" />
+    <div v-if="marksVisible" class="viewer-notes">
+      <StepMarkRail :blanks="blanks" />
+      <ReviewStepNotes v-if="issues.length" :marks="issues" />
+    </div>
   </section>
 </template>
 
 <style scoped>
+.viewer-notes:not(:has(.grading-note, .mark-rail__blank, .smp-tag)) { display: none; }
 .viewer-notes {
   grid-row: 3;
   max-height: 24vh;

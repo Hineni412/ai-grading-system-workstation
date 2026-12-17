@@ -222,7 +222,7 @@ summary.app-icon-button { list-style: none; }
 .app-button.app-button.app-button[data-variant='primary'],
 .app-icon-button.app-icon-button.app-icon-button[data-variant='primary'] {
   background: var(--color-accent);
-  color: #fff;
+  color: var(--yz-on-action);
   box-shadow: var(--fx-shadow-primary-rest);
 }
 
@@ -338,7 +338,7 @@ button:disabled .app-action-label { color: var(--color-text-muted); }
 
 .app-button.app-button.app-button[data-variant='danger'] {
   background: var(--color-danger);
-  color: #fff;
+  color: var(--yz-on-danger);
 }
 
 .app-button.app-button.app-button[data-variant='danger']:hover:not(:disabled) {
@@ -371,7 +371,7 @@ button:disabled .app-action-label { color: var(--color-text-muted); }
   padding: 0 var(--space-1);
   border-radius: 999px;
   background: var(--color-warning);
-  color: #fff;
+  color: var(--yz-on-action);
   font-size: var(--font-size-caption);
   line-height: 18px;
   text-align: center;
@@ -469,7 +469,7 @@ button:disabled .app-action-label { color: var(--color-text-muted); }
   box-shadow: none;
   transition:
     border-color var(--duration-fast) ease,
-    box-shadow var(--duration-fast) ease;
+    background-color var(--duration-fast) ease;
 }
 
 .app-input.app-input.app-input:not(textarea):not([multiple]) {
@@ -485,14 +485,27 @@ textarea.app-input.app-input.app-input {
   color: var(--color-text-muted);
 }
 
-.app-input.app-input.app-input:focus-visible {
-  border-color: var(--color-accent);
-  outline: 2px solid var(--color-accent);
-  outline-offset: var(--focus-offset);
-  box-shadow: var(--focus-ring);
+/* 输入焦点只占原有边线。组合搜索框和候选框由容器统一显示焦点。 */
+:is(.app-input.app-input.app-input, textarea, select, input):focus:not(:where(
+  [type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color'],
+  [type='button'], [type='submit'], [type='reset'], [type='image'], .t-input__inner, .app-input-group input
+)),
+.app-input-group:focus-within {
+  border-color: var(--field-focus-border);
+  background-color: var(--field-focus-bg);
+  outline: var(--field-focus-outline, none);
+  outline-offset: -1px;
+  box-shadow: none;
 }
 
-.app-input.app-input.app-input[aria-invalid='true'] {
+.app-input-group input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+:is(.app-input.app-input.app-input, input, textarea, select)[aria-invalid='true'] {
+  --field-focus-border: var(--color-danger);
+  --field-focus-bg: color-mix(in srgb, var(--color-danger) 4%, var(--color-bg-surface));
   border-color: var(--color-danger);
 }
 
@@ -774,8 +787,8 @@ h3 {
 .app-heat-table td.is-heat-1 { background: var(--heat-cell-1); }
 .app-heat-table td.is-heat-2 { background: var(--heat-cell-2); }
 .app-heat-table td.is-heat-3 { background: var(--heat-cell-3); font-weight: var(--font-weight-medium); }
-.app-heat-table td.is-heat-4 { background: var(--heat-cell-4); color: #fff; }
-.app-heat-table td.is-heat-5 { background: var(--heat-cell-5); color: #fff; font-weight: var(--font-weight-semibold); }
+.app-heat-table td.is-heat-4 { background: var(--heat-cell-4); color: var(--yz-on-chart); }
+.app-heat-table td.is-heat-5 { background: var(--heat-cell-5); color: var(--yz-on-chart); font-weight: var(--font-weight-semibold); }
 
 .app-heat-table.app-heat-table--compact { border-spacing: 2px; }
 .app-heat-table--compact th,

@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { overviewStats } from './overview-stats'
+import { overviewRead } from './entry-reads'
 import { vSelectInput } from '../../lib/utils'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import TSelect from '../design-system/AppSelect.vue'
 import AppClassFilter from '../design-system/AppClassFilter.vue'
 import StudentSearchInput from '../students/StudentSearchInput.vue'
@@ -29,11 +31,11 @@ import type { CauseLink } from './results-navigation'
 import type { FindingsQuestion } from './overview-findings'
 import {
   OVERVIEW_BANDS,
+  PASS_RATE,
+  EXCELLENT_RATE,
   classDelta,
   classDisplayLabel,
-  classKeysOf,
   classRateGapOf,
-  combinedGroupMembers,
   compareByClassGap,
   compareByRate,
   compareByZeroShare,
@@ -45,10 +47,8 @@ import {
   groupRateFor,
   groupStructureFor,
   lineCrossings,
-  questionRatesFor,
   rankChangeGroups,
   rankChanges,
-  scoreStructureFor,
   subQuestionLabelFor,
   summarizeStudents,
   zeroShareOf,
@@ -77,7 +77,8 @@ const emit = defineEmits<{
 
 const sessionStore = useSessionStore()
 
-const classKeys = computed(() => classKeysOf(props.results.students))
+const stats = computed(() => overviewStats(props.results))
+const classKeys = computed(() => stats.value.classes)
 
 const scope = computed<string | null>({
   get: () => (props.scope !== null && props.scope !== undefined
@@ -88,9 +89,9 @@ const scope = computed<string | null>({
 })
 
 const sortBy = ref<QuestionSort>('rate')
-const analysis = ref<ClassAnalysisResponse | null>(null)
+const analysis = shallowRef<ClassAnalysisResponse | null>(null)
 const analysisState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const mergedAnalysis = ref<ClassAnalysisResponse | null>(null)
+const mergedAnalysis = shallowRef<ClassAnalysisResponse | null>(null)
 
 let loadGeneration = 0
 let shownAnalysisKey: string | null = null
@@ -120,7 +121,9 @@ async function loadScope(
   const analysisKey = `${sessionId}::${apiScope}`
   const generation = ++loadGeneration
   scopeController?.abort()
-  const cached = cachedClassAnalysis(sessionId, apiScope, 'results_overview')
+  const prepared = overviewRead.take(sessionId, apiScope)
+  if (prepared) rememberClassAnalysis(sessionId, apiScope, prepared, 'results_overview')
+  const cached = prepared ?? cachedClassAnalysis(sessionId, apiScope, 'results_overview')
   if (cached) {
     analysis.value = cached
     analysisState.value = 'ready'
@@ -139,12 +142,7 @@ async function loadScope(
   const controller = new AbortController()
   scopeController = controller
   try {
-    const result = await classAnalysisApi.getClassAnalysis(
-      sessionId,
-      controller.signal,
-      apiScope,
-      'results_overview',
-    )
+    const result = await overviewRead.read(controller.signal, sessionId, apiScope)
     if (generation !== loadGeneration || props.sessionId !== sessionId) return
     rememberClassAnalysis(sessionId, apiScope, result, 'results_overview')
     analysis.value = result
@@ -192,11 +190,7 @@ onBeforeUnmount(() => {
   comparisonController?.abort()
 })
 
-const studentsInScope = computed(() => (scope.value === null
-  ? props.results.students
-  : props.results.students.filter(
-    (student) => (student.class_name ?? '') === scope.value,
-  )))
+const studentsInScope = computed(() => stats.value.select(scope.value))
 
 const absentCounts = computed(() => {
   const counts = new Map<string, number>()
@@ -209,9 +203,7 @@ const absentCounts = computed(() => {
 
 const classSummaries = computed<ClassSummary[]>(() => classKeys.value.map(
   (key) => summarizeStudents(
-    props.results.students.filter(
-      (student) => (student.class_name ?? '') === key,
-    ),
+    stats.value.select(key),
     key,
     mergedAnalysis.value ? (absentCounts.value.get(key) ?? 0) : null,
   ),
@@ -234,40 +226,12 @@ const classRows = computed<ClassSummary[]>(() => {
 
 // 合并给分：组条目替代成员题展示；成员明细只出现在满分/零分学生身上，
 // 单独给成员题算得分率会产生偏差，因此成员行折叠进组行。
-const combinedGroups = computed(() => combinedGroupMembers(
-  props.results.questions,
-  props.results.students,
-))
-const combinedMemberIds = computed(() => new Set(
-  [...combinedGroups.value.values()].flatMap((members) => [...members]),
-))
-const displayQuestions = computed(() => props.results.questions.filter(
-  (question) => !combinedMemberIds.value.has(question.question_id),
-))
-const questionIds = computed(() => displayQuestions.value.map(
-  (question) => question.question_id,
-))
-
-const scopeQuestionRates = computed(() => questionRatesFor(
-  studentsInScope.value,
-  questionIds.value,
-))
-
-const scopeScoreStructure = computed(() => scoreStructureFor(
-  studentsInScope.value,
-  questionIds.value,
-))
-
+const combinedGroups = computed(() => stats.value.groups)
+const displayQuestions = computed(() => stats.value.visible)
+const scopeQuestionRates = computed(() => stats.value.rate(scope.value))
+const scopeScoreStructure = computed(() => stats.value.structure(scope.value))
 const classQuestionRates = computed(() => new Map(
-  classKeys.value.map((key) => [
-    key,
-    questionRatesFor(
-      props.results.students.filter(
-        (student) => (student.class_name ?? '') === key,
-      ),
-      questionIds.value,
-    ),
-  ]),
+  classKeys.value.map(key => [key, stats.value.rate(key)]),
 ))
 
 const scopeAnalysisQuestions = computed(() => (
@@ -434,7 +398,7 @@ const comparisonOptions = computed(() => comparisonCandidates(
 ))
 
 const comparisonId = ref<number | null>(null)
-const previousResults = ref<ResultsCenterResponse | null>(null)
+const previousResults = shallowRef<ResultsCenterResponse | null>(null)
 const previousState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 let comparisonController: AbortController | null = null
 
@@ -500,11 +464,11 @@ function crossText(entry: LineCrossing): string {
 const SCATTER_W = 340
 const SCATTER_H = 320
 const SCATTER_PAD = { left: 46, right: 12, top: 24, bottom: 38 }
-const SCATTER_LINES = [0.6, 0.85]
+const SCATTER_LINES = [PASS_RATE, EXCELLENT_RATE]
 const SCATTER_BAND_LABELS = ['<60%', '60–85%', '≥85%']
 
 function scatterBand(rate: number): 0 | 1 | 2 {
-  return rate >= 0.85 ? 2 : rate >= 0.6 ? 1 : 0
+  return rate >= EXCELLENT_RATE ? 2 : rate >= PASS_RATE ? 1 : 0
 }
 
 const scatterPlot = computed(() => {
@@ -601,6 +565,30 @@ const scatterMatchIds = computed(() => (
     ? null
     : new Set(scatterSearch.value.map((entry) => entry.student.student_id))
 ))
+
+// 保持搜索命中的每个点。优先为当前焦点找空位，拥挤时仍可通过列表读取全名。
+const scatterNames = computed(() => {
+  const matches = scatterMatchIds.value
+  if (!matches?.size) return []
+  const points = scatterPoints.value.filter(p => matches.has(p.entry.student.student_id))
+  const occupied = scatterPlot.value.cells.filter(c => c.count > 0)
+    .map(c => ({ x: c.x + 3, y: c.y + 1, width: 36 }))
+  const active = scatterHotId.value
+  points.sort((a,b) => Number(b.entry.student.student_id === active) - Number(a.entry.student.student_id === active))
+  return points.flatMap(p => {
+    const width = Math.min(250, p.entry.student.student_name.length * 12 + 4)
+    for (const dy of [4, -12, 19, -28, 34]) {
+      for (const x of [p.cx + 7, p.cx - width - 6]) {
+        const y = p.cy + dy
+        if (x < 45 || x + width > SCATTER_W - 4 || y < 32 || y > 279) continue
+        if (occupied.some(r => r.x < x + width && r.x + r.width > x && r.y < y + 4 && r.y + 16 > y - 12)) continue
+        occupied.push({ x, y: y - 12, width })
+        return [{ ...p, x, y }]
+      }
+    }
+    return []
+  })
+})
 
 function byDeltaDesc(left: LineCrossing, right: LineCrossing): number {
   return Math.abs(right.currentRate - right.previousRate)
@@ -1056,17 +1044,17 @@ const ratesExpanded = ref(true)
               :aria-label="point.crossing ? point.label : undefined"
               @click="emit('open-student', point.entry.student.student_id)"
               @mouseenter="scatterHotId = point.entry.student.student_id"
+              @focus="scatterHotId = point.entry.student.student_id"
+              @blur="scatterHotId = null"
               @mouseleave="scatterHotId = null"
               @keydown.enter.prevent="emit('open-student', point.entry.student.student_id)"
               @keydown.space.prevent="emit('open-student', point.entry.student.student_id)"
             ><title>{{ point.label }}</title></circle>
-            <template v-for="point in scatterPoints" :key="`n${point.entry.student.student_id}`">
+            <template v-for="point in scatterNames" :key="`n${point.entry.student.student_id}`">
               <text
-                v-if="scatterMatchIds !== null
-                  && scatterMatchIds.has(point.entry.student.student_id)"
                 class="overview__scatter-name"
-                :x="point.cx + 6"
-                :y="point.cy + 3"
+                :x="point.x"
+                :y="point.y"
               >{{ point.entry.student.student_name }}</text>
             </template>
             <text

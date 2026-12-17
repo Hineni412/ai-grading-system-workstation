@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Response
+import hashlib
+
+from fastapi import APIRouter, Depends, Header, Response
 from pydantic import TypeAdapter
 
 from backend.api.dependencies import (
@@ -31,6 +33,7 @@ def get_results_center(
         get_results_center_service
     ),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_workspace),
+    if_none_match: str | None = Header(None),
 ) -> Response:
     session = _require_session(db.sessions, session_id)
     manual_context = current_manual_snapshot(session_id, workspace)
@@ -46,4 +49,9 @@ def get_results_center(
         session_id, session, manual_context=manual_context,
         view=("results-center", include_items), compute=render,
     )
-    return Response(content, media_type="application/json")
+    # 仍走原有的版本、人工终分和文件校验。只在实际响应字节完全相同时复用浏览器内存中的对象。
+    tag = '"' + hashlib.sha256(content).hexdigest() + '"'
+    headers = {"Cache-Control": "private, no-store", "ETag": tag}
+    if if_none_match == tag:
+        return Response(status_code=304, headers=headers)
+    return Response(content, media_type="application/json", headers=headers)

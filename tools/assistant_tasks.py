@@ -108,6 +108,44 @@ def configure(app_url: str, state_root: Path, *, restore: bool = False) -> dict:
     return api(bindings_url, method="PUT", data=ASSISTANT_BINDINGS)
 
 
+def _grade_command(app_url, args):
+    base = f"{app_url}/api/sessions/{args.session_id}/grading"
+
+    def post(path, body):
+        return api(base + path, method="POST", timeout=60, data=body)
+
+    if args.command == "grade-start":
+        plan = post("/plan", {"grading_mode": "ai"})
+        if plan["blockers"]:
+            raise RuntimeError(plan["blockers"][0]["message"])
+        job = post("/run", {
+            "executor": "external_agent", "expected_batch_id": plan["scan_batch_id"],
+            "upload_revision": plan["upload_revision"], "decision_revision": plan["decision_revision"],
+            "confirm_pending_issues": args.confirm_skipped,
+        })
+        return {"job_id": job["id"], "status": job["status"], "requests": plan["requests"]}
+    result = api(base + "/agent-status")
+    run = result["run"]
+    if args.command == "grade-status":
+        if run and run["executor"] == "external_agent" and run["state"] == "paused":
+            result["batch"] = post(f"/runs/{run['run_id']}/agent/batch", {"limit": 0, "worker": args.worker})
+        return result
+    if not run or run.get("executor") != "external_agent" or run["run_id"] != args.run_id:
+        raise RuntimeError("本场当前任务编号或执行方式不符，未提交。")
+    route = f"/runs/{args.run_id}"
+    if args.command == "grade-batch":
+        return post(route + "/agent/batch", {"limit": args.limit, "worker": args.worker})
+    if args.command == "grade-reply":
+        from uuid import UUID
+        return post(route + f"/agent/{UUID(args.task_id)}/reply", {
+            "worker": args.worker, "model": args.model, "result_json": args.file.read_text(encoding="utf-8-sig"),
+        })
+    action = {"grade-resume": "resume", "grade-retry": "retry-failed",
+              "grade-supplement": "supplement-new-matches"}[args.command]
+    job = post(route + "/" + action, {})
+    return {"job_id": job["id"], "status": job["status"]}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="外部助手任务：本地文件接题、扫描批改和模型通道管理。")
     parser.add_argument("--app-url", default="http://127.0.0.1:8035")
@@ -115,15 +153,29 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("pending", help="列出待回填的本地任务")
     commands.add_parser("configure", help="启用本机外部助手模型通道")
     commands.add_parser("restore", help="恢复启用助手前的模型通道")
-    prepare = commands.add_parser("grade-prepare", help="领取已预检的扫描答卷批改任务")
-    prepare.add_argument("session_id", type=int, help="考试编号")
-    prepare.add_argument("--limit", type=int, default=8, help="本次领取的答卷份数")
-    prepare.add_argument("--confirm-skipped", action="store_true", help="已核对未匹配答卷，按预检范围跳过")
-    submit = commands.add_parser("grade-submit", help="验收并写入一份完整答卷的评分结果")
-    submit.add_argument("session_id", type=int, help="考试编号")
-    submit.add_argument("task_id", help="领取时返回的任务编号")
-    submit.add_argument("--file", required=True, type=Path, help="该份答卷的原始 JSON 结果")
-    submit.add_argument("--model", required=True, help="实际使用的 Agent 模型名称")
+    for name, help_text in (
+        ("grade-start", "按已预检范围启动正式批改，仅本次交给外部 Agent"),
+        ("grade-status", "查询本场批改进度和外部请求数量"),
+        ("grade-batch", "领取一组正式模型请求"),
+        ("grade-reply", "交回一个模型请求结果，续批后由系统验收、入库"),
+        ("grade-resume", "沿用原执行方式续批并保存已交回的结果"),
+        ("grade-retry", "通过原批改流程重试失败项"),
+        ("grade-supplement", "补批新匹配的答卷"),
+    ):
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("session_id", type=int)
+        if name not in {"grade-start", "grade-status"}:
+            command.add_argument("run_id", type=int)
+        if name == "grade-start":
+            command.add_argument("--confirm-skipped", action="store_true")
+        if name in {"grade-batch", "grade-reply", "grade-status"}:
+            command.add_argument("--worker", default="default", help="并行领取时指定不同的执行者代号")
+        if name == "grade-batch":
+            command.add_argument("--limit", type=int, default=8)
+        if name == "grade-reply":
+            command.add_argument("task_id")
+            command.add_argument("--file", required=True, type=Path)
+            command.add_argument("--model", required=True)
     show = commands.add_parser("show", help="查看本地任务状态和提示文件位置")
     show.add_argument("task_id")
     reply = commands.add_parser("reply", help="将模型结果回填到本地任务")
@@ -136,19 +188,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     app_url = args.app_url.rstrip("/")
     state_root = assistant_task_root()
-    if args.command in {"configure", "restore", "grade-prepare", "grade-submit"} and not is_loopback_url(app_url):
+    if (args.command in {"configure", "restore"} or args.command.startswith("grade-")) and not is_loopback_url(app_url):
         parser.error("只连接本机阅卷系统")
-    if args.command in {"grade-prepare", "grade-submit"}:
+    if args.command.startswith("grade-"):
         _check_app_data(app_url, state_root.parent)
-        route = f"{app_url}/api/sessions/{args.session_id}/grading/assistant-task"
-        if args.command == "grade-prepare":
-            result = api(route, method="POST", timeout=60, data={
-                "limit": args.limit, "confirm_pending_issues": args.confirm_skipped,
-            })
-        else:
-            result = api(f"{route}/{urllib.parse.quote(args.task_id, safe='')}/submit", method="POST", timeout=60, data={
-                "result_json": args.file.read_text(encoding="utf-8-sig"), "model": args.model,
-            })
+        result = _grade_command(app_url, args)
     elif args.command in {"configure", "restore"}:
         result = _routing(configure(app_url, state_root, restore=args.command == "restore"))
     else:

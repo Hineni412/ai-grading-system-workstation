@@ -817,6 +817,12 @@ function reviewReason(item: PersonalizedRecommendationItem, hasEvidence: boolean
   const target = skillLeafLabel(item.target.display_name ?? '')
   if (target && item.relation?.relation_type === 'prerequisite') return `为「${target}」补先修。`
   if (target && item.relation?.relation_type === 'related') return `用相关题练习「${target}」。`
+  const priority = item.target.practice_priority
+  if (priority && (item.practice_purpose === 'remediation' || priority.pattern === 'improved')) {
+    const focus = keySteps ? `本题练习${keySteps}。`
+      : item.practice_role === 'type_practice' ? '按原题型练习，具体失分步骤待确认。' : ''
+    return priority.reason + focus
+  }
   if (item.practice_role === 'type_practice' && !keySteps) {
     return '按原题型补练，具体失分步骤待确认。'
   }

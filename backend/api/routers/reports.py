@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 from backend.api.app import ApiError
 from backend.api.dependencies import (
@@ -62,8 +62,10 @@ from integration.result_cache import ResultCache, get_or_compute_versioned
 
 router = APIRouter(prefix="/api", tags=["reports"])
 from backend.api.routers.review_lessons import router as review_lessons_router
+from backend.api.routers.cause_analysis import router as cause_analysis_router
 
 router.include_router(review_lessons_router)
+router.include_router(cause_analysis_router)
 _CLASS_PAGES = ResultCache(8, max_bytes=24 * 1024 * 1024)
 
 
@@ -419,8 +421,9 @@ def get_class_analysis(
         option_only=is_import_session_data_root(infer_data_root(db_path), int(session_id)),
         include_evidence_details=not overview,
     )
-    if not overview or (results_overview and evidence_question_ids):
-        apply_answer_distribution(page_data, data, state, choice_overview=results_overview)
+    if not results_overview or evidence_question_ids:
+        apply_answer_distribution(page_data, data, state, choice_overview=results_overview,
+                                  diagnosis_overview=view == "overview")
     if page_data is not None:
         from backend.error_patterns import session_primary_types
         from backend.session_analysis import parent_question_id
@@ -484,16 +487,19 @@ def get_class_analysis(
 
 @router.get("/students/{student_id}/mechanisms")
 def student_mechanisms(
-    student_id: int, session_ids: list[int] = Query(...),
+    student_id: int, response: Response, session_ids: list[int] = Query(...),
     inspector: bool = False,
+    published_only: bool = False,
     db: GradingRepositoryAccess = Depends(get_grading_db),
     reports_dir: Path = Depends(get_reports_dir),
-) -> dict[str, object]:
+) -> dict[str, object] | None:
     from backend.cause_themes import student_profile
     from backend.session_analysis import infer_data_root
 
+    response.headers["Cache-Control"] = "no-store"
     return student_profile(db, reports_dir, session_ids, student_id,
-                           data_root=infer_data_root(Path(db.db_path)), inspector=inspector)
+                           data_root=infer_data_root(Path(db.db_path)), inspector=inspector,
+                           published_only=published_only)
 
 
 @router.get("/sessions/{session_id}/class-analysis/overview-findings")

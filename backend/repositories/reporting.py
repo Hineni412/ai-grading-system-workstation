@@ -33,15 +33,6 @@ class ReportRepository:
     def __init__(self, session: RepositorySession) -> None:
         self._session = session
 
-    def get_session_rubric_path(self, session_id: int) -> str | None:
-        row = self._session.connection.execute(
-            "SELECT rubric_path FROM grading_sessions WHERE id = ?",
-            (int(session_id),),
-        ).fetchone()
-        if row is None or not row["rubric_path"]:
-            return None
-        return str(row["rubric_path"])
-
     def session_report_snapshot(
         self, session_id: int, *, include_answer_evidence: bool = True,
         evidence_question_ids: tuple[str, ...] | None = None,
@@ -393,11 +384,6 @@ class ReportRepositoryGateway:
             knowledge_backfill=backfill,
             question_assessments=assessments,
         )
-
-    def get_session_rubric_path(self, session_id: int) -> str | None:
-        with self._sessions.session(read_only=True) as session:
-            return ReportRepository(session).get_session_rubric_path(session_id)
-
 
 def load_question_bank_knowledge_backfill(
     question_bank_path: Path,

@@ -281,7 +281,10 @@ watch(
     && interventionState.value === 'ready'
     && interventionSummary.value.total > 0 ? sessionId.value : null,
   (id) => {
-    if (id && id > 0) void resultsStore.load(id)
+    if (id && id > 0) {
+      void resultsStore.ensure(id)
+      void resultsStore.verifyScores(id)
+    }
   },
 )
 </script>

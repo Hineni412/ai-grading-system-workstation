@@ -298,15 +298,29 @@ export function decodeResultsCenterResponse(value: unknown): ResultsCenterRespon
   return value as unknown as ResultsCenterResponse
 }
 
+const revisions = new WeakMap<ResultsCenterResponse, string>()
+
+export function rememberResultsTag(scores: ResultsCenterResponse, tag: string | null) {
+  if (tag) revisions.set(scores, tag)
+  return scores
+}
+
 export function fetchResultsCenter(
   sessionId: number,
   signal?: AbortSignal,
   includeItems = true,
+  previous?: ResultsCenterResponse,
 ): Promise<ResultsCenterResponse> {
+  const old = includeItems && previous?.session_id === sessionId ? previous : undefined
+  const known = old && revisions.get(old)
+  let tag: string | null = null
   return apiClient.request(
     `/api/sessions/${requireSessionId(sessionId)}/results-center${includeItems ? '' : '?include_items=false'}`,
     {
-      decode: decodeResultsCenterResponse,
+      headers: known ? { 'If-None-Match': known } : undefined,
+      notModified: old && known ? () => old : undefined,
+      onResponseHeaders: headers => { tag = headers.get('etag') },
+      decode: value => rememberResultsTag(decodeResultsCenterResponse(value), tag),
       signal,
     },
   )

@@ -9,8 +9,6 @@ from datetime import datetime, timedelta, timezone
 from functools import cached_property
 
 CHINA = timezone(timedelta(hours=8))
-LEGACY_REFERENCE_DIFFICULTY = 3.1
-LEGACY_MASTERY_FORMULA_VERSION = "mastery-v3-hierarchical-logistic-local-neutral-v1"
 TIER_LABELS = {"stable": "较稳定", "unsteady": "还不稳", "weak": "明显薄弱", "insufficient": "证据不足"}
 
 
@@ -22,20 +20,18 @@ class MasteryParameters:
     sigma_section: float = 0.75
     sigma_chapter: float = 0.75
     sigma_item: float = 1.0
-    reference_difficulty: float = LEGACY_REFERENCE_DIFFICULTY
+    # 模型内部的曲线原点。实际掌握度在各目标的常考难度上估计。
+    reference_difficulty: float = 3.1
     tau_theta: float = 0.0
     tau_kc: float = 0.0
     slip: float = 0.0
-    stable_threshold: float = 0.75
-    weak_threshold: float = 0.60
-    confidence: float = 0.80
     conflict_discount: float = 0.4
     confirmed_success_discount: float = 0.05
 
     def __post_init__(self):
         if any(v <= 0 for v in (self.sigma_theta, self.sigma_kc, self.sigma_section, self.sigma_chapter, self.sigma_item)):
             raise ValueError("mastery prior deviations must be positive")
-        if self.tau_theta < 0 or self.tau_kc < 0 or not 0 <= self.slip < 1 - self.stable_threshold:
+        if self.tau_theta < 0 or self.tau_kc < 0 or not 0 <= self.slip < .25:
             raise ValueError("invalid mastery time/slip parameters")
         if not 0 < self.conflict_discount <= 1:
             raise ValueError("conflict_discount must be in (0, 1]")
@@ -235,24 +231,6 @@ def sigmoid(value):
     return 1 / (1 + math.exp(-min(max(float(value), -700), 700)))
 
 
-def classify(mean, sd, parameters=MasteryParameters()):
-    """Legacy tier used by the established difficulty and loss filters."""
-    def probability_below(threshold):
-        q = threshold / (1 - parameters.slip)
-        cut = math.log(q / (1 - q))
-        if sd <= 1e-12:
-            return float(mean < cut)
-        return 0.5 * (1 + math.erf((cut - mean) / sd / math.sqrt(2)))
-    stable_below = probability_below(parameters.stable_threshold)
-    if 1 - stable_below >= parameters.confidence:
-        return "stable"
-    if probability_below(parameters.weak_threshold) >= parameters.confidence:
-        return "weak"
-    if stable_below >= parameters.confidence:
-        return "unsteady"
-    return "insufficient"
-
-
 def classify_evidence(value, interval_low, reference_difficulty, *, observations, full_correct,
                       failed_activities, correct_streak):
     reference = f"常考难度 {reference_difficulty:.1f}"
@@ -264,7 +242,7 @@ def classify_evidence(value, interval_low, reference_difficulty, *, observations
             return "stable", f"{reference}，暂未出错，结合整体水平较稳定"
         return "insufficient", f"{reference}，暂未出错，证据还不足以确认稳定"
 
-    evidence = f"{reference}，本学期 {losses} 处失分"
+    evidence = f"{reference}，本学期 {losses} 条评分记录失分"
     if correct_streak >= 2:
         if value >= .75:
             return "stable", f"{evidence}，最近连续 {correct_streak} 次活动全对"

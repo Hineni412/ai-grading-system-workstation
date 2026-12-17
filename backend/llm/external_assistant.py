@@ -36,6 +36,7 @@ class AssistantTaskError(ValueError):
 @dataclass(frozen=True, slots=True)
 class AssistantEndpoint:
     base_url: str = ASSISTANT_BASE_URL
+    exchange: Callable[[str, dict], object] | None = None
 
 
 def is_assistant_url(base_url: object) -> bool:
@@ -81,7 +82,7 @@ def _decoded_image_chunks(value: str, start: int) -> Iterator[bytes]:
 
 
 class AssistantTasks:
-    def __init__(self, root: Path, *, wait_seconds: float = 600):
+    def __init__(self, root: Path, *, wait_seconds: float | None = 600):
         self.root = Path(root)
         self.wait_seconds = wait_seconds
         self._lock = OpsOperationLock(self.root)
@@ -147,11 +148,13 @@ class AssistantTasks:
             write_byte_chunks_atomic(asset, contents)
         return {"local_image": f"../{asset.relative_to(self.root).as_posix()}"}
 
-    def prepare(self, protocol: str, payload: dict, request_id: str) -> str:
+    def prepare(self, protocol: str, payload: dict, request_id: str, *, scope: str = "") -> str:
         if payload.get("stream"):
             raise AssistantTaskError("仅支持完整结构化结果，暂不接收流式返回")
-        task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, request_id)) if request_id else str(uuid.uuid4())
         fingerprint = _request_fingerprint(protocol, payload)
+        if scope:
+            request_id = f"{scope}:{fingerprint}"
+        task_id = str(uuid.uuid5(uuid.NAMESPACE_URL, request_id)) if request_id else str(uuid.uuid4())
         with self._lock.acquire():
             path = self._state_path(task_id)
             if path.is_file():
@@ -166,7 +169,7 @@ class AssistantTasks:
                 "id": task_id, "status": "pending", "protocol": protocol,
                 "requested_model": payload.get("model", ""), "input_fingerprint": fingerprint,
                 "created_at": datetime.now(timezone.utc).isoformat(),
-                "deadline": time.time() + self.wait_seconds,
+                "deadline": time.time() + self.wait_seconds if self.wait_seconds is not None else None,
             })
         return task_id
 
@@ -184,7 +187,7 @@ class AssistantTasks:
         for path in sorted(self.root.glob("*/state.json")):
             state = self.read(path.parent.name)
             if state["status"] == "pending":
-                if time.time() >= state["deadline"]:
+                if state["deadline"] is not None and time.time() >= state["deadline"]:
                     self.abandon(path.parent.name, "expired")
                 else:
                     result.append({k: state[k] for k in ("id", "requested_model", "created_at", "deadline", "prompt_file")})
@@ -212,7 +215,7 @@ class AssistantTasks:
                 if state["executor_model"] == model and _FINGERPRINT_ENCODER.encode(state["result"]) == encoded_result:
                     return {"id": task_id, "status": "completed", "already_received": True}
                 raise AssistantTaskError("已有不同返回，未覆盖已接收结果")
-            if state["status"] == "pending" and time.time() >= state["deadline"]:
+            if state["status"] == "pending" and state["deadline"] is not None and time.time() >= state["deadline"]:
                 state["status"] = "expired"
                 self._save(task_id, state)
             if state["status"] != "pending":
@@ -223,6 +226,8 @@ class AssistantTasks:
         return {"id": task_id, "status": "completed", "already_received": False}
 
     def wait(self, task_id: str, *, should_stop: Callable[[], bool] | None = None) -> Response:
+        if self.wait_seconds is None:
+            raise AssistantTaskError("持久任务须通过原业务续批。")
         deadline = time.monotonic() + self.wait_seconds
         while True:
             state = self.read(task_id)

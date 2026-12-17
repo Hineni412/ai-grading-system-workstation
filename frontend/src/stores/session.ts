@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { readLocalPreference, writeLocalPreference } from '../lib/local-preferences'
 
 import {
   createSessionDraft,
@@ -27,7 +28,7 @@ export class SessionDraftOutcomeUnknownError extends Error {
 }
 
 function readPersistedId(): number | null {
-  const raw = localStorage.getItem(SESSION_STORAGE_KEY)
+  const raw = readLocalPreference(SESSION_STORAGE_KEY)
   if (!raw || !/^\d+$/.test(raw)) return null
   const value = Number(raw)
   return Number.isSafeInteger(value) && value > 0 ? value : null
@@ -40,6 +41,13 @@ export const useSessionStore = defineStore('session', () => {
   const errorMessage = ref('')
   let persistedCandidateId: number | null = null
   let loadRequest = 0
+  let startup: Promise<void> | undefined
+  function initializeOnce(loader?: SessionLoader): Promise<void> {
+    if (startup) return startup
+    if (loadState.value !== 'idle') return Promise.resolve()
+    startup = initialize(loader).finally(() => { startup = undefined })
+    return startup
+  }
 
   const currentSession = computed(
     () =>
@@ -86,7 +94,7 @@ export const useSessionStore = defineStore('session', () => {
         selectedSessionId.value = candidateId
       } else {
         persistedCandidateId = null
-        localStorage.removeItem(SESSION_STORAGE_KEY)
+        writeLocalPreference(SESSION_STORAGE_KEY, null)
       }
 
       loadState.value = 'ready'
@@ -130,7 +138,7 @@ export const useSessionStore = defineStore('session', () => {
       created = reconciled
     }
     persistedCandidateId = created.id
-    localStorage.setItem(SESSION_STORAGE_KEY, String(created.id))
+    writeLocalPreference(SESSION_STORAGE_KEY, String(created.id))
     await initialize(loader)
     return created
   }
@@ -224,13 +232,13 @@ export const useSessionStore = defineStore('session', () => {
 
     selectedSessionId.value = id
     persistedCandidateId = id
-    localStorage.setItem(SESSION_STORAGE_KEY, String(id))
+    writeLocalPreference(SESSION_STORAGE_KEY, String(id))
   }
 
   function clearSelection(): void {
     selectedSessionId.value = null
     persistedCandidateId = null
-    localStorage.removeItem(SESSION_STORAGE_KEY)
+    writeLocalPreference(SESSION_STORAGE_KEY, null)
   }
 
   return {
@@ -240,6 +248,7 @@ export const useSessionStore = defineStore('session', () => {
     loadState,
     errorMessage,
     initialize,
+    initializeOnce,
     createDraft,
     renameSelected,
     renameSessionById,

@@ -7,6 +7,7 @@ from functools import cached_property, lru_cache
 from typing import Any
 
 from backend.question_id_contract import (
+    rubric_detail_scores,
     QuestionIdCatalog,
     canonicalize_question_document,
 )
@@ -162,7 +163,7 @@ class GradingCompletenessChecker:
     def _question_lookup(self) -> tuple[QuestionIdCatalog, dict[str, float | None], Callable[[str], str | None]]:
         normalized = canonicalize_question_document(self._rubric if self._rubric is not None else {})
         catalog = QuestionIdCatalog.from_document(normalized)
-        scores = _rubric_detail_scores(normalized)
+        scores = rubric_detail_scores(normalized)
         resolve_detail = lru_cache(maxsize=max(32, 2 * len(scores)))(catalog.resolve_detail)
         return catalog, scores, resolve_detail
 
@@ -297,23 +298,6 @@ def rubric_exact_question_id(rubric: dict, question_id: str) -> str | None:
     return catalog.resolve_detail(question_id)
 
 
-def _rubric_detail_scores(rubric: dict) -> dict[str, float | None]:
-    result: dict[str, float | None] = {}
-    for question in _rubric_questions(rubric):
-        major_id = str(question.get("question_id") or "").strip()
-        if not major_id:
-            continue
-        parts = _question_parts(question)
-        if parts:
-            for part in parts:
-                part_id = str(part.get("part_id") or "").strip()
-                if part_id:
-                    result[part_id] = _score_value(part, ("part_score", "max_score", "score"))
-        else:
-            result[major_id] = _score_value(question, ("max_score", "score"))
-    return result
-
-
 def safe_json_loads(value: Any) -> Any:
     if value is None or isinstance(value, (dict, list)):
         return value
@@ -446,29 +430,9 @@ def _rubric_questions(rubric: dict) -> list[dict[str, Any]]:
     return [question for question in questions if isinstance(question, dict)] if isinstance(questions, list) else []
 
 
-def _question_parts(question: dict[str, Any]) -> list[dict[str, Any]]:
-    parts = question.get("parts", [])
-    return [part for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
-
-
 def _major_question_ids(rubric: dict) -> list[str]:
     return [
         question_id
         for question in _rubric_questions(rubric)
         if (question_id := str(question.get("question_id") or "").strip())
     ]
-
-
-def _score_value(item: dict[str, Any], keys: tuple[str, ...]) -> float | None:
-    for key in keys:
-        if key not in item or item.get(key) is None:
-            continue
-        value = item.get(key)
-        if isinstance(value, bool):
-            return None
-        try:
-            score = float(value)
-        except (TypeError, ValueError):
-            return None
-        return score if math.isfinite(score) else None
-    return None

@@ -1,6 +1,8 @@
 """试卷评价的只读汇总与需关注判定。"""
 import statistics as st
 
+from backend.reporting.score_statistics import score_histogram
+
 from question_bank.services.stem_printing import clean_stem_text
 
 NAMES = {"coverage": "典型题覆盖", "time_fit": "题量与时间", "distribution": "分数分布",
@@ -141,9 +143,7 @@ def distribution(totals, full):
     mean, sd = st.fmean(rates), st.pstdev(rates)
     ceil = sum(r >= 0.95 for r in rates) / len(rates)
     floor = sum(r < 0.40 for r in rates) / len(rates)
-    bins = [0] * 10
-    for r in rates:
-        bins[max(0, min(9, int(r * 10 + 1e-9)))] += 1
+    bins = score_histogram(rates)
     issues = []
     if mean < MEAN_LOW:
         issues.append({"text": f"偏难：均分 {mean:.0%}", "items": []})

@@ -1,0 +1,77 @@
+/* 浮动工具沿用原生拖动边界、贴边位置及层级。弹窗和下拉项挂载于 body。 */
+@media screen {
+  :root {
+    & .settings-hub .settings-panel, & :is(.file-section, .task-center-card) {
+      border-color: var(--color-border-default);
+      border-radius: var(--radius-panel);
+      box-shadow: var(--yz-panel);
+    }
+    & :is(.settings-panel__heading, .model-section-heading, .student-ledger__toolbar, .call-toolbar,
+      .settings-drawer__header, .file-section__heading, .wd-panel:not(.is-basket) .wd-header) {
+      background: var(--yz-wash);
+      color: var(--yz-head);
+      border-color: var(--yz-rule);
+    }
+    & :is(.settings-panel__heading, .model-section-heading, .file-section__heading) h2 { color: var(--yz-head); }
+    & :is(.settings-maintenance-layout, .settings-data, .model-task-group, .model-account-row,
+      .student-ledger__columns, .student-ledger__entry, .call-list, .call-inspector, .call-row,
+      .tc-row:not(.is-alert), .tc-tabs, .tc-foot, .wd-header) { border-color: var(--yz-rule); }
+    & :is(.student-ledger__group-title, .call-day, .student-ledger__columns) {
+      color: var(--color-text-secondary);
+      background-color: var(--color-bg-subtle);
+    }
+    & :is(.student-ledger__entry, .model-account-pick, .call-row, .settings-check):hover:not(:disabled, .is-active) {
+      background-color: var(--yz-mist);
+    }
+    & :is(.call-row, .model-account-row, .student-ledger__entry):is(.is-active, .is-selected, [aria-selected=true], [aria-current=true]) {
+      box-shadow: var(--yz-rail);
+      background: var(--color-bg-selected);
+    }
+    & :is(.settings-data-total, .settings-usage-legend, .student-ledger__code, .call-count, .call-time,
+      .call-facts, .model-task-count, .task-center-status, .wd-name) { font-variant-numeric: tabular-nums; }
+    & .settings-check { border-radius: var(--radius-control); }
+    & .settings-drawer { box-shadow: var(--shadow-overlay); }
+    & .settings-hub :is(input, textarea):focus-visible:not([aria-invalid=true], [type=checkbox], [type=radio]) {
+      border-color: var(--color-accent);
+      box-shadow: var(--yz-focus);
+    }
+
+    & .workspace-dock .wd-bar { border-color: var(--color-border-default); }
+    & .workspace-dock .wd-entry:focus-visible { outline-color: var(--color-accent); }
+    & .tc-row.is-alert {
+      --alert-ink: var(--color-warning);
+      background: var(--color-warning-subtle);
+      border-color: color-mix(in srgb, var(--color-warning) 23%, white);
+    }
+    & .tc-row.is-alert.has-error {
+      --alert-ink: var(--color-danger);
+      background: var(--color-danger-subtle);
+      border-color: color-mix(in srgb, var(--color-danger) 22%, white);
+    }
+    & .tc-row progress::-webkit-progress-value { background: var(--color-chart-medium); }
+    & .tc-row b { color: var(--color-ai); }
+    & .tc-tabs [aria-selected=true] { color: var(--color-accent-hover); }
+
+    & :is(.app-dialog, .app-confirm, .t-dialog, .t-drawer__content-wrapper) {
+      box-shadow: var(--shadow-overlay);
+      border-color: var(--color-border-default);
+    }
+    & :is(.app-dialog__title, .app-confirm__title, .t-dialog__header, .t-drawer__header) { color: var(--yz-head); }
+    & :is(.app-dialog__description, .app-confirm__message) { color: var(--color-text-secondary); }
+    & :is(.app-dialog__footer, .app-confirm__footer, .t-dialog__footer, .t-drawer__footer) { border-color: var(--yz-rule); }
+    & :is(.t-select__dropdown, .t-dropdown__menu, .t-popup__content:has([role=listbox]), .qb-card-menu) {
+      border-color: var(--color-border-default);
+      border-radius: var(--radius-control);
+      box-shadow: var(--shadow-overlay);
+    }
+    & .t-select-option.t-is-selected:not(.t-is-disabled) {
+      color: var(--color-accent-hover);
+      background-color: var(--color-bg-selected);
+    }
+    & .state-panel[data-kind=empty] .state-panel__empty-icon { color: var(--color-text-muted); }
+    & .state-panel[data-kind=loading] { color: var(--color-text-secondary); }
+    & .feedback-banner { border-radius: var(--radius-control); }
+    & .app-field__error { color: var(--color-danger); }
+    & .not-found-view .state-panel { background: var(--yz-wash); border-radius: var(--radius-panel); }
+  }
+}

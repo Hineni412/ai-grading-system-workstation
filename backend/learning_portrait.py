@@ -1,11 +1,13 @@
-"""学习肖像只读投影。一次按班汇总，档案和报告共享同一份机会与证据。"""
+"""学习肖像只读投影。按场次、班级和评分项计算同水平对照，档案、训练和报告共用。"""
 
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections import Counter, defaultdict
 from contextlib import ExitStack, closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
+from statistics import fmean
 
 from integration.data_generation import file_state
 from integration.result_cache import ResultCache, get_or_compute_versioned
@@ -63,47 +65,61 @@ def _subject_dimensions(item, qtype):
 
 
 @dataclass
-class Counts:
-    opportunities: Counter = field(default_factory=Counter)
-    attained: Counter = field(default_factory=Counter)
-    errors: Counter = field(default_factory=Counter)
+class ObjectiveScore:
+    """选填得分率是完整作答参照，包含未作答，不参与六维判断。"""
     score: float = 0
     maximum: float = 0
 
     def add(self, other):
-        self.opportunities.update(other.opportunities)
-        self.attained.update(other.attained)
-        self.errors.update(other.errors)
         self.score += other.score
         self.maximum += other.maximum
 
-    def observe(self, dimensions, fraction):
-        for dim in dimensions:
-            self.opportunities[dim] += 1
-            self.attained[dim] += fraction
-
     def rate(self):
         return round(100 * self.score / self.maximum, 1) if self.maximum else None
-
-    def attainment_rate(self, dim):
-        n = self.opportunities[dim]
-        return round(100 * self.attained[dim] / n, 1) if n else None
 
 
 @dataclass
 class Exam:
     session_id: int
     session_name: str
-    own: Counts
-    peers: Counts
+    objective: ObjectiveScore
+    class_objective: ObjectiveScore
     unlabeled: bool
     rows: list[dict]
     class_counts: Counter
     related: list[dict]
-    # 名单页按同班、同场、同一评分项比较。只保留本人的结果，参照学生不进入接口。
-    classroom: str = ""
-    level: float | None = None
-    outcomes: dict = field(default_factory=dict)
+    matches: dict[str, list[tuple[float, float, float]]]
+
+
+_LEVEL_WINDOW = .12
+_MIN_PEERS = 5
+_MIN_ITEMS = 8
+_GAP = 6
+
+
+def _class_matches(responses, selected):
+    """同班同题先对照再筛选输出，单人导出也用全班样本。只留下本人结果、同伴均值和权重。"""
+    subjects = defaultdict(set)
+    for _, outcomes in responses.values():
+        for qid, dim in outcomes:
+            if dim != _PROCESS:
+                subjects[qid].add(dim)
+    for uid in selected:
+        level, own = responses[uid]
+        if level is None:
+            continue
+        nearby = [items for other, (score, items) in responses.items()
+                  if other != uid and score is not None and abs(score - level) <= _LEVEL_WINDOW + 1e-9]
+        if len(nearby) < _MIN_PEERS:
+            continue
+        matched = defaultdict(list)
+        for item, value in own.items():
+            peers = [items[item] for items in nearby if item in items]
+            if len(peers) >= _MIN_PEERS:
+                qid, dim = item
+                weight = 1 if dim == _PROCESS else 1 / len(subjects[qid])
+                matched[dim].append((value, fmean(peers), weight))
+        yield uid, dict(matched)
 
 
 def _annotated(record, rows, history):
@@ -119,48 +135,36 @@ def _annotated(record, rows, history):
     return any(all(item.get(k) == row.get(k) for k in fields) for item in saved for row in rows)
 
 
-def _solution(counts, record, rows, dims, process):
-    """每个评分项至多观察一次。只有整项达成才有证据证明所有考查维均达成。"""
+def _solution(record, rows, dims, process):
+    """失分只定位到有独立失误证据的维度，满分且无连带或待确认步骤才计达成。"""
     if record.lost:
-        errors = [_BY_MECHANISM[r["mechanism"]] for r in rows if r["mechanism"] in _BY_MECHANISM]
-        counts.errors.update(errors)
-        failed = set(errors)
+        failed = {_BY_MECHANISM[r["mechanism"]] for r in rows if r["mechanism"] in _BY_MECHANISM}
         if not process:
             failed.discard(_PROCESS)
-        counts.observe(failed, 0)
         return failed, 0
-    elif not any(s.get("carried_error_from") or s.get("achievement") == "uncertain"
-                 for s in record.scoring_steps):
-        counts.observe(dims, 1)
-        if process:
-            counts.observe((_PROCESS,), 1)
-        return dims | {_PROCESS} if process else dims, 1
-    return (), 0
+    if any(s.get("carried_error_from") or s.get("achievement") == "uncertain" for s in record.scoring_steps):
+        return (), 0
+    return dims | {_PROCESS} if process else dims, 1
 
 
 def project_exam(db, data, index, student_ids, session_id, session_name, *, history=None, features=None):
-    """按评分项聚合本班与个人。先为整场判定补标状态，旧场仍保留选填和空白。"""
+    """补标状态看整场，选填得分率与六维对照分别按同班同题计算。"""
     if features is None:
         features = data.question_assessments
     types = {q.question_id: q.question_type for q in data.questions}
     items = {}
     selected = {s.student_id: s.class_name for s in data.students if s.student_id in student_ids}
     classrooms = set(selected.values())
-    totals = defaultdict(Counts)
-    objective_totals = defaultdict(Counts)
+    objective_totals = defaultdict(ObjectiveScore)
     occurrences = defaultdict(Counter)
     results = {}
-    levels = {}
-    process_counts = {}
+    responses = defaultdict(dict)
+    solutions = {}
     labeled = has_solution = False
     for student in data.students:
         uid, group = student.student_id, student.class_name
-        own = Counts()
-        solutions = Counts()
+        own = ObjectiveScore()
         answers, written = {}, {}
-        maximum = getattr(data, "full_score", 0)
-        grade = getattr(student, "student_score", None)
-        levels[uid] = (grade / maximum if maximum and grade is not None else None)
         evidence, objective_ids, related = [], [], []
         for record in student.records:
             qid = record.question_id
@@ -185,11 +189,9 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
                     target.score += record.score
                     target.maximum += record.max_score
             if is_objective or is_blank:
-                value = 0 if is_blank else record.score / record.max_score
-                own.observe(dims, value)
                 if not is_blank:
                     for dim in dims:
-                        answers[qid, dim] = value
+                        answers[qid, dim] = record.score / record.max_score
                 if record.lost and dims:
                     related.append({"question_id": qid, "kind": "blank" if is_blank else "objective",
                                     "score": record.score, "max_score": record.max_score,
@@ -198,75 +200,75 @@ def project_exam(db, data, index, student_ids, session_id, session_name, *, hist
                 has_solution = True
                 labeled = labeled or _annotated(record, rows, history)
                 if group in classrooms:
-                    observed, value = _solution(solutions, record, rows, dims, process)
+                    observed, value = _solution(record, rows, dims, process)
                     for dim in observed:
                         written[qid, dim] = value
             if rows:
                 evidence.extend(rows)
                 occurrences[group].update({(qid, row["mechanism"]) for row in rows})
         if group in classrooms:
-            process_counts[uid] = (group, own, solutions)
+            level = student.student_score / data.full_score if data.full_score and student.student_score is not None else None
+            responses[group][uid] = level, answers
+            solutions[uid] = written
             if uid in selected:
-                results[uid] = own, evidence, objective_ids, related, answers, written
+                results[uid] = own, evidence, objective_ids, related
 
     unlabeled = has_solution and not labeled
-    for group, own, solutions in process_counts.values():
+    matches = {}
+    for group, students in responses.items():
+        if not group:
+            continue
         if not unlabeled:
-            own.add(solutions)
-        totals[group].add(own)
+            for uid, (_, answers) in students.items():
+                answers.update(solutions[uid])
+        matches.update(_class_matches(students, students.keys() & selected.keys()))
     exams = {}
-    for uid, (own, evidence, objective_ids, related, answers, written) in results.items():
+    for uid, (own, evidence, objective_ids, related) in results.items():
         group = selected[uid]
-        total = totals[group]
-        peers = Counts(total.opportunities, total.attained, total.errors)
+        peers = ObjectiveScore()
         for qid in objective_ids:
-            item = objective_totals[group, qid]
-            peers.score += item.score
-            peers.maximum += item.maximum
-        if not unlabeled:
-            answers.update(written)
+            peers.add(objective_totals[group, qid])
         exams[uid] = Exam(session_id, session_name, own, peers, unlabeled, evidence, occurrences[group],
-                          related, group, levels[uid], answers)
+                          related, matches.get(uid, {}))
     return exams
 
 
-def _summary(dimensions, states, total, counts, related):
-    if not total:
-        return "所选考试暂无有效成绩。", 0
-    available = [i for i, d in enumerate(dimensions) if d["sufficient"]]
-    if not available:
-        focus = max(range(6), key=lambda i: dimensions[i]["error_count"])
-        text = "各维度均不足 3 个评分项，暂未充分考查"
-        if len(states["unlabeled_sessions"]) == total:
-            text = "解答题均未补标，选填与未作答的考查样本也不足"
-        return text + "。", focus
-    # 达成率相同时优先看相对本班落后更多的一维。
-    focus = min(available, key=lambda i: (dimensions[i]["score"], dimensions[i]["delta"] or 0))
-    d = dimensions[focus]
-    if d["score"] == 100:
-        text = "已充分考查的维度均达到 100%"
-    else:
-        text = f'{d["dimension"]}达成率最低，为 {d["score"]:g}%'
-        gap = d["delta"]
-        if gap is not None:
-            text += (f'，比本班{"高" if gap > 0 else "低"} {abs(gap):g} 个百分点' if gap else "，与本班持平")
-        top = max(d["mechanisms"], key=counts.__getitem__)
-        if counts[top]:
-            text += f'，其中“{top}”{counts[top]} 次'
-        else:
-            losses = Counter(r["kind"] for r in related if d["dimension"] in r["dimensions"])
-            if losses:
-                text += "，其中" + "、".join(
-                    f"{label} {losses[kind]} 题" for kind, label in (("objective", "选填失分"), ("blank", "未作答"))
-                    if losses[kind]
-                )
-    if states["unlabeled_sessions"]:
-        text += f'，有 {len(states["unlabeled_sessions"])} 场未计已作答解答题'
-    return text + "。", focus
+def _comparison(exams, dim):
+    groups = [exam.matches[dim] for exam in exams if exam.matches.get(dim)]
+    pairs = [pair for group in groups for pair in group]
+    count = len(pairs)
+    weight = sum(w for _, _, w in pairs)
+    own = round(100 * sum(v*w for v, _, w in pairs) / weight, 1) if pairs else None
+    expected = round(100 * sum(p*w for _, p, w in pairs) / weight, 1) if pairs else None
+    gap = round(own - expected, 1) if count >= 3 else None
+    # 每场至少两项才参与方向核对，单场不作长期判断。
+    changes = [sum((v-p)*w for v, p, w in group) for group in groups if len(group) >= 2]
+    status = "limited"
+    if count >= _MIN_ITEMS and len(changes) >= 2:
+        status = "mixed"
+        same = sum(x * gap > 1e-9 for x in changes)
+        if abs(gap) >= _GAP and same * 3 >= len(changes) * 2:
+            status = "strong" if gap > 0 else "weak"
+    return {"count": count, "exams": len(groups), "own": own, "expected": expected,
+            "gap": gap, "status": status}
+
+
+def _summary(dimensions, session_count):
+    if not session_count:
+        return "所选考试暂无有效成绩。"
+    remarks = []
+    for state, label in (("weak", "相对薄弱"), ("strong", "相对较好")):
+        names = [d["dimension"] for d in dimensions if d["comparison"]["status"] == state]
+        if names:
+            remarks.append("、".join(names) + label)
+    return "，".join(remarks) or (
+        "单场仅看本场差值，暂不判断长期强弱。" if session_count == 1 else
+        "暂无持续明显的强弱差异。" if any(d["comparison"]["status"] == "mixed" for d in dimensions)
+        else "可对照的评分项或场次不足，暂不判断强弱。")
 
 
 def profile(student_id, exams, *, previous=()):
-    own, peers = Counts(), Counts()
+    own, peers = ObjectiveScore(), ObjectiveScore()
     rows, missing, related = [], [], []
     timelines = {}
     seen = {r["mechanism"] for exam in previous for r in exam.rows}
@@ -274,8 +276,8 @@ def profile(student_id, exams, *, previous=()):
         session = {"session_id": exam.session_id, "session_name": exam.session_name}
         if exam.unlabeled:
             missing.append(session)
-        own.add(exam.own)
-        peers.add(exam.peers)
+        own.add(exam.objective)
+        peers.add(exam.class_objective)
         related.extend({**session, **r} for r in exam.related)
         events = {}
         for row in exam.rows:
@@ -291,32 +293,40 @@ def profile(student_id, exams, *, previous=()):
 
     counts = Counter(r["mechanism"] for r in rows)
     states = {"blank_count": counts[BLANK], "unknown_count": counts[UNKNOWN], "unlabeled_sessions": missing}
-    total = sum(own.errors.values())
+    errors = Counter(_BY_MECHANISM[row["mechanism"]] for row in rows if row["mechanism"] in _BY_MECHANISM)
+    total = sum(errors.values())
     dimensions = [{
-        "dimension": dim, "mechanisms": list(names), "score": own.attainment_rate(dim),
-        "opportunity_count": own.opportunities[dim], "error_count": own.errors[dim],
-        "error_share": round(100 * own.errors[dim] / total, 1) if total else 0,
-        "sufficient": own.opportunities[dim] >= 3, "class_score": peers.attainment_rate(dim),
-        "class_sufficient": peers.opportunities[dim] >= 3,
+        "dimension": dim, "mechanisms": list(names), "comparison": _comparison(exams, dim),
+        "error_count": errors[dim], "error_share": round(100 * errors[dim] / total, 1) if total else 0,
     } for dim, names in PORTRAIT_DIMENSIONS.items()]
-    scores = []
-    for d in dimensions:
-        if d["sufficient"]:
-            scores.append(d["score"])
-        if d["class_sufficient"]:
-            scores.append(d["class_score"])
-        d["delta"] = round(d["score"] - d["class_score"], 1) if d["sufficient"] and d["class_sufficient"] else None
-    low = min(scores, default=0)
-    summary, focus = _summary(dimensions, states, len(exams), counts, related)
+
+    def priority(i):
+        match = dimensions[i]["comparison"]
+        rank = {"weak": 0, "strong": 1, "mixed": 2, "limited": 3}
+        return rank[match["status"]], match["gap"] is None, -abs(match["gap"] or 0)
+
+    largest_gap = max(abs(d["comparison"]["gap"] or 0) for d in dimensions)
     result = {
         "student_id": student_id, "session_count": len(exams), "spectrum": spectrum(rows),
         "timelines": [{"mechanism": key, "events": values} for key, values in timelines.items()],
         "dimensions": dimensions, "honest_states": states, "related_losses": related,
-        "summary": summary, "focus_index": focus, "scale_start": 50 if low >= 60 else 20 if low >= 30 else 0,
+        "summary": _summary(dimensions, len(exams)), "focus_index": min(range(len(dimensions)), key=priority),
+        "radar_span": max(10, math.ceil(largest_gap / 5) * 5),
     }
     if own.maximum:
         result["objective_summary"] = {"score_rate": own.rate(), "class_score_rate": peers.rate()}
     return result
+
+
+def student_views(sessions, uid, personal):
+    """学期和各场始终共用同一计算。题目明细只发一次，切到单场仍能看到跨场复现标记。"""
+    by_id = {exam.session_id: exam for exam in personal}
+    single = {}
+    for sid in sessions:
+        view = profile(uid, [by_id[sid]] if sid in by_id else [])
+        single[str(sid)] = {k: v for k, v in view.items() if k not in {"student_id", "spectrum", "timelines"}}
+    return {**profile(uid, personal), "session_views": single,
+            "sessions": [{"session_id": sid, "session_name": name} for sid, name in sessions.items()]}
 
 
 class ExamReader:
@@ -331,6 +341,7 @@ class ExamReader:
         self.path = question_bank_db_path(db.db_path)
         self.stack = ExitStack()
         self.bank = None
+        self.complete = True
 
     def _bank(self):
         if self.path is not None and self.bank is None:
@@ -383,6 +394,8 @@ class ExamReader:
             return exams, index
 
         exams, index = get_or_compute_versioned(_EXAMS, key, version, compute)
+        # 临时缺少题库特征或错因时，当前页仍能看成绩，但不能把降级结果发布到学期缓存。
+        self.complete &= cacheable
         if with_data and data is None:
             data = assemble()
         return exams, index, data
@@ -395,12 +408,16 @@ def report_exam(db, reports_dir, sid, data_root):
         return reader.read(sid, name, with_data=True)
 
 
-def load_exams(db, reports_dir, sessions, student_ids, *, data_root):
+def load_exams(db, reports_dir, sessions, student_ids, *, data_root, sources=None):
     results = defaultdict(list)
     reader = ExamReader(db, reports_dir, data_root)
     with reader.stack:
         for sid, name in sessions.items():
-            exams, _, _ = reader.read(sid, name)
+            exams, _, data = reader.read(sid, name)
+            # Reuse a cold read only for this report. A warm projection requires no class read.
+            if sources is not None and data is not None:
+                sources[sid] = replace(data, students=[s for s in data.students if s.student_id in student_ids],
+                                       skipped=[], attendance_by_class={})
             for uid in student_ids:
                 if uid in exams:
                     results[uid].append(exams[uid])

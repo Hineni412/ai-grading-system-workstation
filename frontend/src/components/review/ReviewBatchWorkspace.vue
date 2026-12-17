@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vContentChange, vSelectInput } from '../../lib/utils'
-import { Option as TOption } from 'tdesign-vue-next'
+import { Option as TOption, Switch as TSwitch } from 'tdesign-vue-next'
 import TSelect from '../design-system/AppSelect.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
@@ -77,6 +77,7 @@ const wideAnswers = computed(() => props.items.some((item) =>
 ))
 const hasSearch = computed(() => !!props.search.text || props.search.studentId !== null)
 const scroller = ref<HTMLElement>()
+const showMarks = ref(true)
 const dirtyCount = computed(() => props.queueItems.filter(item => draftStore.drafts[reviewDraftKey(item)]?.dirty).length)
 const selectedQuestionLayout = computed<'compact' | 'expanded'>(() => {
   const questionType = props.questions
@@ -221,13 +222,20 @@ function onScoreKeydown(event: KeyboardEvent): void {
   }
   const direction = event.key === 'Tab' && event.shiftKey ? -1 : 1
   const inputs = [...(root.value?.querySelectorAll<HTMLInputElement>('[data-score-position]:not(:disabled)') ?? [])]
-  const currentIndex = inputs.indexOf(event.target as HTMLInputElement)
+  // 明细中的给分框映射回原卡片，只遍历一次当前批次的红框。
+  const origin = event.target as HTMLInputElement
+  const mirror = origin.dataset.scoreMirror
+  const currentIndex = mirror ? inputs.findIndex(input => input.id === mirror) : inputs.indexOf(origin)
+  event.preventDefault()
+  if (currentIndex < 0) return
   const target = direction > 0 ? inputs.slice(currentIndex + 1).find((input) => input.dataset.reviewRed === 'true')
     : inputs.slice(0, currentIndex).reverse().find((input) => input.dataset.reviewRed === 'true')
-  event.preventDefault()
   if (target) {
-    target.focus()
-    target.select()
+    const inPanel = mirror && origin.closest('.batch-comparison')
+      ?.querySelector<HTMLInputElement>(`[data-score-mirror="${target.id}"]`)
+    const next = inPanel || target
+    next.focus()
+    next.select()
     return
   }
   if (event.key === 'Enter' && direction > 0) {
@@ -326,6 +334,7 @@ watch([() => props.sessionId, () => props.selectedQuestionId], readRubric, { imm
           <TOption value="student_name" label="按姓名" />
         </TSelect>
       </label>
+      <label class="review-batch-toolbar__marks"><TSwitch v-model="showMarks" size="small" aria-label="批改标记" />批改标记</label>
       <div class="review-batch-toolbar__side">
         <div v-if="currentQuestion" class="review-batch-progress">
           <span>已确认 {{ currentQuestion.teacher_confirmed_count ?? 0 }}/{{ currentQuestion.total_count }} · 待处理 {{ pendingCount(currentQuestion) }}</span>
@@ -369,6 +378,7 @@ watch([() => props.sessionId, () => props.selectedQuestionId], readRubric, { imm
         :key="itemKey(item)"
         :item="item"
         :position="index"
+        :show-marks="showMarks"
         :submitting="submitting || refreshRequired === true || rubricState === 'loading'"
         :rubric="rubric"
         @open-item="emit('openItem', $event)"

@@ -98,3 +98,4 @@ agent_bridge/session_*/
 
 # Machine-local playwright CLI config
 .playwright/
+/.tone/skills/tone-ui/

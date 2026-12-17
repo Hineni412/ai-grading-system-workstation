@@ -8,9 +8,15 @@ function single(value: LocationQuery[string] | undefined) {
 }
 
 export function causeLocation(query: LocationQuery): CauseLink {
-  if (query.causeView === 'cross') return { causeView: 'cross' }
-  if (query.causeView === 'steps') return { causeView: 'steps', step: single(query.step) ?? '' }
-  return { causeView: 'mechanisms', mechanism: single(query.mechanism) ?? single(query.theme) ?? '' }
+  const mechanism = (single(query.mechanism) ?? single(query.theme) ?? '').split('|').pop() ?? ''
+  if (query.causeView === 'cross') {
+    const step = single(query.step)
+    return step ? { causeView: 'steps', step } : mechanism ? { causeView: 'mechanisms', mechanism } : { causeView: 'cross' }
+  }
+  if (query.causeView === 'steps' || (!query.causeView && !query.theme && !query.mechanism)) {
+    return { causeView: 'steps', step: single(query.step) ?? '' }
+  }
+  return { causeView: 'mechanisms', mechanism }
 }
 
 export function sharesClass(tab: string) {

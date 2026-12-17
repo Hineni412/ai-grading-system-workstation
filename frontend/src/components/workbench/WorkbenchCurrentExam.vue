@@ -88,14 +88,14 @@ function closeDetails() {
           <AppButton ref="toolsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'tools'"
             aria-controls="workbench-tools" @keydown.esc="closeDetails" @click="expanded = expanded === 'tools' ? null : 'tools'">更多考试工具</AppButton>
         </div>
-        <div v-show="expanded === 'tools'" id="workbench-tools" class="workbench-tools" @keydown.esc="closeDetails">
+        <div v-if="expanded === 'tools'" id="workbench-tools" class="workbench-tools" @keydown.esc="closeDetails">
           <AppButton id="workbench-chapters" variant="ghost" size="small" @click="$emit('open', '/question-bank?tab=exam')">章节考情</AppButton>
           <AppButton id="workbench-evaluation" variant="ghost" size="small" @click="$emit('open', `/results?tab=paper&session=${sessionId}`)">试卷评价</AppButton>
           <AppButton v-if="assembly" id="workbench-assembly" variant="ghost" size="small" @click="$emit('open', assembly.path)">{{ assembly.title }}</AppButton>
         </div>
       </template>
       <StatePanel v-if="readinessLoading && !allDone" kind="loading" title="正在读取考试配置" compact />
-      <StepProgress v-else v-show="(!allDone && !compact) || expanded === 'steps'" id="workbench-steps"
+      <StepProgress v-else-if="(!allDone && !compact) || expanded === 'steps'" id="workbench-steps"
         :steps="steps" :current="current" :orientation="compact ? 'horizontal' : 'vertical'" @keydown.esc="closeDetails" @select="$emit('select', $event)" />
       <div v-if="reports" class="workbench-report-line">
         <span><b>{{ overview.personal_reports?.stale }} 人</b>的个人报告需重新生成</span>

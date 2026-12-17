@@ -29,6 +29,7 @@ from backend.api.schemas.config import (
     ConfigEditorReadResponse,
     ConfigEditorSaveRequest,
     ConfigEditorSaveResponse,
+    ScoreSuggestionRequest,
     ConfigGenerationQuestionStatesResponse,
     ConfigGenerationRetryRequest,
     ConfigScanReviewRequest,
@@ -44,6 +45,7 @@ from backend.config_workspace.analysis_failure import read_config_analysis_failu
 from backend.config_workspace.editor import (
     ConfigEditorEdit,
     ConfigEditorValidationError,
+    project_config_editor,
     apply_config_editor_changes,
     validate_config_editor_candidate,
     ManualPartAnswerInput,
@@ -698,6 +700,42 @@ def get_config_editor(
             "stored_config_invalid",
             "Stored configuration is invalid",
         ) from None
+
+
+@router.post("/sessions/{session_id}/config/editor/suggestions", responses=CONFIG_EDITOR_ERROR_RESPONSES)
+def suggest_config_edits(
+    session_id: int,
+    request: ScoreSuggestionRequest,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    manager: JobManager = Depends(get_job_manager),
+) -> dict[str, Any]:
+    from backend.config_workspace.score_assist import InvalidScope, suggest
+    from question_bank.services.ai_tagging_service import AITaggingService
+
+    _require_active_session(db, session_id)
+    if not request.confirmed:
+        raise ApiError(422, "score_request_not_confirmed", "请先确认一次模型请求的费用。")
+    try:
+        manager.store.assert_config_session_idle(session_id, allow_saved_classification=True)
+        current = load_editor_config(db, session_id)
+        if not current.configured or current.revision != request.revision:
+            raise ConfigRevisionConflict("请重新读取本场赋分。")
+        if current.payload["rubric"].get("import_score_version"):
+            raise ApiError(422, "score_import_readonly", "原卷分值不支持 AI 调整。")
+        items = suggest(project_config_editor(current.payload), request.notes, AITaggingService)
+        if load_editor_config(db, session_id).revision != current.revision:
+            raise ConfigRevisionConflict("生成期间评分依据已变化。")
+        return {"revision": current.revision, "items": items}
+    except ApiError:
+        raise
+    except InvalidScope:
+        raise ApiError(422, "invalid_score_scope", "批注存在重复、未授权的手改项或不适合发送的内容。") from None
+    except ConfigSessionBusyError:
+        raise _config_busy_error(session_id) from None
+    except ConfigRevisionConflict as exc:
+        raise _editor_api_error(exc) from None
+    except Exception:
+        raise ApiError(502, "score_suggestion_failed", "未取得可用的修改建议，未改动评分依据。") from None
 
 
 def _publish_scoring_draft(

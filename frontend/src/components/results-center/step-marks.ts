@@ -5,7 +5,8 @@ import type {
   ReviewRubricSection,
 } from '../../api/review'
 import { isFiniteNumber, isRecord } from '../../api/validation'
-import { displayStepEvidence, stepExplanation } from '../../utils/grading-reasons'
+import { displayStepEvidence, stepExplanation, translateGradingReason } from '../../utils/grading-reasons'
+import { formatScore } from '../../lib/format'
 
 export interface StepEvidenceBox {
   page: 'front' | 'back'
@@ -19,7 +20,9 @@ export interface AnswerMark {
   kind: 'ink' | 'area' | 'question'
   box: StepEvidenceBox
   label: string
-  tone: 'neutral' | StepMark['tone']
+  tone: 'neutral' | 'blank' | StepMark['tone']
+  detail?: string
+  prefix?: string
 }
 
 interface StepAssessmentLike {
@@ -54,7 +57,7 @@ export interface StepMark {
   displayScore: number
 }
 
-const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩'
+const CIRCLED = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
 export const circledStep = (n: number) => CIRCLED[n - 1] ?? String(n)
 
 export function stepLabel(mark: StepMark): string {
@@ -67,6 +70,26 @@ export function stepNote(mark: StepMark): string {
     return [`沿用${circledStep(mark.carriedFrom)}的错误`, note].filter(Boolean).join('，')
   }
   return note || (mark.goal ? `核对「${mark.goal}」` : '未记录具体原因')
+}
+
+export function stepCaption(mark: StepMark): string {
+  const number = stepLabel(mark)
+  if (mark.tone === 'success') return `${number} ${formatScore(mark.displayScore)} 分`
+  const note = mark.brief || stepNote(mark)
+  return `${number} ${mark.tone === 'warning' ? '待核 · ' : ''}${note}`
+}
+
+// 识别不到位置、只剩划掉的笔迹或仅仅是零分，都不能推断为空题。
+export function isBlankAnswer(item: ResolvedReviewItem): boolean {
+  const { answer_state, answer_regions, answer_evidence_box, step_assessments } = item.metadata
+  return answer_state === 'blank' && !item.score_awarded && !asStepBox(answer_evidence_box)
+    && !(Array.isArray(answer_regions) && answer_regions.some(r => isRecord(r) && r.kind === 'work'))
+    && !(Array.isArray(step_assessments) && step_assessments.some(s => isRecord(s) && asStepBox(s.evidence_box)))
+}
+
+export function blankCaption(item: ResolvedReviewItem, prefix = '本题'): string {
+  if (!isBlankAnswer(item)) return ''
+  return `${prefix}未作答　${formatScore(item.score_awarded)} / ${formatScore(item.max_score)} 分`
 }
 
 /** 去掉与逐步说明重复的整题评语，保留书写扣分等额外信息。 */
@@ -88,14 +111,14 @@ export function reviewAnswerText(item: ResolvedReviewItem | null | undefined): s
 const OBJECTIVE_TYPES = new Set(['choice', 'fill_blank', 'judgement', 'true_false', 'direct_answer'])
 
 function isObjectiveAnswer(item: ResolvedReviewItem, rubric?: ReviewRubricSection | null): boolean {
-  return rubric?.question_type ? OBJECTIVE_TYPES.has(rubric.question_type) : typeof item.metadata.answer_state === 'string'
+  return rubric?.question_type ? OBJECTIVE_TYPES.has(rubric.question_type)
+    : typeof item.metadata.answer_state === 'string' && !hasStepMarks(item)
 }
 
-export function hasAnswerLocation(item: ResolvedReviewItem, rubric?: ReviewRubricSection | null): boolean {
+export function hasAnswerLocation(item: ResolvedReviewItem): boolean {
   const regions = item.metadata.answer_regions
   return asStepBox(item.metadata.answer_evidence_box) !== null
-    || (Array.isArray(regions) && regions.length > 0)
-    || isObjectiveAnswer(item, rubric)
+    || (Array.isArray(regions) && regions.some(region => isRecord(region) && asStepBox(region.box)))
 }
 
 export function answerMarksFor(
@@ -106,20 +129,29 @@ export function answerMarksFor(
 ): AnswerMark[] {
   const ink = asStepBox(item.metadata.answer_evidence_box)
   const objective = isObjectiveAnswer(item, rubric)
+  const blank = isBlankAnswer(item)
   let tone: AnswerMark['tone'] = 'neutral'
-  if (objective && item.score_status === 'ai_review') tone = 'warning'
+  if (blank) tone = 'blank'
+  else if (objective && item.score_status === 'ai_review') tone = 'warning'
   else if (objective && item.score_awarded !== null && item.max_score > 0) {
     tone = item.score_awarded >= item.max_score ? 'success' : 'danger'
   }
   const mapBox = (box: StepEvidenceBox) => view === 'crop'
     ? pageBoxToCropRect(box, layout ?? []) : box.page === view ? box : null
   const answer = reviewAnswerText(item)
+  const detail = translateGradingReason(
+    item.deduction_reason || item.error_summary || displayStepEvidence(item.metadata.review_reason),
+    answer ? `作答 ${answer}` : tone === 'warning' ? '请核对作答' : '未记录具体原因',
+  )
+  const caption = tone === 'blank' ? '未作答'
+    : tone === 'success' ? `${formatScore(item.score_awarded)} 分`
+      : tone === 'warning' ? `待核 · ${detail}` : detail
   const marks: AnswerMark[] = []
   const inkBox = ink && mapBox(ink)
   if (inkBox) {
     const evidence = (objective ? answer : displayStepEvidence(item.metadata.answer_evidence)) || answer
     const label = evidence ? `作答 ${evidence}` : '作答笔迹'
-    marks.push({ kind: 'ink', box: inkBox, label, tone })
+    marks.push({ kind: 'ink', box: inkBox, label: objective ? caption : label, tone, detail })
   }
   const regions = item.metadata.answer_regions
   if (Array.isArray(regions) && regions.length) {
@@ -129,24 +161,14 @@ export function answerMarksFor(
       const box = stored && mapBox(stored)
       if (!box) continue
       if (region.kind === 'work' && !(inkBox && sameEvidenceBox(inkBox, box))) {
-        marks.push({ kind: 'ink', box, label: answer && objective ? `作答 ${answer}` : '本题作答', tone })
+        marks.push({ kind: 'ink', box, label: objective ? caption : '本题作答', tone, detail })
       }
-      if (region.kind === 'slot') marks.push({ kind: 'area', box, label: '作答位', tone })
+      if (region.kind === 'slot') marks.push({ kind: 'area', box, label: caption, tone, detail })
       if (region.kind === 'question') marks.push({ kind: 'question', box, label: '题目位置', tone: 'neutral' })
     }
-    return marks
   }
-  if (marks.length) return marks
-  if (!objective || !layout?.length) return []
-  const state = item.metadata.answer_state
-  const text = state === 'blank' ? '空白' : state === 'discarded_only' ? '作答已划去' : answer
-  const label = text ? `作答区 · ${text}` : '作答区'
-  return layout.filter(segment => view === 'crop' || segment.page === view).map(segment => ({
-    kind: 'area', label, tone,
-    box: view === 'crop'
-      ? { page: segment.page, x: segment.left, y: segment.top, w: segment.width, h: segment.height }
-      : segment,
-  }))
+  // 整题裁图可能包含题干和其他小问，不能把它当成学生笔迹或空答位。
+  return marks
 }
 
 export const sameEvidenceBox = (first: StepEvidenceBox, second: StepEvidenceBox) =>
@@ -163,19 +185,6 @@ export function asStepBox(value: unknown): StepEvidenceBox | null {
   if (!isFiniteNumber(x) || !isFiniteNumber(y) || !isFiniteNumber(w) || !isFiniteNumber(h)) return null
   if (w <= 0 || h <= 0) return null
   return { page, x, y, w, h }
-}
-
-/** 深度复核草稿步骤分 → 与教师分同构的键值表（键 `${partId}::${stepId}`）。 */
-export function draftStepsToScoreMap(
-  stepScores: readonly { partId: string; stepId: string; scoreText: string }[] | undefined,
-): Record<string, number> | null {
-  if (!stepScores?.length) return null
-  const out: Record<string, number> = {}
-  for (const step of stepScores) {
-    const score = Number(String(step.scoreText ?? '').trim())
-    if (Number.isFinite(score)) out[`${step.partId || ''}::${step.stepId}`] = score
-  }
-  return out
 }
 
 /** part_id 只在两边都有时才比较（AI 步常不带 part_id，教师/草稿步带）。 */
@@ -196,19 +205,20 @@ function teacherScoreFor(
   return undefined
 }
 
-/** 保留完整定位信息供原卷滚动，显示层只标失分和待核。 */
+/** 按评分点顺序生成批注，只有已保存且版本匹配的教师结果能替代原批改。 */
 export function buildStepMarks(
   item: ResolvedReviewItem,
   rubric: ReviewRubricSection | null | undefined,
   teacherSteps?: Record<string, number> | null,
 ): StepMark[] {
   const raw = item.metadata?.step_assessments
-  if (!Array.isArray(raw)) return []
+  if (!Array.isArray(raw) || isBlankAnswer(item)) return []
   const steps = raw.filter(isRecord).filter(step => String(step.step_id ?? '').trim())
   const saved = item.metadata.teacher_review
   const confirmed = item.teacher_locked && isRecord(saved) && saved.revision === item.revision
     && Array.isArray(saved.steps) ? saved.steps.filter(isRecord) : []
-  if (item.teacher_locked && !confirmed.length && (item.score_awarded === item.max_score
+  if (item.teacher_locked && !confirmed.length && (
+    (item.score_awarded === item.max_score && steps.some(s => s.achievement !== 'full' && s.achievement !== 'equivalent'))
     || (typeof item.metadata.ai_score_awarded === 'number' && item.metadata.ai_score_awarded !== item.score_awarded))) return []
   const points: ReviewRubricPoint[] = Array.isArray(rubric?.points) ? rubric.points : []
   // 与评分步骤表 ①②③ 同序：命中评分点时取其在 points 中的序号，否则保持 AI 返回顺序。
@@ -242,11 +252,13 @@ export function buildStepMarks(
     const teacherOverride = teacherScore !== undefined
       && Number.isFinite(teacherScore)
       && teacherScore !== aiScore
-    let tone: StepMark['tone'] = 'success'
+    let tone: StepMark['tone'] = 'warning'
     if (teacherScore !== undefined && (teacherOverride || record)) {
-      tone = teacherScore >= (Number(record?.max_score) || maxScore) ? 'success' : 'danger'
+      const cap = Number(record?.max_score) || maxScore
+      tone = cap > 0 && teacherScore >= cap ? 'success' : 'danger'
     } else if (achievement === 'uncertain') tone = 'warning'
     else if (achievement === 'none' || achievement === 'partial' || carriedFrom !== null) tone = 'danger'
+    else if ((achievement === 'full' || achievement === 'equivalent') && aiScore > 0 && aiScore >= maxScore) tone = 'success'
     const evidence = displayStepEvidence(step.student_evidence)
     const teacherOnly = record?.deduction_source === 'teacher'
       || (teacherOverride && aiScore >= (Number(record?.max_score) || maxScore) && tone === 'danger')

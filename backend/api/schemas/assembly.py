@@ -114,7 +114,7 @@ class AssemblyExamItemRef(_AssemblyModel):
     question_id: str = Field(min_length=1, max_length=100)
 
 
-class AssemblyAssistantRequest(_AssemblyModel):
+class _AssemblyCandidateScope(_AssemblyModel):
     class_id: str = Field(default="", max_length=100)
     class_ids: list[str] = Field(default_factory=list, max_length=100)
     session_ids: list[int] = Field(default_factory=list, max_length=100)
@@ -122,8 +122,6 @@ class AssemblyAssistantRequest(_AssemblyModel):
     publication: str | None = Field(default=None, max_length=100)
     chapter_id: str = Field(default="", max_length=100)
     teaching_progress_chapter_id: str = Field(default="", max_length=100)
-    target_keys: list[str] | None = Field(default=None, max_length=100)
-    source_exam_item: AssemblyExamItemRef | None = None
     relative_difficulty: Literal["", "easier", "similar", "harder"] = ""
     single_only: bool = False
     shenzhen_only: bool = False
@@ -145,6 +143,20 @@ class AssemblyAssistantRequest(_AssemblyModel):
         if any(value <= 0 for value in self.session_ids):
             raise ValueError("考试编号无效")
         return self
+
+
+class AssemblyCandidateSelection(_AssemblyModel):
+    target_keys: list[str] | None = Field(default=None, max_length=100)
+    source_exam_item: AssemblyExamItemRef | None = None
+
+
+class AssemblyAssistantRequest(_AssemblyCandidateScope, AssemblyCandidateSelection):
+    pass
+
+
+class AssemblyCandidatePagesRequest(_AssemblyCandidateScope):
+    selections: list[AssemblyCandidateSelection] = Field(min_length=1, max_length=3)
+    preview_count: int = Field(ge=1, le=4)
 
 
 class AssemblyExamQuestionsRequest(_AssemblyModel):
@@ -284,3 +296,8 @@ class AssemblyAssistantResponse(_AssemblyModel):
     target_kind: Literal["skill", "type", "knowledge", "mixed"] = "skill"
     selection_summary: AssemblySelectionSummary
     source_match: AssemblySourceMatch | None = None
+
+
+class AssemblyCandidatePagesResponse(_AssemblyModel):
+    pages: list[AssemblyAssistantResponse]
+    previews: AssemblyQuestionListResponse

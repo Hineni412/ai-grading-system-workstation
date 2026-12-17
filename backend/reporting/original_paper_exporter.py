@@ -17,6 +17,7 @@ from backend.reporting.export_names import safe_filename_fragment, session_expor
 from backend.media.image_preprocessor import _enhanced_name
 from path_manager import resolve_stored_file_path
 from backend.question_id_contract import (
+    rubric_question_maximum,
     QuestionIdCatalog,
     canonical_parent_id,
     question_id_coordinates,
@@ -346,7 +347,6 @@ def aggregate_parent_question_scores(
         if parent_id is None or parent_id not in catalog.parent_ids:
             continue
         parts = question.get("parts")
-        part_scores: list[float] = []
         child_ids: set[str] = set()
         if isinstance(parts, list):
             for part in parts:
@@ -359,12 +359,10 @@ def aggregate_parent_question_scores(
                 if resolved is None:
                     continue
                 child_ids.add(resolved)
-                part_scores.append(_score_number(part.get("part_score"), default=0.0))
         formal_children[parent_id] = {
             child_id for child_id in child_ids if child_id != parent_id
         }
-        explicit_max = _score_number(question.get("max_score"), default=0.0)
-        parent_full_scores[parent_id] = explicit_max or sum(part_scores)
+        parent_full_scores[parent_id] = rubric_question_maximum(question) or 0.0
 
     resolved_details: dict[str, dict[str, Any]] = {}
     unresolved: list[str] = []

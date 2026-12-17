@@ -43,6 +43,16 @@ const answer = ref<InstanceType<typeof QuestionAnswerPreview>>()
 const skillList = ref<HTMLElement>()
 const cardEl = ref<HTMLElement>()
 const byNumber = ref(false)
+type CellReading = { position: string; stage: string; count: number }
+const overPosition = ref<CellReading>()
+const focusedPosition = ref<CellReading>()
+function readingOf(row: Skill, stage: keyof Skill['positions'], position: string): CellReading {
+  return { position, stage: stageNames[stage], count: row.positions[stage][position]?.length ?? 0 }
+}
+const activePosition = computed(() => overPosition.value ?? focusedPosition.value)
+watch([byNumber, () => props.section.id, () => props.visible], () => {
+  overPosition.value = focusedPosition.value = undefined
+})
 const target = computed(() => props.section.skills.some(row => row.target_kind === 'type') ? '题型' : '关键步骤')
 const cards = computed(() => typicalCardsOf(props.section))
 const index = computed(() => cards.value.findIndex(c => c.row === props.skill))
@@ -129,7 +139,10 @@ function shortcut(e: KeyboardEvent) {
       </div>
       <div v-else class="ce-skill-note">
         <button class="ce-link" type="button" @click="emit('cell',{section})">本节 {{ section.main_count }} 道真题 <ChevronRight :size="14" /></button>
-        <span v-if="byNumber">上排期中，下排期末，点击数字看题。</span>
+        <span v-if="byNumber && activePosition" class="ce-cell-reading">
+          {{ activePosition.stage }} · {{ activePosition.position === '20+' ? '第 20 题及以后' : '第 ' + activePosition.position + ' 题' }} · {{ activePosition.count }} 道
+        </span>
+        <span v-else-if="byNumber">上排期中，下排期末，点击数字看题。</span>
         <span v-else-if="lines.some(line => line.flag)"><i class="ce-mark" /> 常考且薄弱　·　点色段看原题</span>
         <span v-else>按覆盖卷组数排序，点色段看原题。</span>
       </div>
@@ -138,7 +151,7 @@ function shortcut(e: KeyboardEvent) {
           <span>{{ target }}</span>
           <span v-if="lesson">卷组</span>
           <span v-else-if="!byNumber" class="ce-legend"><span v-for="t in tiers" :key="t"><i :class="t"/>{{ tierNames[t] }}</span></span>
-          <div v-else class="ce-numbers"><span v-for="b in positions" :key="b">{{ b }}</span></div>
+          <div v-else class="ce-numbers"><span v-for="b in positions" :key="b" :class="{ 'ce-active-position': activePosition?.position === b }">{{ b }}</span></div>
           <span>{{ lesson ? '明显薄弱' : '题单' }}</span>
         </div>
         <div ref="skillList" class="ce-skill-list">
@@ -164,7 +177,10 @@ function shortcut(e: KeyboardEvent) {
                   <template v-for="b in positions" :key="b">
                     <button v-if="line.row.positions[stage][b]?.length" type="button"
                       :style="{'--power': .2 + .75 * line.row.positions[stage][b]!.length / line.peak}"
-                      :title="examTargetName(line.row)+' · '+stageNames[stage]+' · 第'+b+'题'"
+                      :class="{ 'ce-many': line.row.positions[stage][b]!.length > 9 }"
+                      @mouseenter="overPosition = readingOf(line.row, stage, b)" @mouseleave="overPosition = undefined"
+                      @focus="overPosition = undefined; focusedPosition = readingOf(line.row, stage, b)" @blur="focusedPosition = undefined"
+                      :title="examTargetName(line.row)+' · '+stageNames[stage]+' · 第'+b+'题'+' · '+line.row.positions[stage][b]!.length+' 道'"
                       :aria-label="examTargetName(line.row)+' · '+stageNames[stage]+' · 第'+b+'题 '+line.row.positions[stage][b]!.length+'道'"
                       @click="emit('cell',{section,skill:line.row,stage,position:b})">{{ line.row.positions[stage][b]!.length }}</button>
                     <i v-else />

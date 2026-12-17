@@ -3,6 +3,7 @@ import type { TrainingOverviewExamPosition } from '../../api/training'
 export interface StandingChartPoint {
   sessionId: number
   name: string
+  fullName: string
   position: TrainingOverviewExamPosition | null
 }
 
@@ -10,22 +11,23 @@ function esc(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function pointTitle(point: StandingChartPoint): string {
+export function pointTitle(point: StandingChartPoint): string {
   const p = point.position
-  if (!p || p.status === 'missing') return `${point.name} · 无成绩`
-  if (p.status === 'absent') return `${point.name} · 缺考`
-  const details = [point.name]
+  if (!p || p.status === 'missing') return `${point.fullName} · 无成绩`
+  if (p.status === 'absent') return `${point.fullName} · 缺考`
+  const details = [point.fullName]
   if (p.score != null) details.push(`${p.score} 分`)
-  if (p.rank != null && p.participant_count != null) details.push(`第 ${p.rank}/${p.participant_count} 名`)
-  if (p.percentile != null) details.push(`超过 ${Math.round(p.percentile * 100)}%`)
+  if (p.rank != null) details.push(`同场第 ${p.rank} 名`)
+  if (p.participant_count != null) details.push(`共 ${p.participant_count} 人`)
+  if (p.percentile != null) details.push(`百分位 ${Math.round(p.percentile * 100)}%`)
   return details.join(' · ')
 }
 
 export function standingSparkline(points: StandingChartPoint[]): string {
-  const w = 30 * points.length + 6
+  const w = Math.max(90, 12 * points.length)
   const h = 32
   const pad = 6
-  const x = (i: number) => 3 + 15 + 30 * i
+  const x = (i: number) => (i + 0.5) * w / points.length
   const y = (p: number) => pad + (1 - p) * (h - pad * 2)
   let segs = ''
   let marks = ''
@@ -35,8 +37,8 @@ export function standingSparkline(points: StandingChartPoint[]): string {
     if (!p || p.status === 'missing') { prev = -1; return }
     if (p.status === 'absent') {
       marks += `<g><title>${esc(pointTitle(point))}</title>`
-        + `<circle cx="${x(i)}" cy="${pad + 3}" r="4" fill="var(--color-bg-surface)" stroke="var(--color-danger)" stroke-width="1.6"/>`
-        + `<text x="${x(i)}" y="${h - 2}" font-size="var(--font-size-caption)" fill="var(--color-danger)" text-anchor="middle">缺</text></g>`
+        + `<circle cx="${x(i)}" cy="${pad + 3}" r="3" fill="var(--color-bg-surface)" stroke="var(--color-danger)" stroke-width="1.6"/>`
+        + `<text x="${x(i)}" y="${h - 2}" font-size="12" fill="var(--color-danger)" text-anchor="middle">缺</text></g>`
       prev = -1
       return
     }
@@ -48,7 +50,7 @@ export function standingSparkline(points: StandingChartPoint[]): string {
         segs += `<line x1="${x(prev)}" y1="${y(before.percentile)}" x2="${x(i)}" y2="${y(pct)}" stroke="var(--color-accent)" stroke-width="1.4"/>`
       }
     }
-    marks += `<g><title>${esc(pointTitle(point))}</title><circle cx="${x(i)}" cy="${y(pct)}" r="3.2" fill="var(--color-accent)"/></g>`
+    marks += `<g><title>${esc(pointTitle(point))}</title><circle cx="${x(i)}" cy="${y(pct)}" r="2.4" fill="var(--color-accent)"/></g>`
     prev = i
   })
   return `<svg class="standing-spark" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">${segs}${marks}</svg>`

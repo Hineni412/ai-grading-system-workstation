@@ -1,8 +1,9 @@
 import { computed, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
+import { readLocalPreference, writeLocalPreference } from '../lib/local-preferences'
 
+import { getCurriculum } from '../api/curriculum-catalog'
 import {
-  questionBankApi,
   type CurriculumCatalog,
   type CurriculumVolume,
 } from '../api/question-bank'
@@ -11,7 +12,7 @@ export const CURRICULUM_SCOPE_STORAGE_KEY = 'ai-grading:curriculum-scope:v1'
 export type CurriculumScopeLoadState = 'idle' | 'loading' | 'ready' | 'error'
 
 function readPersistedVolumeId(): string | null {
-  const value = globalThis.localStorage?.getItem(CURRICULUM_SCOPE_STORAGE_KEY)?.trim()
+  const value = readLocalPreference(CURRICULUM_SCOPE_STORAGE_KEY)?.trim()
   return value || null
 }
 
@@ -29,15 +30,11 @@ export const useCurriculumScopeStore = defineStore('curriculum-scope', () => {
 
   function applySelection(volumeId: string | null): void {
     selectedVolumeId.value = volumeId
-    if (volumeId === null) {
-      globalThis.localStorage?.removeItem(CURRICULUM_SCOPE_STORAGE_KEY)
-    } else {
-      globalThis.localStorage?.setItem(CURRICULUM_SCOPE_STORAGE_KEY, volumeId)
-    }
+    writeLocalPreference(CURRICULUM_SCOPE_STORAGE_KEY, volumeId)
   }
 
   async function initialize(
-    loader: () => Promise<CurriculumCatalog> = () => questionBankApi.getCurriculum(undefined, false),
+    loader: () => Promise<CurriculumCatalog> = () => getCurriculum(undefined, false),
   ): Promise<void> {
     if (initializeRequest) return initializeRequest
     if (loadState.value === 'ready') return
@@ -53,7 +50,7 @@ export const useCurriculumScopeStore = defineStore('curriculum-scope', () => {
           selectedVolumeId.value = persisted
         } else {
           selectedVolumeId.value = null
-          if (persisted) globalThis.localStorage?.removeItem(CURRICULUM_SCOPE_STORAGE_KEY)
+          if (persisted) writeLocalPreference(CURRICULUM_SCOPE_STORAGE_KEY, null)
         }
         loadState.value = 'ready'
       } catch {

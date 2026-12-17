@@ -819,7 +819,8 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
     assert overview["summary"]["needs_review_item_count"] == 2
     assert all(not student["items"] for student in overview["students"])
     analysis = client.get(f"{base}/analysis/questions/Q1/students").json()["items"]
-    assert next(row for row in analysis if row["detail_id"] == detail_id)["score_awarded"] == 8
+    original = next(row for row in analysis if row["detail_id"] == detail_id)
+    assert original["score_awarded"] == 8 and original["max_score"] == 3 and original["needs_review"]
     # Reject the entire batch if a later detail belongs to another result,
     # is outside SQLite's integer range, or occurs twice.
     first = {"result_id": result_id, "detail_id": detail_id, "score_awarded": 3}
@@ -902,6 +903,10 @@ def test_confirm_already_final_item_does_not_trigger_pipeline(
     review_url = f"/api/sessions/{session_id}/review/questions"
     groups = client.get(review_url, params={"scope": "teacher_final"}).json()["items"]
     assert [(group["question_id"], group["total_count"]) for group in groups] == [("第10题合计", 1)]
+    center = client.get(f"/api/sessions/{session_id}/results-center").json()
+    # 全班只有合并分、无人持有小问分时，卷面满分也必须包含这一组。
+    assert center["summary"]["max_score"] == center["students"][0]["max_score"]
+    assert sum(item["max_score"] for item in center["students"][0]["items"] if item.get("combined_group")) == 10
     service = ReviewApplicationService(db)
     session = db.sessions.get_grading_session(session_id)
     assert service.ai_review_summary(session_id, session) == {"question_count": 1, "item_count": 1}
@@ -1713,14 +1718,39 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     with seed.db._connect() as conn:
         paper_id = conn.execute("SELECT paper_id FROM session_results WHERE id=?", (seed.result_id,)).fetchone()[0]
     locks = seed.db.reviews.list_teacher_score_locks(seed.session_id)
+    from backend.cause_analysis import load_analysis
+
+    def visible_results():
+        return load_analysis(seed.db, seed.session_id, seed.data_root / "reports", "", 3)
+
+    before_unlink = visible_results()
+    assert set(before_unlink.scope.members) == {int(student_id)}
+    assert "Alice" not in json.dumps(before_unlink.summary())
+    assert before_unlink.current.coverage["scan"] == 1
+    from backend.cause_scope import read_data
+    from backend.reporting.personal_learning import read_semester
+
+    def report_owners():
+        data = read_data(seed.db, seed.data_root, seed.session_id)
+        by_owner = read_semester(seed.db, data, seed.data_root / "reports", seed.data_root, {},
+                                 {int(student_id)})
+        return {uid for uid, exams in by_owner.items() if seed.session_id in exams}
+
+    assert report_owners() == {int(student_id)}
     revision = assignment.list(seed.session_id)["revision"]
     assignment.unlink(seed.session_id, paper_id, int(student_id), revision)
+    unlinked = visible_results()
+    assert unlinked.revision != before_unlink.revision
+    assert not unlinked.scope.members and not unlinked.current.events and not unlinked.current.missing
+    assert report_owners() == set()
     assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == []
     assert seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id]) == []
     assert seed.db.results.get_active_assessment_links(**link_scope) == []
     retained = assignment.detail(seed.session_id, paper_id)
     assert retained["score"] == 6 and retained["items"][0]["teacher_final"] is True
     assignment.claim(seed.session_id, paper_id, int(student_id), retained["revision"])
+    assert set(visible_results().scope.members) == {int(student_id)}
+    assert report_owners() == {int(student_id)}
     assert seed.db.reviews.list_teacher_score_locks(seed.session_id) == locks
     restored = seed.db.results.get_active_assessment_evidence(student_ids=[str(student_id)], session_ids=[seed.session_id])
     assert restored[0]["assessment_state"]["teacher_review"] == review
@@ -1807,6 +1837,12 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     assert product in labeled[extension] and labeled[factor] == graph[factor]
     elsewhere = "sk_bnu24_math_g8_lower_4_2_9999"
     assert prerequisites(elsewhere, name=extension_name) == prerequisites(elsewhere)
+    # 先修排查允许跨册，但不能反向传播失分。移项还有有理数加减这个排查方向。
+    addition = "sk_bnu24_math_g7_upper_2_2_201"
+    subtraction = "sk_bnu24_math_g7_upper_2_2_202"
+    assert subtraction in graph["sk_bnu24_math_g7_upper_5_2_202"] and addition in graph[subtraction]
+    assert "sk_bnu24_math_g7_upper_5_3_201" in graph["sk_bnu24_math_g8_upper_1_3_102"]
+    assert "sk_bnu24_math_g8_lower_5_3_902" in graph["sk_bnu24_math_g9_lower_2_3_901"]
     exams = []
     for exam in (1, 2):
         diagnosis = SessionStepDiagnosis({}, {}, {}, exam, f"合成考试{exam}")
@@ -1861,11 +1897,45 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
         {**sign, "state": state} for state in ("carried", "met", "blank", "uncertain", "unknown")
     ] + [{**algebra, "reason": reason} for reason in (
         "移项正确，合并同类项错误", "并非移项未变号", "疑似移项未变号", "去分母时没有漏乘整数项",
+        "移项未变号或有理数加减算错", "移项符号有误还是减法算错，卷面无法区分",
         "去括号时漏乘整数项", "去分母后计算错误", "符号与变向失误", "漏项/漏乘/系数失误",
     )]
     ignored.append({**sign, "process_unconfirmed": True})
     first.students[2] = {"Q3": {"steps": ignored}}
     process_exams = [first, second]
+    from integration.step_mastery import _exam_actions, summarize_actions
+    times = {"11": "2026-04-01", "12": "2026-04-02"}
+    actions = list(_exam_actions(process_exams, times, {}))
+    summary = summarize_actions(actions)
+    assert set(summary) == {"1"}
+    assert {item["key"] for item in summary["1"]} == {move, multiply}
+    assert all((item["losses"], item["failed"], item["status"]) == (2, 2, "repeated")
+               for item in summary["1"])
+    from backend.step_trace import verified_actions
+    teacher = dict(key_steps=[{"key": move, "name": "移项"}], explicit_step=True, teacher_step=True, state="met")
+    assert verified_actions(teacher) == {move: "met"}
+    assert verified_actions({**teacher, "state": "independent"}) == {move: "independent"}
+    assert not verified_actions({**teacher, "teacher_step": False})
+    assert not verified_actions({**teacher, "process_unconfirmed": True})
+    from backend.reporting.personal_portrait import _common_step
+    failed = {**teacher, "state": "independent"}
+    diagnosis = SimpleNamespace(students={
+        uid: {"Q1": {"steps": [step]}} for uid, step in enumerate(
+            [teacher, failed, failed, {**failed, "process_unconfirmed": True}], 1)
+    })
+    assert _common_step(diagnosis, ["Q1"])[1:] == (2 / 3, {2, 3}, {1})
+    same_paper = [("1", move, a[2], ("Q4",), *a[4:]) for a in actions if a[1] == move]
+    one_session = [a for a in (*actions, *same_paper) if a[2] == ("exam", 11) and a[1] == move]
+    multiple, = summarize_actions(one_session)["1"]
+    assert (multiple["status"], multiple["failed"], multiple["losses"]) == ("multiple", 1, 2)
+    from datetime import datetime, timezone
+    later = ("1", move, ("training", "T", 1), ("A", "P"), datetime(2026, 4, 3, tzinfo=timezone.utc),
+             "met", ("kp_test_t01",), ())
+    summary = summarize_actions([later, *actions, later])
+    recovered_move = next(row for row in summary["1"] if row["key"] == move)
+    assert (recovered_move["status"], recovered_move["activities"], len(recovered_move["events"])) == ("improved", 3, 3)
+    other = ("2", *later[1:])
+    summary.update(summarize_actions([other]))
     traces = {str(s): list(observations(process_exams, s)) for s in (1, 2)}
     learned = trace(traces)
     errors = {r["key"]: r for r in collect_student_key_step_repeats(process_exams, 1)["repeated"]}
@@ -1895,7 +1965,8 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     traces["1"].append((12, "Q3", extension, extension_name, "independent", (), "", False))
     evidence = {"students": [{"student_id": s, "student_name": f"学生{s}", "student_code": s,
                               "class_id": "A"} for s in rows],
-                "sessions": [], "traces": traces, "steps": {(1, "Q1", "s1"): ("type", ((root, names[root]),), ())},
+                "sessions": [], "traces": traces, "step_mastery": summary,
+                "steps": {(1, "Q1", "s1"): ("type", ((root, names[root]),), ())},
                 "rows": {"1": [(0, 1, "Q1", "s1", "met")]}}
     with closing(sqlite3.connect(store.db_path)) as connection:
         connection.executescript("""
@@ -1912,6 +1983,8 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     published, stale = store.read_key_step_evidence("v", "rev", lambda _: ["1"])
     assert stale and published["rows"] == evidence["rows"]
     assert published["traces"] == {"1": traces["1"]}
+    assert published["step_mastery"] == {"1": summary["1"]}
+    assert set(_key_step_type_stats(published).step_mastery) == {"1"}
     recovered_trace = _key_step_type_stats(published).trace
     assert tuple(recovered_trace["nodes"][extension]["parents"]) == labeled[extension]
     assert recovered_trace["paths"][extension][product]["tone"] == "check"

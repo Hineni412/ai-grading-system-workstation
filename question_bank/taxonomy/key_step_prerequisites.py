@@ -76,13 +76,22 @@ _SECTION_RULES = (
 )
 
 
-def _section_bases(key, name):
+def _section_rule(key, name):
     section = key.removeprefix(_PREFIX).rsplit("_", 1)[0]
-    matches = [targets for part, concepts, targets in _SECTION_RULES
+    matches = [(concepts, targets) for part, concepts, targets in _SECTION_RULES
                if part == section and all(concept in name for concept in concepts)]
-    if len(matches) == 1:
-        return tuple(_PREFIX + code for code in matches[0])
-    return None
+    return matches[0] if len(matches) == 1 else None
+
+
+def section_concepts(key, name):
+    """扩展步骤只使用在本小节能唯一对应的一组概念。"""
+    rule = _section_rule(key, name)
+    return rule[0] if rule else ()
+
+
+def _section_bases(key, name):
+    rule = _section_rule(key, name)
+    return tuple(_PREFIX + code for code in rule[1]) if rule else None
 
 
 # 无法唯一匹配的旧版本仍沿用所在单元的基础操作。七上起始单元没有更早的先修。

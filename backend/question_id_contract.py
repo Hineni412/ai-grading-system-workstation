@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
@@ -267,6 +268,77 @@ def _iter_questions(document: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     if not isinstance(questions, list):
         return []
     return [q for q in questions if isinstance(q, Mapping)]
+
+
+def _maximum(item: Mapping[str, Any], *keys: str) -> float | None:
+    for key in keys:
+        value = item.get(key)
+        if value is None:
+            continue
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        return number if math.isfinite(number) and number >= 0 else None
+    return None
+
+
+def rubric_question_maximum(question: Mapping[str, Any]) -> float | None:
+    """大题未给满分时，只有各小问满分都明确才可相加。"""
+    if question.get("max_score") is not None or question.get("score") is not None:
+        return _maximum(question, "max_score", "score")
+    parts = question.get("parts")
+    if not isinstance(parts, list) or not parts:
+        return None
+    total = 0.0
+    for part in parts:
+        if not isinstance(part, Mapping):
+            return None
+        score = _maximum(part, "part_score", "max_score", "score")
+        if score is None:
+            return None
+        total += score
+    return total
+
+
+def rubric_scoring_items(
+    question: Mapping[str, Any], *, include_parent: bool = False,
+) -> Iterable[tuple[str, float | None]]:
+    """默认只列计分明细。单问与父题同号时优先用父题满分，缺失才取小问。"""
+    qid = str(question.get("question_id") or "").strip()
+    parts = question.get("parts")
+    children = [
+        (pid, part) for part in (parts if isinstance(parts, list) else [])
+        if isinstance(part, Mapping) and (pid := str(part.get("part_id") or "").strip())
+    ]
+    same = len(children) == 1 and children[0][0] == qid
+    if qid and (include_parent or not children or same):
+        yield qid, rubric_question_maximum(question)
+    for pid, part in children:
+        if pid != qid:
+            yield pid, _maximum(part, "part_score", "max_score", "score")
+
+
+def rubric_detail_scores(rubric: Mapping[str, Any]) -> dict[str, float | None]:
+    """完整性校验保留未知满分，避免把缺失当成零分上限。"""
+    return {qid: score for question in _iter_questions(rubric) for qid, score in rubric_scoring_items(question)}
+
+
+def rubric_score_map(rubric: Mapping[str, Any], *, include_parent: bool = True) -> dict[str, float]:
+    return {qid: score for question in _iter_questions(rubric)
+            for qid, score in rubric_scoring_items(question, include_parent=include_parent) if score is not None}
+
+
+def score_type_maps_from_rubric(rubric: Mapping[str, Any]) -> tuple[dict[str, float], dict[str, str]]:
+    scores, types = {}, {}
+    for question in _iter_questions(rubric):
+        question_type = str(question.get("question_type") or "").strip()
+        for qid, score in rubric_scoring_items(question, include_parent=True):
+            scores[qid] = score if score is not None else 0.0
+            types[qid] = question_type
+    return scores, types
 
 
 def _question_detail_ids(question: Mapping[str, Any]) -> tuple[str, list[str], dict[str, str]]:

@@ -72,7 +72,6 @@
   background: var(--color-bg-app);
   color: var(--color-text-muted);
 }
-.call-search:focus-within { border-color: var(--color-accent); background: var(--color-bg-surface); }
 .call-search input { min-width: 0; width: 100%; color: var(--color-text-primary); font-size: var(--font-size-caption); outline: none; background: none; }
 .call-query .call-kind { width: clamp(118px, 13cqw, 190px); flex-shrink: 0; }
 .call-empty { margin: auto; text-align: center; }
@@ -143,7 +142,6 @@
   min-width: 0;
   flex-direction: column;
   container: call-detail / inline-size;
-  outline: none;
 }
 .call-subject { padding: 16px 24px 6px; }
 .call-title, .call-facts { flex-wrap: wrap; }

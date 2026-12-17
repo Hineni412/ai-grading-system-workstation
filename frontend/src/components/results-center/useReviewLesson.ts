@@ -7,6 +7,7 @@ import {
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { registerReviewLessonSave } from '../../composables/useSessionSwitch'
 import { useJobStore } from '../../stores/jobs'
+import { lessonRead } from './entry-reads'
 
 export interface ReviewLessonProps { sessionId: number; className: string; focusQuestion?: string | null; classNames?: string[] }
 const TIERS = ['精讲', '略讲', '不讲'] as const
@@ -45,7 +46,7 @@ function themeBlocks(deck: LessonDeck): LessonBlock[] {
 
 export function useReviewLesson(props: ReviewLessonProps) {
   const draft = ref<LessonDraft | null>(null), deck = ref<LessonDeck | null>(null)
-  const loading = ref(false), creating = ref(false), error = ref(''), saving = ref(false), saveError = ref('')
+  const loading = ref(true), creating = ref(false), error = ref(''), saving = ref(false), saveError = ref('')
   const sourceChanged = ref(false), legacyDraft = ref(false)
   const syncingScores = ref(false), pendingExport = ref(false)
   const exportJob = ref<number | null>(null), notice = ref('')
@@ -214,7 +215,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
     exportJob.value = null; creating.value = false
     selected.value = null
     try {
-      let state = await api.get(nextSid, nextClass, controller.signal)
+      let state = await lessonRead.read(controller.signal, nextSid, nextClass)
       if (generation !== scopeGeneration || controller.signal.aborted) return
       if (state.draft && state.source_changed) {
         syncingScores.value = true

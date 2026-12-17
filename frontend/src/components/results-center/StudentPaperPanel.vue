@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { Check, ChevronLeft, ChevronRight, Grid2x2, Minus, Plus } from '@lucide/vue'
+import AppIconButton from '../design-system/AppIconButton.vue'
+import { itemHeatStyle, shortQuestionId } from './matrix-inspection'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { importCards, type ImportCardPage } from '../../api/score-import'
@@ -8,8 +11,6 @@ import type {
   ResultsCenterStudent,
 } from '../../api/results-center'
 import {
-  fetchCropLayout,
-  type CropLayoutSegment,
   type ResolvedReviewItem,
   type ReviewRubricPoint,
   type ReviewRubricSection,
@@ -36,11 +37,13 @@ import PaperMarksLayer from './PaperMarksLayer.vue'
 import PaperQuestionFocus from './PaperQuestionFocus.vue'
 import StepNotes from './StepNotes.vue'
 import StepMarksLayer from './StepMarksLayer.vue'
+import StepMarkRail from './StepMarkRail.vue'
+import { provideStepFocus } from './step-focus'
 import {
   answerMarksFor,
+  blankCaption,
   buildStepMarks,
   extraExplanation,
-  hasAnswerLocation,
   reviewAnswerText,
   teacherStepsFor,
   type StepMark,
@@ -71,6 +74,7 @@ const props = defineProps<{
   student: ResultsCenterStudent
   items: ResultsCenterItem[]
   initialItemKey?: string | null
+  startOnPage?: boolean
   editable?: boolean
   imported?: boolean
   assignmentRevision?: number
@@ -90,10 +94,13 @@ const page = ref<PageRole>('front')
 const scale = ref(1)
 const view = ref<'question' | 'page'>('question')
 const selectedItemKey = ref<string | null>(null)
-const activeStepKey = ref<string | null>(null)
+const { active: activeStepKey, pinned, hover, select, reset } = provideStepFocus(() => selectedItemKey.value)
+const marksVisible = ref(true)
+watch(marksVisible, visible => { if (!visible) reset() })
 const paperScroll = ref<HTMLDivElement | null>(null)
 const paperImage = ref<HTMLImageElement | null>(null)
-const paperList = ref<HTMLOListElement | null>(null)
+const paperList = ref<HTMLElement | null>(null)
+const scoreGrid = ref<HTMLElement | null>(null)
 
 const workspace = ref<RegionWorkspace | null>(null)
 const cards = ref<ImportCardPage[]>([])
@@ -276,10 +283,23 @@ const panelStepMarks = computed<StepMark[]>(() => {
   return item ? buildStepMarks(item, reviewContext.value.rubric, teacherStepsFor(item)) : []
 })
 const attentionSteps = computed(() => panelStepMarks.value.filter(mark => mark.tone !== 'success'))
+const blank = computed(() => selectedReviewItem.value ? blankCaption(selectedReviewItem.value) : '')
+function markFor(point: ReviewRubricPoint) {
+  return panelStepMarks.value.find(m => m.box && m.stepId === point.step_id && (!m.partId || m.partId === point.part_id))
+}
+function onPointClick(point: ReviewRubricPoint, event: MouseEvent) {
+  if ((event.target as Element).closest('button,input,details,select,textarea,a,label')) return
+  const mark = markFor(point)
+  if (mark) select(mark.key)
+}
+watch([activeStepKey, pinned], ([key, fixed]) => {
+  if (!key || !fixed) return
+  marksVisible.value = true
+  if (!showQuestionView.value && activePageStep.value) void nextTick(scrollToSelectedMark)
+})
 const summaryReason = computed(() => extraExplanation(deductionText.value, attentionSteps.value))
 const pageStepMarks = computed(() => panelStepMarks.value.filter((mark) => mark.box?.page === page.value))
 const activePageStep = computed(() => pageStepMarks.value.find(mark => mark.key === activeStepKey.value))
-const answerLayout = ref<CropLayoutSegment[] | null>(null)
 const answerOnPage = computed(() => {
   const item = selectedReviewItem.value
   if (!item) return null
@@ -288,30 +308,15 @@ const answerOnPage = computed(() => {
     ?? answerMarksFor(item, rubric, null, page.value === 'front' ? 'back' : 'front')[0]
     ?? null
 })
-const answerLayoutUrl = computed(() => {
-  const item = selectedReviewItem.value
-  return view.value === 'page' && !props.imported && item && !answerOnPage.value
-    && hasAnswerLocation(item, reviewContext.value.rubric) ? item.media.crop_layout_url : null
-})
 const pageAnswerMarks = computed(() => selectedReviewItem.value
-  ? answerMarksFor(selectedReviewItem.value, reviewContext.value.rubric, answerLayout.value, page.value)
+  ? answerMarksFor(selectedReviewItem.value, reviewContext.value.rubric, null, page.value)
   : [])
-watch(answerLayoutUrl, async (url, _, onCleanup) => {
-  answerLayout.value = null
-  if (!url) return
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  const layout = await fetchCropLayout(url, controller.signal).catch(() => null)
-  if (controller.signal.aborted) return
-  answerLayout.value = layout
-  void nextTick(scrollToSelectedMark)
-})
 
 const importedMarksOnPage = computed(() => props.imported
   ? marks.value.filter((mark) => mark.page === page.value)
   : [])
 
-// 左侧「本题」视图：选中题有裁剪图时默认展示；整页视图由「看整页」显式进入。
+// 按入口选择本题或整页。本题裁剪不可用时回退到整页。
 const focusCropUrl = computed(() => selectedReviewItem.value?.media.crop_url ?? null)
 const hasFocusCrop = computed(() => (
   focusCropUrl.value !== null && focusCropUrl.value !== failedCropUrl.value
@@ -331,12 +336,14 @@ const hasPrevItem = computed(() => selectedIndex.value > 0)
 const hasNextItem = computed(() => (
   selectedIndex.value >= 0 && selectedIndex.value < props.items.length - 1
 ))
-const focusScoreText = computed(() => {
-  const item = selectedItem.value
-  if (item === null) return ''
-  const score = resolvedItemScore(item)
-  return score === null ? '未出分' : `得分 ${formatScore(score)}/${formatScore(item.max_score)}`
-})
+function openPage(role: PageRole) {
+  page.value = role
+  view.value = 'page'
+  void nextTick(() => {
+    if (selectedMark.value?.page === role) scrollToSelectedMark()
+    else if (paperScroll.value) paperScroll.value.scrollTop = 0
+  })
+}
 
 const rubricParts = computed(() => {
   const parts = new Map<string, {
@@ -470,7 +477,7 @@ function readReviewSelection(): Promise<boolean> {
   return promise
 }
 
-defineExpose({ readReviewSelection, selectedItemKey })
+defineExpose({ readReviewSelection, selectedItemKey, submitting, view })
 
 async function submitReviewContext(): Promise<void> {
   const item = reviewContext.value.item
@@ -553,8 +560,22 @@ function dedupedAnswers(point: ReviewRubricPoint): string[] {
 }
 
 function scrollToSelectedRow(): void {
-  paperList.value?.querySelector<HTMLElement>('[aria-expanded="true"]')
-    ?.scrollIntoView?.({ block: 'start' })
+  if (paperList.value) paperList.value.scrollTop = 0
+}
+
+function showGrid() {
+  const active = scoreGrid.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  active?.focus({ preventScroll: true })
+  scoreGrid.value?.scrollIntoView?.({ block: 'start' })
+  active?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function scoreHint(item: ResultsCenterItem) {
+  return [item.question_id, `${formatScore(resolvedItemScore(item))} / ${formatScore(item.max_score)} 分`,
+    scoreStatusLabel(item.score_status), hasUnsavedDraft(item) && '未保存', item.combined_group && '合并给分',
+    unexpectedIds.value.has(item.question_id) && '意外失分',
+    props.imported && marks.value.length && !markByItem.value.has(item.review_item_id) && '卷面未框选',
+  ].filter(Boolean).join(' · ')
 }
 
 function scrollToSelectedMark(): void {
@@ -583,25 +604,19 @@ function scrollToSelectedMark(): void {
 }
 
 function showFullPage(): void {
+  const chosen = panelStepMarks.value.find(mark => mark.key === activeStepKey.value)?.box
   const lossBox = attentionSteps.value.find(mark => mark.box)?.box
   const firstBox = panelStepMarks.value.find(mark => mark.box)?.box
-  if (lossBox && !pageStepMarks.value.some(mark => mark.tone !== 'success')) page.value = lossBox.page
+  if (chosen) page.value = chosen.page
+  else if (lossBox && !pageStepMarks.value.some(mark => mark.tone !== 'success')) page.value = lossBox.page
   else if (firstBox && pageStepMarks.value.length === 0) page.value = firstBox.page
   else if (!firstBox && answerOnPage.value) page.value = answerOnPage.value.box.page
   view.value = 'page'
   void nextTick(scrollToSelectedMark)
 }
 
-function showStepOnPage(mark: StepMark): void {
-  if (!mark.box) return
-  activeStepKey.value = mark.key
-  page.value = mark.box.page
-  view.value = 'page'
-  void nextTick(scrollToSelectedMark)
-}
-
 function showQuestion(): void {
-  activeStepKey.value = null
+  reset()
   view.value = 'question'
 }
 
@@ -648,7 +663,7 @@ function onQuestionKeydown(event: KeyboardEvent): void {
     && event.key !== 'PageUp' && event.key !== 'PageDown'
   ) return
   if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  if (!(event.target instanceof Element) || !event.target.closest('.results-drawer')
+  if (!(event.target instanceof Element) || !event.target.closest('.results-drawer:not(.is-report)')
     || document.querySelector('.app-dialog[data-state="open"]')) return
   if (questionKeyEditable(event.target)) return
   const next = props.items[selectedIndex.value + (
@@ -702,12 +717,12 @@ watch(() => props.assignmentRevision, () => {
 })
 
 watch(() => props.initialItemKey, (key) => {
-  const item = props.items.find((entry) => entry.review_item_id === key)
-  if (item) {
-    selectItemFocused(item)
-  } else if (key == null && props.items.length > 0) {
-    selectItemFocused(props.items[0]!)
-  }
+  const item = key == null ? props.items[0] : props.items.find(entry => entry.review_item_id === key)
+  if (!item) return
+  if (props.startOnPage) {
+    selectItem(item)
+    view.value = 'page'
+  } else selectItemFocused(item)
 }, { immediate: true, flush: 'post' })
 
 // 题框异步读回后，再定位到目标题所在的正面或反面。
@@ -725,62 +740,26 @@ watch(pageStepMarks, () => {
   <div class="paper-panel">
     <div class="paper-viewer">
       <div class="paper-viewer__toolbar">
-        <div
-          v-if="showQuestionView"
-          class="paper-viewer__nav"
-          role="group"
-          aria-label="题目切换"
-        >
-          <button
-            type="button"
-            :disabled="!hasPrevItem"
-            @click="stepSelectedItem(-1)"
-          >← 上一题</button>
-          <span class="paper-viewer__pos">
-            {{ selectedItem ? `${selectedItem.question_id} ${focusScoreText}` : '' }}
-          </span>
-          <button
-            type="button"
-            :disabled="!hasNextItem"
-            @click="stepSelectedItem(1)"
-          >下一题 →</button>
-          <button type="button" @click="showFullPage">看整页</button>
+        <div class="paper-viewer__pages" role="group" aria-label="卷面">
+          <button v-if="showQuestionView || hasFocusCrop" type="button" :class="{ 'is-active': showQuestionView }"
+            :aria-pressed="showQuestionView" @click="showQuestion">本题</button>
+          <button type="button" :class="{ 'is-active': !showQuestionView && page === 'front' }"
+            :aria-pressed="!showQuestionView && page === 'front'" @click="openPage('front')">{{ pageLabel('front', '正面') }}</button>
+          <button type="button" :class="{ 'is-active': !showQuestionView && page === 'back' }"
+            :aria-pressed="!showQuestionView && page === 'back'" @click="openPage('back')">{{ pageLabel('back', '反面') }}</button>
         </div>
-        <template v-else>
-          <div v-if="hasFocusCrop" class="paper-viewer__pages" role="group" aria-label="返回本题">
-            <button type="button" @click="showQuestion">回到本题</button>
-          </div>
-          <div class="paper-viewer__pages" role="group" aria-label="卷面">
-            <button
-              type="button"
-              :class="{ 'is-active': page === 'front' }"
-              :aria-pressed="page === 'front'"
-              @click="page = 'front'"
-            >{{ pageLabel('front', '正面') }}</button>
-            <button
-              type="button"
-              :class="{ 'is-active': page === 'back' }"
-              :aria-pressed="page === 'back'"
-              @click="page = 'back'"
-            >{{ pageLabel('back', '反面') }}</button>
-          </div>
-        </template>
         <div class="paper-viewer__zoom" role="group" aria-label="缩放">
-          <button type="button" @click="scale = 1">适应宽度</button>
-          <button
-            type="button"
-            :disabled="scale <= 1"
-            @click="scale = Math.max(1, scale - 0.25)"
-          >缩小</button>
-          <button
-            type="button"
-            :disabled="scale >= 3"
-            @click="scale = Math.min(3, scale + 0.25)"
-          >放大</button>
-          <output>{{ Math.round(scale * 100) }}%</output>
+          <button v-if="!imported && (panelStepMarks.some(mark => mark.box) || blank || pageAnswerMarks.some(mark => mark.tone !== 'neutral'))"
+            type="button" :aria-pressed="marksVisible" @click="marksVisible = !marksVisible">
+            {{ marksVisible ? '隐藏标记' : '显示标记' }}
+          </button>
+          <button type="button" title="缩小" aria-label="缩小" :disabled="scale <= 1"
+            @click="scale = Math.max(1, scale - 0.25)"><Minus :size="14" /></button>
+          <button type="button" title="适应宽度" aria-label="适应宽度" @click="scale = 1"><output>{{ Math.round(scale * 100) }}%</output></button>
+          <button type="button" title="放大" aria-label="放大" :disabled="scale >= 3"
+            @click="scale = Math.min(3, scale + 0.25)"><Plus :size="14" /></button>
         </div>
-        <p v-if="showQuestionView || !imported" class="paper-viewer__hint">↑/↓ 切换题目</p>
-        <p v-else class="paper-viewer__legend">
+        <p v-if="!showQuestionView && imported" class="paper-viewer__legend">
           <i class="is-full"></i>满分
           <i class="is-partial"></i>部分得分
           <i class="is-zero"></i>0 分
@@ -795,6 +774,7 @@ watch(pageStepMarks, () => {
             :item="selectedReviewItem"
             :rubric="reviewContext.rubric"
             :step-marks="panelStepMarks"
+            :marks-visible="marksVisible"
             :scale="scale"
             @crop-error="failedCropUrl = focusCropUrl"
           />
@@ -820,8 +800,8 @@ watch(pageStepMarks, () => {
               :selected-item-key="selectedItemKey"
               @select-item="selectItemFocused"
             />
-            <StepMarksLayer v-else-if="pageStepMarks.length || pageAnswerMarks.length" :marks="pageStepMarks"
-              :answers="pageAnswerMarks" :active-key="activePageStep?.key" />
+            <StepMarksLayer v-else-if="marksVisible && (pageStepMarks.length || pageAnswerMarks.length)"
+              :marks="pageStepMarks" :answers="pageAnswerMarks" />
           </div>
           <StatePanel v-else-if="imported && workspaceState === 'loading'" compact kind="loading" title="正在读取答题卡" />
           <StatePanel v-else-if="imported && workspaceState === 'error'" compact kind="error" title="答题卡暂时无法读取"
@@ -834,52 +814,34 @@ watch(pageStepMarks, () => {
             :description="imported ? '请到「导入成绩」核对学生归卷，以及文件名中的（1）正面、（2）反面标记。' : '原卷清理后只保留分数和作答记录。'" />
         </template>
       </div>
+      <StepMarkRail v-if="!imported && marksVisible" :blanks="blank ? [blank] : []" />
+      <div v-if="selectedItem" class="paper-viewer__hint">
+        <span>{{ shortQuestionId(selectedItem.question_id) }} · ↑ / ↓ 切换题目</span>
+        <AppButton v-if="showQuestionView" variant="ghost" size="small" @click="showFullPage">看整页</AppButton>
+        <AppButton v-else-if="hasFocusCrop" variant="ghost" size="small" @click="showQuestion">回到本题</AppButton>
+      </div>
     </div>
-    <ol ref="paperList" class="paper-list">
-      <li v-for="item in items" :key="item.review_item_id">
-        <button
-          type="button"
-          class="paper-list__row"
-          :class="{ 'is-selected': selectedItemKey === item.review_item_id || highlightedItemKeys.has(item.review_item_id) }"
-          :aria-expanded="selectedItemKey === item.review_item_id"
-          :data-status="item.score_status"
-          :data-score-state="itemMarkState(item)"
-          @click="selectItemFocused(item)"
-        >
-          <span class="paper-list__qid">{{ item.question_id }}</span>
-          <span class="paper-list__score">
-            <strong>{{ formatScore(resolvedItemScore(item)) }}</strong>
-            / {{ formatScore(item.max_score) }}
+    <aside ref="paperList" class="paper-list" aria-label="评分详情与各题得分">
+      <template v-if="selectedItem">
+        <div class="paper-focus">
+          <strong>{{ shortQuestionId(selectedItem.question_id) }}</strong>
+          <AppIconButton label="上一题" :icon="ChevronLeft" size="small" variant="secondary" :disabled="!hasPrevItem" @click="stepSelectedItem(-1)" />
+          <AppIconButton label="下一题" :icon="ChevronRight" size="small" variant="secondary" :disabled="!hasNextItem" @click="stepSelectedItem(1)" />
+          <AppButton size="small" variant="ghost" @click="showGrid"><Grid2x2 :size="14" />各题得分</AppButton>
+        </div>
+        <div class="paper-score">
+          <div><strong>{{ formatScore(resolvedItemScore(selectedItem)) }}</strong> / {{ formatScore(selectedItem.max_score) }} 分</div>
+          <span class="results-status" :data-status="selectedItem.score_status">
+            {{ blank ? '未作答' : scoreStatusLabel(selectedItem.score_status) }}
           </span>
-          <span class="results-status" :data-status="item.score_status">
-            {{ scoreStatusLabel(item.score_status) }}
-          </span>
-          <span v-if="hasUnsavedDraft(item)" class="paper-list__tag">未保存</span>
-          <span
-            v-if="item.combined_group"
-            class="paper-list__tag"
-            title="这几题合起来给一个总分"
-          >合并给分</span>
-          <span v-if="unexpectedIds.has(item.question_id)" class="paper-list__tag">
-            意外失分
-          </span>
-          <span
-            v-if="imported && marks.length && !markByItem.has(item.review_item_id)"
-            class="paper-list__tag is-muted"
-          >卷面未框选</span>
-        </button>
-        <Transition name="fx-disclosure">
-          <div
-            v-if="selectedItemKey === item.review_item_id"
-            class="paper-list__detail"
-          >
-            <StepNotes v-if="attentionSteps.length" class="paper-steps" :marks="attentionSteps" scores>
-              <template #default="{ mark }">
-                <button v-if="mark.box && originalPageUrl(mark.box.page)" type="button" class="paper-steps__locate"
-                  :aria-label="`定位第${mark.index}步笔迹`" @click="showStepOnPage(mark)">定位</button>
-                <small v-else-if="mark.box" class="paper-list__muted">原卷不可用</small>
-              </template>
-            </StepNotes>
+          <span v-if="hasUnsavedDraft(selectedItem)" class="paper-list__tag">未保存</span>
+          <span v-if="selectedItem.combined_group" class="paper-list__tag">合并给分</span>
+          <span v-if="unexpectedIds.has(selectedItem.question_id)" class="paper-list__tag">意外失分</span>
+          <span v-if="imported && marks.length && !markByItem.has(selectedItem.review_item_id)" class="paper-list__tag is-muted">卷面未框选</span>
+        </div>
+        <div :key="selectedItem.review_item_id" class="paper-list__detail">
+            <h4 class="paper-section-title">评分详情</h4>
+            <StepNotes v-if="attentionSteps.length" class="paper-steps" :marks="attentionSteps" scores />
             <p v-if="summaryReason"><QuestionHtmlBlock :text="summaryReason" inline wrap typeset-text /></p>
             <p v-if="!imported && recognizedAnswer" class="paper-list__answer">
               <strong>AI 识别作答</strong>
@@ -901,8 +863,10 @@ watch(pageStepMarks, () => {
                   <h4 v-if="rubricParts.length > 1" class="paper-rubric-part__label">
                     {{ part.label || part.partId }}
                   </h4>
-                  <QuestionAnswerPreview v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length"
-                    label="参考解答" :title="`${item.question_id} · 参考解答`">
+                  <div v-if="part.reference.standard_answer || dedupedAnswers(part.reference).length" class="paper-reference">
+                    <strong>参考解答</strong>
+                    <QuestionAnswerPreview
+                    label="参考解答" :title="`${selectedItem.question_id} · 参考解答`">
                     <dl class="paper-rubric-fields">
                       <template v-if="part.reference.standard_answer">
                         <dt>{{ part.points.some((entry) => entry.point.answer_kind === 'conditions') ? '参考解答与示例答案' : '参考解答' }}</dt>
@@ -917,11 +881,16 @@ watch(pageStepMarks, () => {
                         </dd>
                       </template>
                     </dl>
-                  </QuestionAnswerPreview>
+                    </QuestionAnswerPreview>
+                    <QuestionHtmlBlock class="paper-reference__text" :text="part.reference.standard_answer || dedupedAnswers(part.reference)[0] || ''" typeset-text />
+                  </div>
                   <div
                     v-for="entry in part.points"
                     :key="`${entry.point.part_id}:${entry.point.step_id}`"
                     class="paper-rubric-point"
+                    :class="{ 'is-linked': markFor(entry.point)?.key === activeStepKey, 'has-mark': !!markFor(entry.point) }"
+                    @mouseenter="hover(markFor(entry.point)?.key ?? null)" @mouseleave="hover(null)"
+                    @click="onPointClick(entry.point, $event)"
                   >
                     <div class="paper-rubric-point__row">
                       <span class="paper-rubric-point__goal">
@@ -990,7 +959,7 @@ watch(pageStepMarks, () => {
             <template v-if="currentDraft">
               <p v-if="currentDraft.stepNotice" class="paper-list__warning">{{ currentDraft.stepNotice }}</p>
               <p v-if="currentDraft.stepScores" class="paper-list__total">
-                合计 {{ currentDraft.scoreText || '—' }} / {{ formatScore(item.max_score) }}
+                合计 {{ currentDraft.scoreText || '—' }} / {{ formatScore(selectedItem.max_score) }}
               </p>
               <p v-else class="paper-list__total">
                 <input
@@ -1005,7 +974,7 @@ watch(pageStepMarks, () => {
                   @focus="selectScore"
                   @click="selectScore"
                 >
-                <span>/ {{ formatScore(item.max_score) }} 分</span>
+                <span>/ {{ formatScore(selectedItem.max_score) }} 分</span>
               </p>
               <p v-if="draftIssue" class="paper-list__warning">{{ draftIssue }}</p>
               <p v-if="submitFailed === 'conflict'" class="paper-list__warning" role="alert">
@@ -1042,12 +1011,35 @@ watch(pageStepMarks, () => {
             <AppButton
               variant="secondary"
               size="small"
-              @click="emit('review', item)"
+              @click="emit('review', selectedItem)"
             >去复核页细看</AppButton>
-          </div>
-        </Transition>
-      </li>
-    </ol>
+        </div>
+      </template>
+      <section ref="scoreGrid" class="paper-grid" aria-label="各题得分">
+        <div class="paper-focus">
+          <strong>各题得分</strong><span>共 {{ items.length }} 项</span>
+        </div>
+        <ol>
+          <li v-for="item in items" :key="item.review_item_id">
+            <button type="button" class="paper-list__row" :style="itemHeatStyle(item)"
+              :class="{ 'is-linked': highlightedItemKeys.has(item.review_item_id) }"
+              :data-status="item.score_status" :data-score-state="itemMarkState(item)"
+              :aria-pressed="selectedItemKey === item.review_item_id" :title="scoreHint(item)" :aria-label="scoreHint(item)"
+              @click="selectItemFocused(item)">
+              <span>{{ shortQuestionId(item.question_id) }}</span>
+              <b>{{ formatScore(resolvedItemScore(item)) }}</b>
+              <Check v-if="item.score_status === 'teacher_final' && !imported" :size="11" aria-hidden="true" />
+              <small v-if="hasUnsavedDraft(item)">未保存</small>
+              <small v-else-if="item.score_status === 'ai_review'">待复核</small>
+              <small v-else-if="item.score_status === 'failed' || item.score_status === 'ungraded'">{{ scoreStatusLabel(item.score_status) }}</small>
+              <small v-else-if="unexpectedIds.has(item.question_id)">意外失分</small>
+              <small v-else-if="item.combined_group">合并给分</small>
+              <small v-else-if="imported && marks.length && !markByItem.has(item.review_item_id)">未框选</small>
+            </button>
+          </li>
+        </ol>
+      </section>
+    </aside>
   </div>
   </div>
 </template>
@@ -1063,7 +1055,7 @@ watch(pageStepMarks, () => {
 
 .paper-panel {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 400px;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 35cqw, 400px);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   gap: var(--space-4);
@@ -1086,8 +1078,7 @@ watch(pageStepMarks, () => {
 }
 
 .paper-viewer__pages,
-.paper-viewer__zoom,
-.paper-viewer__nav {
+.paper-viewer__zoom {
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -1098,8 +1089,7 @@ watch(pageStepMarks, () => {
 }
 
 .paper-viewer__pages button,
-.paper-viewer__zoom button,
-.paper-viewer__nav button {
+.paper-viewer__zoom button {
   min-height: var(--control-height-small);
   padding: 0 var(--space-2);
   border: 0;
@@ -1116,26 +1106,33 @@ watch(pageStepMarks, () => {
   box-shadow: var(--shadow-subtle);
 }
 
-.paper-viewer__zoom button:disabled,
-.paper-viewer__nav button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.paper-viewer__nav .paper-viewer__pos {
-  padding: 0 var(--space-2);
-  color: var(--foreground);
-  font-size: var(--font-size-dense);
-  font-weight: var(--font-weight-medium);
-  white-space: nowrap;
-}
-
+.paper-viewer__zoom { margin-left:auto; background:transparent; }
+.paper-viewer__zoom button { display:inline-flex; align-items:center; justify-content:center; }
+.paper-viewer__zoom button:disabled { opacity:0.4; cursor:default; }
+.paper-viewer__toolbar button:hover:not(:disabled) { color:var(--color-accent); background:var(--color-accent-subtle); }
 .paper-viewer__hint {
-  margin: 0;
-  color: var(--muted-foreground);
-  font-size: var(--font-size-caption);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-top:var(--space-2);
+  color:var(--muted-foreground);
+  font-size:var(--font-size-caption);
 }
-
+.paper-section-title, .paper-reference strong {
+  font-weight:var(--font-weight-semibold);
+  color:var(--foreground);
+  font-size:var(--font-size-dense);
+}
+.paper-section-title { margin:0 0 var(--space-2); }
+.paper-reference {
+  display:grid;
+  grid-template-columns:1fr auto;
+  align-items:center;
+  padding:var(--space-1) var(--space-3) var(--space-2);
+  border-radius:var(--radius-control);
+  background:var(--color-bg-subtle);
+}
+.paper-reference__text { grid-column:1/-1; min-width:0; max-height:5.4em; overflow:auto; scrollbar-width:thin; font-size:var(--font-size-dense); }
 .paper-viewer__zoom output {
   padding-inline: var(--space-1);
   color: var(--muted-foreground);
@@ -1213,79 +1210,71 @@ watch(pageStepMarks, () => {
 }
 
 .paper-list {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  align-content: start;
+  min-width: 0;
   min-height: 0;
-  margin: 0;
-  padding: 0;
   overflow-y: auto;
-  list-style: none;
+  overscroll-behavior: contain;
+  scroll-padding-top: 44px;
+  scrollbar-width: thin;
+  border-left: 1px solid var(--border);
+  padding: var(--space-1) var(--space-3) var(--space-3) var(--space-4);
 }
-
-.paper-list__row {
-  --score-color: var(--muted-foreground);
+.paper-focus, .paper-score {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
-  width: 100%;
-  min-height: 44px;
-  padding: var(--space-2);
-  border: 0;
-  border-bottom: var(--border-width) solid var(--border);
-  border-radius: 0;
-  background: color-mix(in srgb, var(--score-color) 5%, var(--card));
-  text-align: start;
-  cursor: pointer;
 }
-
-.paper-list__row[data-score-state='full'] {
-  --score-color: var(--color-success);
+.paper-focus { margin: var(--space-1) 0 var(--space-2); }
+.paper-list > .paper-focus {
+  position:sticky; top:calc(-1 * var(--space-1)); z-index:2;
+  background:var(--card); padding-block:var(--space-1);
 }
-
-.paper-list__row[data-score-state='partial'] {
-  --score-color: var(--color-warning);
+.paper-focus strong { font-size: var(--font-size-body); overflow-wrap: anywhere; }
+.paper-focus > :last-child { margin-left:auto; }
+.paper-focus > :last-child svg { margin-right:var(--space-1); }
+.paper-focus span, .paper-score { font-size: var(--font-size-caption); color: var(--color-text-secondary); }
+.paper-score { margin-bottom: var(--space-3); font-variant-numeric: tabular-nums; }
+.paper-score > div { margin-right: auto; }
+.paper-score strong { color:var(--foreground); font-size: 26px; line-height:1.25; }
+.paper-grid { padding-top:var(--space-3); border-top:1px solid var(--border); }
+.paper-grid ol {
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:5px;
+  margin:0;
+  padding:0;
+  list-style:none;
 }
-
-.paper-list__row[data-score-state='zero'] {
-  --score-color: var(--color-danger);
+.paper-list__row {
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  align-items:center;
+  gap:2px;
+  width:100%;
+  height:100%;
+  min-height:43px;
+  padding:5px 3px;
+  border:0;
+  background:var(--color-bg-subtle);
+  color:var(--foreground);
+  font-variant-numeric:tabular-nums;
+  font-size:var(--font-size-caption);
+  line-height:1.2;
+  overflow-wrap:anywhere;
+  border-radius:5px;
+  cursor:pointer;
 }
-
-.paper-list__row:hover {
-  background: color-mix(in srgb, var(--score-color) 10%, var(--card));
-}
-
-.paper-list__row[data-status='ai_review'] {
-  box-shadow: inset var(--border-selected-width) 0 0 var(--color-warning);
-}
-
-.paper-list__row[data-status='failed'] {
-  box-shadow: inset var(--border-selected-width) 0 0 var(--destructive);
-}
-
-.paper-list__row.is-selected {
-  background: var(--accent);
-  box-shadow: inset var(--border-selected-width) 0 0 var(--primary);
-}
-
-.paper-list__qid {
-  min-width: 64px;
-  padding: 1px var(--space-1);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--score-color) 12%, var(--card));
-  color: color-mix(in srgb, var(--score-color) 85%, var(--foreground));
-  font-weight: var(--font-weight-semibold);
-}
-
-.paper-list__score {
-  color: var(--muted-foreground);
-  font-variant-numeric: tabular-nums;
-}
-
-.paper-list__score strong {
-  color: var(--foreground);
-}
+.paper-list__row span { max-width:100%; }
+.paper-list__row b { font-size:var(--font-size-body); }
+.paper-list__row small { font-size:var(--yz-small-reading); line-height:1.2; color:var(--color-text-secondary); }
+.paper-list__row svg { position:absolute; top:2px; right:2px; color:var(--color-accent); }
+.paper-list__row:is(:hover, .is-linked) { box-shadow:inset 0 0 0 1px var(--color-accent); }
+.paper-list__row[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--color-accent); }
+.paper-list__row[data-status='ai_review'] small { color:var(--color-warning); }
+.paper-list__row[data-status='failed'] small { color:var(--color-danger); }
 
 .paper-list__tag {
   padding: 1px 5px;
@@ -1301,9 +1290,8 @@ watch(pageStepMarks, () => {
 }
 
 .paper-list__detail {
-  padding: var(--space-2) var(--space-3) var(--space-3);
-  border-bottom: var(--border-width) solid var(--border);
-  background: var(--accent);
+  padding-bottom: var(--space-4);
+  overflow-wrap: anywhere;
 }
 
 .paper-list__detail p {
@@ -1327,19 +1315,8 @@ watch(pageStepMarks, () => {
   margin-bottom: var(--space-2);
 }
 
-.paper-steps__locate {
-  flex: none;
-  margin-left: auto;
-  min-height: 0;
-  padding: 2px var(--space-1);
-  background: transparent;
-  border: 0;
-  box-shadow: none;
-  color: var(--primary);
-  font-size: var(--font-size-caption);
-  cursor: pointer;
-}
-.paper-steps__locate:hover { text-decoration: underline; }
+.paper-rubric-point.has-mark .paper-rubric-point__goal { cursor: pointer; }
+.paper-rubric-point.is-linked { box-shadow: inset 3px 0 0 var(--primary); background: var(--muted); }
 .paper-list__answer :deep(.question-html) { min-width: 0; }
 
 .paper-list__muted {
@@ -1441,11 +1418,6 @@ watch(pageStepMarks, () => {
   font-size: var(--font-size-dense);
   font-variant-numeric: tabular-nums;
   text-align: center;
-}
-
-.paper-list__detail input:focus-visible {
-  outline: var(--border-selected-width) solid var(--primary);
-  outline-offset: 1px;
 }
 
 .paper-rubric-point__recheck {

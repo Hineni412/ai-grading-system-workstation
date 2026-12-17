@@ -28,7 +28,8 @@ function setMode(next: 'assistant' | 'edit') {
   if (router && route) void router.replace({ query: { ...route.query, mode: next, rules: undefined } })
   else localMode.value = next
 }
-onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void jobs.initialize() })
+if (assembly.loadState === 'idle') void assembly.load()
+onMounted(() => { void jobs.initialize() })
 </script>
 <template>
   <section class="assembly is-workspace-wide">
@@ -37,8 +38,8 @@ onMounted(() => { if (assembly.loadState === 'idle') void assembly.load(); void 
         <span class="assembly-draft-status" aria-live="polite" aria-atomic="true">
           <template v-if="assembly.loadState === 'ready' || assembly.loadState === 'empty'">
             试卷篮 {{ assembly.selectedQuestionCount }} 题
-            <span v-if="assembly.saveState === 'saving'"> · 正在保存…</span>
-            <span v-else-if="assembly.saveState !== 'idle'" class="assembly-save-error"> · 未保存</span>
+            <span v-if="assembly.saveState === 'error' || assembly.saveState === 'conflict'" class="assembly-save-error"> · 未保存</span>
+            <span v-else-if="assembly.saveState === 'saving'" :class="{ 'sr-only': mode === 'assistant' }"> · 正在保存…</span>
           </template>
         </span>
         <AppButton v-if="undoLabel" variant="ghost" size="small" @click="undo">

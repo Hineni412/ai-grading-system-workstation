@@ -20,7 +20,9 @@ import {
   type QuestionRepairPreview,
 } from '../api/question-bank'
 import { ApiError } from '../api/errors'
+import { onRemoteApiDataWritten } from '../api/client'
 import { subscribeTaskUpdates } from '../api/jobs'
+import { catalogRead, tagQuestions } from '../components/question-bank/entry-reads'
 import type { PaperQuestionRef } from '../components/question-bank/paper-analysis-status'
 
 export type QuestionBankListState =
@@ -215,6 +217,9 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
     if (route !== paperSaveRoute && route.startsWith('/api/question-bank/')) invalidateReadSnapshots()
   }
   window.addEventListener('api-data-written', onDataWritten)
+  onScopeDispose(onRemoteApiDataWritten(path => {
+    if (path.startsWith('/api/question-bank/')) invalidateReadSnapshots()
+  }))
   onScopeDispose(() => window.removeEventListener('api-data-written', onDataWritten))
   const unsubscribe = subscribeTaskUpdates(updates => {
     if (updates?.some(update => update[0] === 'question-bank')) {
@@ -348,11 +353,17 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
   )
 
   async function loadPapers(
-    loader: (
+    loader?: (
       signal?: AbortSignal,
-    ) => Promise<QuestionBankPaperListResponse> = () => questionBankApi.listPapers(undefined, false, false),
+    ) => Promise<QuestionBankPaperListResponse>,
   ): Promise<void> {
     if (papersRequest) return papersRequest
+    const prepared = !loader && papersState.value === 'idle' ? catalogRead.take() : undefined
+    if (prepared) {
+      papers.value = prepared.items
+      papersState.value = 'ready'
+      return
+    }
     // 已有数据时保持 ready 静默刷新，避免列表被 loading 占位整体卸载（全屏闪动）。
     if (papers.value.length === 0) {
       papersState.value = 'loading'
@@ -361,7 +372,7 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
       try {
         for (;;) {
           const revision = paperListRevision
-          const result = await loader()
+          const result = await (loader ? loader() : catalogRead.read())
           if (revision !== paperListRevision) continue
           papers.value = result.items
           papersState.value = 'ready'
@@ -501,7 +512,9 @@ export const useQuestionBankStore = defineStore('question-bank', () => {
 
     const request = (async () => {
       try {
-        const result = await loader(requested, controller.signal)
+        const result = key
+          ? tagQuestions.take(requested) ?? await tagQuestions.read(controller.signal, requested)
+          : await loader(requested, controller.signal)
         if (generation !== listGeneration || controller.signal.aborted) return
         if (
           result.page !== (requested.page ?? 1)

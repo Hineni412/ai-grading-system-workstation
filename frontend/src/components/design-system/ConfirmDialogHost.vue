@@ -78,7 +78,7 @@ function onCancel() {
 .app-confirm-overlay {
   position: fixed;
   inset: 0;
-  z-index: 1500;
+  z-index: var(--layer-confirmation-mask);
   background: var(--color-overlay-mask);
 }
 
@@ -87,7 +87,7 @@ function onCancel() {
   top: 50%;
   left: 50%;
   translate: -50% -50%;
-  z-index: 1501;
+  z-index: var(--layer-confirmation);
   width: min(440px, calc(100vw - 2 * var(--space-5)));
   max-height: calc(100dvh - 2 * var(--space-7));
   display: flex;

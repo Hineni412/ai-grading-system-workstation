@@ -103,7 +103,6 @@
   .model-service-accounts, .model-task-routing { padding: 0 12px; }
 }
 .settings-drawer.model-provider-drawer { width: min(610px, 94vw); max-width: min(610px, 94vw); }
-body:has(.model-provider-drawer[data-state="open"]) .task-center-dock { z-index: 49; }
 .provider-picker { margin: 0; padding: 0; border: 0; min-width: 0; }
 .provider-picker legend, .provider-heading { margin-bottom: var(--space-2); font-weight: var(--font-weight-semibold); }
 .provider-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }

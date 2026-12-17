@@ -215,7 +215,7 @@ const evidenceFrames = computed(() => {
   }
   return [...frames.values()].map((frame) => ({
     item: frame[0]!.item,
-    annotations: { steps: frame.flatMap(({ steps }) => steps), cropLayout: frame[0]!.cropLayout },
+    annotations: { steps: frame.flatMap(({ steps }) => steps), cropLayout: frame[0]!.cropLayout, items: frame.map(row => row.item) },
     label: frames.size > 1 ? frame.map(({ item }) => partLabel(item.question_id)).join('、') : '',
   }))
 })
@@ -314,7 +314,7 @@ function stepStudent(offset: number): void {
 }
 async function loadEvidenceRow(item: ResolvedReviewItem, withMarks: boolean, signal: AbortSignal): Promise<EvidenceRow> {
   const layoutUrl = item.media.crop_layout_url
-  if (!withMarks || !Array.isArray(item.metadata.step_assessments)) return { item, steps: [], cropLayout: null }
+  if (!withMarks) return { item, steps: [], cropLayout: null }
   const [rubric, cropLayout] = await Promise.all([
     loadReviewRubric(item.session_id, item.question_id).catch(() => null),
     layoutUrl ? fetchCropLayout(layoutUrl, signal).catch(() => null) : Promise.resolve(null),

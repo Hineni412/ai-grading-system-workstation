@@ -1,3 +1,5 @@
+import { isPaperSummary, listTrainingPapers } from './training-paper-list'
+export { decodeTrainingPaperList } from './training-paper-list'
 import { apiClient, refreshHeaderHandler } from './client'
 import { decodeStepTrace, type StepTrace } from './step-diagnosis'
 import { decodeJobResponse, type JobResponse } from './jobs'
@@ -150,6 +152,7 @@ export interface PersonalizedRecommendationRelation {
 }
 
 export interface PersonalizedRecommendationTarget extends Record<string, unknown> {
+  practice_priority?: { pattern: 'improved' | 'single' | 'multiple' | 'repeated'; reason: string }
   stable_key?: string
   display_name?: string
   mastery_level_label?: string | null
@@ -505,7 +508,17 @@ export interface TrainingEvidenceReference {
 
 export type MasteryFocusPriority = 'priority' | 'stretch'
 
+export interface MasteryResponseCounts {
+  parts: number
+  lost_parts: number
+  exams: number
+  failed_exams: number
+  trainings: number
+  failed_trainings: number
+}
+
 interface MasteryFocusDetails {
+  response_counts?: MasteryResponseCounts | null
   reference_difficulty?: number | null
   focus_priority?: MasteryFocusPriority | null
   reason?: string | null
@@ -546,6 +559,7 @@ export interface TrainingWeakPoint extends MasteryFocusDetails {
 }
 
 export type TrainingWeakPointSummary = Pick<TrainingWeakPoint,
+  | 'response_counts' | 'recent_trend'
   | 'knowledge_key' | 'knowledge_point' | 'mastery' | 'tier'
   | 'observation_count' | 'full_correct_count' | 'score_sum' | 'full_score_sum'
   | 'deduction_count' | 'evidence_count' | 'effective_weight' | 'exam_count'
@@ -2021,7 +2035,29 @@ export interface KeyStepTypeChains {
   observed: number
   nodes: KeyStepTypeChainNode[]
 }
+export interface StepAttempt {
+  session_id: number | null
+  question_id: string
+  occurred_at: string
+  lost: boolean
+  type_keys: string[]
+  pages: [string, string][]
+}
+
+export interface StepMastery {
+  key: string
+  name: string
+  chapter: string
+  volume: number
+  status: 'single' | 'multiple' | 'repeated' | 'improved' | 'consistent' | 'observed'
+  activities: number
+  failed: number
+  losses: number
+  events: StepAttempt[]
+}
+
 export interface TrainingKeyStepTypeStatsResponse {
+  step_mastery?: Record<string, StepMastery[]>
   trace?: StepTrace
   types: Record<string, KeyStepTypeStat[]>
   chains: Record<string, KeyStepTypeChains>
@@ -2101,7 +2137,18 @@ function decodeKeyStepTypeStats(value: unknown): TrainingKeyStepTypeStatsRespons
     || !Object.values(stuckCounts).every(count => isInteger(count, 0))) {
     throw new Error('Invalid key step type stats')
   }
-  return { types: value.types, chains, student_stuck_counts: stuckCounts,
+  const mastery = value.step_mastery ?? {}
+  if (!isRecord(mastery) || !Object.values(mastery).every(rows => Array.isArray(rows) && rows.every(row =>
+    isRecord(row) && isNonEmptyString(row.key) && isNonEmptyString(row.name) && isInteger(row.volume, 0)
+    && isInteger(row.losses, 0) && isInteger(row.failed, 0) && isInteger(row.activities, 1)
+    && ['single', 'multiple', 'repeated', 'improved', 'consistent', 'observed'].includes(String(row.status))
+    && Array.isArray(row.events) && row.events.every(e => isRecord(e) && typeof e.lost === 'boolean'
+      && (e.session_id === null || isInteger(e.session_id, 1)) && isNonEmptyString(e.question_id)
+      && isNonEmptyString(e.occurred_at) && isStringArray(e.type_keys) && Array.isArray(e.pages)
+      && e.pages.every(p => isStringArray(p) && p.length === 2))))) {
+    throw new Error('Invalid step mastery')
+  }
+  return { types: value.types, chains, student_stuck_counts: stuckCounts, step_mastery: mastery,
     trace: decodeStepTrace(value.trace) } as unknown as TrainingKeyStepTypeStatsResponse
 }
 
@@ -2118,29 +2165,6 @@ function decodeTrainingDraftKeyStepMatches(value: unknown): TrainingDraftKeyStep
   return value as unknown as TrainingDraftKeyStepMatchesResponse
 }
 
-const PAPER_STAGES = new Set(['draft', 'to_print', 'print_failed', 'scan_issue', 'waiting',
-  'to_judge', 'to_review', 'to_publish', 'done', 'to_export', 'exported'])
-const PAPER_GROUPS = new Set(['needs_you', 'waiting', 'done', 'older'])
-
-function isPaperSummary(value: unknown): value is TrainingPaperSummary {
-  if (!isRecord(value) || typeof value.draft_id !== 'string' || !value.draft_id
-    || (value.kind !== 'training' && value.kind !== 'handout')
-    || typeof value.title !== 'string' || !PAPER_STAGES.has(String(value.stage))
-    || !PAPER_GROUPS.has(String(value.group)) || !isRecord(value.counts)) return false
-  return Object.values(value.counts)
-    .every(count => Number.isSafeInteger(count) && Number(count) >= 0)
-    && Array.isArray(value.missing_student_names)
-    && value.missing_student_names.every(name => typeof name === 'string')
-}
-
-function decodeTrainingPaperList(value: unknown): TrainingPaperListResponse {
-  if (!isRecord(value) || !Array.isArray(value.items) || !value.items.every(isPaperSummary)
-    || !Number.isSafeInteger(value.older_total) || !Number.isSafeInteger(value.older_offset)) {
-    throw new Error('Invalid training paper list')
-  }
-  return value as unknown as TrainingPaperListResponse
-}
-
 function decodeTrainingPaperDetail(value: unknown): TrainingPaperDetail {
   if (!isRecord(value) || !isPaperSummary(value.summary) || !Array.isArray(value.students)
     || !value.students.every((student: unknown) => isRecord(student)
@@ -2151,11 +2175,7 @@ function decodeTrainingPaperDetail(value: unknown): TrainingPaperDetail {
 }
 
 export const trainingApi = {
-  async listTrainingPapers(olderOffset = 0, signal?: AbortSignal): Promise<TrainingPaperListResponse> {
-    return apiClient.request(`/api/training/papers?older_offset=${olderOffset}`, {
-      signal, decode: decodeTrainingPaperList,
-    })
-  },
+  listTrainingPapers,
   async getTrainingPaper(draftId: string, signal?: AbortSignal): Promise<TrainingPaperDetail> {
     return apiClient.request(`/api/training/papers/${draftId}`, {
       signal, decode: decodeTrainingPaperDetail,

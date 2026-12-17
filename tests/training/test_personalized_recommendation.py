@@ -783,9 +783,10 @@ def _check_recent_result_and_difficulty():
 
     reference = 5.5
     old = {**target, "logit_sd": 0.2, "source_question_refs": [lost]}
-    shifted = {**old, "tier": "unsteady", "reference_difficulty": reference,
+    shifted = {**old, "reference_difficulty": reference,
                "logit_mean": old["logit_mean"] - old["difficulty_slope"] * (reference - 3.1)}
     assert _loss_refs({**shifted, "source_question_refs": [returned, lost]}) == []
+    assert _loss_refs({**shifted, "tier": "unsteady", "source_question_refs": [returned, lost]}) == [lost]
     legacy_plan, shifted_plan = (_difficulty_plan({}, profile["score_rate"], 9, variant, profile)
                                  for variant in (old, shifted))
     assert "reference_difficulty" not in shifted_plan  # Reserved for a source exam question.
@@ -869,16 +870,23 @@ def _check_mastery_reference_and_evidence():
     single = results["strong", "single"]
     assert (single.observation_count, single.tier) == (1, "stable") and single.interval_low >= .70
     mixed = results["strong", "mixed"]
-    assert mixed.value >= .75 and mixed.tier == "weak" and "2 处失分且最近仍错" in mixed.reason
+    assert mixed.value >= .75 and mixed.tier == "weak" and "2 条评分记录失分且最近仍错" in mixed.reason
+    assert mixed.response_counts == dict(parts=2, lost_parts=2, exams=2, failed_exams=2,
+                                         trainings=0, failed_trainings=0)
+    assert results["strong", "recover"].response_counts == dict(
+        parts=3, lost_parts=1, exams=3, failed_exams=1, trainings=0, failed_trainings=0)
+    assert single.response_counts["lost_parts"] == 0
+    assert results["support", "anchor"].response_counts["lost_parts"] == 30
+    assert results["support", "anchor"].response_counts["failed_exams"] == 1
     assert results["strong", "recover"].tier == "stable"
     assert results["support", "basic"].focus_priority == "priority"
     stretch = results["support", "stretch"]
     assert stretch.focus_priority == "stretch" and stretch.reference_difficulty == 6.0
     assert pickle.loads(pickle.dumps(stretch)) == stretch
     fields = stretch.__reduce__()[1]
-    packed = _VALUE_PREFIX + pickle.dumps((0, fields[2:6] + fields[7:-2]))
+    packed = _VALUE_PREFIX + pickle.dumps((0, fields[2:6] + fields[7:-3]))
     legacy = _read_value(packed, ((fields[0], fields[1], fields[6]),))
-    assert legacy == replace(stretch, reference_difficulty=None, focus_priority=None)
+    assert legacy == replace(stretch, reference_difficulty=None, focus_priority=None, response_counts=None)
 
     for estimate, low, n, correct, lost_activities, streak, expected in (
         (.8, .5, 2, 2, 0, 2, "stable"), (.79, .5, 2, 2, 0, 2, "insufficient"),
@@ -943,6 +951,16 @@ def _check_phase_two_evidence(module, monkeypatch):
     losses, needs = _personal_step_needs(profile, {}, stalled_types=stalled)
     assert losses == stalled == {typ}
     assert needs == {typ: {step}}
+    training_part = {"source_kind": "training", "activity_id": "training:SYN:1:P1", "training_type_keys": [typ],
+                     "task_evidence_version_matches": True, "occurred_at": advanced["occurred_at"],
+                     "assessment": {"point_observations": [{"observed_step": True, "achieved": 1}]}}
+    trained = {step: {"source_question_refs": [training_part]}}
+    assert _personal_step_needs(profile, trained)[1] == {}
+    training_part["assessment"]["point_observations"][0]["observed_step"] = False
+    assert _personal_step_needs(profile, trained)[1] == needs
+    training_part["assessment"]["point_observations"] = [
+        {"observed_step": True, "achieved": 1}, {"observed_step": True, "achieved": 0}]
+    assert _personal_step_needs(profile, trained)[1] == needs
     candidate = {"question_id": 11, "question_number": "1", "question_type": "填空题", "difficulty": 3.5,
                  "question_text": "合成列式题", "stable_keys": [typ], "stable_names": {typ: "合成题型"},
                  "practice_tags": {"knowledge_point": [typ]}, "source_paper": "合成卷",
@@ -967,6 +985,7 @@ def _check_phase_two_evidence(module, monkeypatch):
         assert facts[11][2] == {step}
         entries, _ = module._candidate_entries(profile=profile, targets=({
             "stable_key": typ, "loss_step_keys": [step], "repeated_step_loss": True,
+            "response_counts": dict(parts=3, lost_parts=2, exams=3, failed_exams=2, trainings=0, failed_trainings=0),
             "source_question_refs": [response(2, 3.5, 2)]},),
             candidates=[candidate, unaligned], metadata={}, config=PersonalizedRecommendationConfig(question_count=4),
             supplement_keys=(), recent=set(), excluded=set(), step_facts=facts)
@@ -976,6 +995,8 @@ def _check_phase_two_evidence(module, monkeypatch):
                          target=e["target"], matched_key=typ, maintenance=False,
                          match_details=e, practice_entries=[e]) for index, e in enumerate(entries, 1)]
     assert items[0]["practice_role"] == "step_practice" and items[0]["step_match_keys"] == [step]
+    assert items[0]["target"]["practice_priority"]["pattern"] == "repeated"
+    assert "有 2 场失分，共 2 个小问" in items[0]["reason"]
     assert "回收后可逐点核对" in items[0]["reason"] and "对应尚未确认" not in items[0]["reason"]
     assert "反复卡点 · 建议面批" in items[0]["reason"]
     assert "本题涉及失分步骤" in items[1]["reason"] and "训练判定点暂按整题型回收" in items[1]["reason"]
@@ -1053,6 +1074,17 @@ def _check_precise_remediation(module, monkeypatch):
                entry(3, other_type, "设出速度与距离的关系", False)]
     paper = _choose_practice_entries(options, 6, rules)
     assert {row["key"] for _, group in paper for row in group} == {typ, other_type}
+    from question_bank.recommendation.personalized import _practice_priority
+    def need(failed, losses, trend=None):
+        counts = dict(parts=4, lost_parts=losses, exams=3, failed_exams=failed, trainings=0, failed_trainings=0)
+        return {"practice_priority": _practice_priority({"response_counts": counts, "recent_trend": trend})}
+    brief = {**options[1], "target": need(1, 1)}
+    long = {**options[0], "target": need(1, 1), "candidate": {**options[0]["candidate"], "criterion_point_count": 5}}
+    other = {**entry(3, other_type, "合成列式题", True), "target": need(2, 2)}
+    assert _choose_practice_entries([long, brief], 1, rules)[0][0]["candidate"]["question_id"] == 2
+    assert _choose_practice_entries([brief, other], 1, rules)[0][0]["key"] == other_type
+    other["target"] = need(2, 2, "最近做对了")
+    assert _choose_practice_entries([brief, other], 1, rules)[0][0]["key"] == typ
 
 
 def _check_training_supplements(module, monkeypatch):

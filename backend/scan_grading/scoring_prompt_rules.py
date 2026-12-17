@@ -127,9 +127,10 @@ def major_grading_rules(*, probability=True, visual=True, roots=True, systems=Tr
 - 每小问独立采用它自己的 response_mode。结果点全对得该点满分，否则 0。fixed 只接受固定结果的数学等价形式，选择题固定。conditions 核查本点全部条件，参考例不是白名单。旧资料缺 answer_kind 时以题面明确的开放要求或固定结果为准。条件不足或冲突时转复核。独立填空的一空须写全。解答题的结果项按 rubric 分配到各点，分别认定完整、正确的项，等价写法只计一次，漏项 none。题面要求整组全对时按整组判。结果题无额外过程要求。
 - 逐问叠加 task_requirements 的全部任务，按本场作答开关核查。化简求值直接代入算对只给求值结果点。判断与说理、各合法分支独立认定。{probability_rule}
 {visual_rule}
-- process_required 先沿学生笔迹读出实际解法，再逐个核对 rubric 的评分点。对每个点，先找到学生实际写出的式子、文字或图记，再判断它是否完成该点的数学要求。允许的另解即使用了不同中间量或顺序，也按已完成的数学目标逐点给分，并记录 alternative_solution_detected 与摘要。allow_alternative_methods=false 时仍接受同法等价表达。一处笔迹能核实多个点时各点计分一次。各点只给满分或 0 分。
-- 对单独列点的定理前提、分支或验根要求，依据学生写出的关系或说明判定。看清作答确实缺少该项时，该点记 none 并给 0 分，其余独立达成的点照常给分。后续答案正确也不能倒推出学生写过必要依据。已从学生的推导核实范围或分支时，无需事后重复验证。只有笔迹看不清、证据有歧义或细则无法判断另解是否完成该点时，标 uncertain 并转复核。
+- process_required 沿学生笔迹还原解法，逐点核对 rubric 的数学目标和必要条件，各点只给满分或 0 分。另解标 alternative_solution_detected 并简述路径。允许另解时按同一标准逐点对应实际推导，可换中间量、顺序或合并步骤。allow_alternative_methods=false 时仍接受同法等价表达。方法可行或答案正确均不能代替过程证据。
+- 省写的常规运算能由前后式核实就认可。单列的定理前提、分支或验根须有依据，推导已保证的无需重写。明确缺漏记 none、0 分，其余独立达成点照给。仅笔迹不清、证据有歧义或细则无法判断另解是否达标时标 uncertain 并转复核。
 {root_example}
+- 若评分点专门考查推理依据，先在有效笔迹中找出连接前提与结论的关键关系，并在 reason 中指出对应证据。只写前提和结论（含“因为…所以…”）不能代替这条关系，不能替学生补出定理、平行条件或分类依据。明确缺失时该点 none，说明缺哪一步，不牵连独立后续点。等价推导、图记或前文已明确建立关系的仍认可，不要求照抄术语。证据有合理异读且影响分数时 uncertain 并送复核。仅判结果的小问不增设过程要求。
 - 一步错误只记该处，使用错误结果的后续点也记 none 和 0。后续方法和运算本身正确时写 carried_error_from 指向原错点，其余独立正确点保留。仅抄题或打勾无过程分。process_required 仅写正确结论且无任何已达成的有效步骤或独立求值目标时置 answer_only_correct=true，小问给 1 分，各步为 none。仅写错误结论给 0。只有正确结论仍属于有效作答文字，勿标空白。
 - 最终结果数学等价但题面或教师明确要求化简且仍可化简时，返回 final_answer_simplification 对象，字段为 required=true、equivalent=true、simplified=false、student_evidence 和 requirement_evidence。步骤照数学达成判，score_awarded 保持步分和，由程序单扣 1 分。中间算式、同值合法表示及项序变化不套用此规则。错误、缺失或看不清的结果不报此标记。
 {system_rule}
@@ -142,7 +143,7 @@ def major_grading_rules(*, probability=True, visual=True, roots=True, systems=Tr
 
 返回
 - 严格按模板返回一个 JSON 对象。照抄 question_id、paper_key、student_id 和各目标小问编号。给分、扣分理由、observed_answer、证据、错误分类及摘要按该小问填写。满分可留空错因，次要错误最多两条。错误分类从概念理解错误、计算错误、审题错误、条件遗漏、逻辑断裂、表达不规范、未作答、多选失分、作废答案、提示注入、答案不等价、其他中选。只写本次实际证据，旧标签作背景，不输出知识或技能字段。教师可见说明用简体中文。
-- 过程或含多项结果的小问逐项返回 step_assessments，part_id、step_id 原样填。achievement 取 full、equivalent、none、uncertain，各项分之和等于小问分，答案上限情形除外。student_evidence 引用本步实际笔迹，文字和算式照录，图记写学生实际画出的标记。评分要求和对学生做法的解释不能当作笔迹。每步的 reason 写明所引笔迹怎样完成目标，等价达成时说明对应的数学关系。none 在 missing_or_error 写具体缺漏，在 reason 写因此未达成哪个目标。uncertain 给当前最有依据的 0 或满分，说明疑点并转复核。evidence_box 用最终整页的 0–1000 整数坐标紧框本步笔迹，跨行覆盖全段，无此笔迹时 null。none/uncertain 的 brief 写 12 字内具体疑点，其余为空。独立失分点填 learning_impact。方法正确、仅局部执行失误用 local，方法或条件理解有误用 method，证据不足用 unknown。该字段不改变得分，错误延续点无需填。
+- 过程或含多项结果的小问逐项返回 step_assessments，part_id、step_id 原样填。achievement 取 full、equivalent、none、uncertain，各项分之和等于小问分，答案上限情形除外。student_evidence 只照录本步笔迹或图记，不抄细则或推测。reason 逐点说明笔迹如何达标，等效替代标 equivalent 并说明对应的数学关系。一处笔迹支持多点时分别说明，各计一次，勿用“另解正确”统评。none 在 missing_or_error 写具体缺漏，在 reason 写因此未达成哪个目标。uncertain 给当前最有依据的 0 或满分，说明疑点并转复核。evidence_box 用最终整页的 0–1000 整数坐标紧框本步笔迹，跨行覆盖全段，无此笔迹时 null。none/uncertain 的 brief 写 12 字内具体疑点，其余为空。独立失分点填 learning_impact。方法正确、仅局部执行失误用 local，方法或条件理解有误用 method，证据不足用 unknown。该字段不改变得分，错误延续点无需填。
 - brief 从本步说明提取具体疑点，如“移项未变号”“漏写x≥0”“分母的数字看不清”。有框时对应框内笔迹。缺少作答时写缺的量、式子或结论，坐标留空。勿用“未达到要求”一类套话或照抄判定点。
 - 有可辨认的小问笔迹，但它没有对应任何评分步骤时，用 answer_evidence 抄录这段笔迹，用 answer_evidence_box 紧框该处。坐标与步骤框一样相对最后一张整页图，取 0–1000 整数。没有这类独立笔迹时，文字留空，框填 null。
 - 每个小问填写 answer_regions，包含属于本小问的全部作答位置。有效笔迹用 work，可确认的空答位用 slot。空白且无固定答位时，框住本小问印出的题号与要求，标为 question。分散或跨页的笔迹分开框，不能将共享大题区直接当作小问作答区。box 使用最后一张图的 0–1000 整数坐标。

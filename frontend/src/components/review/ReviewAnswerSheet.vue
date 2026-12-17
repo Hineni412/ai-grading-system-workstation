@@ -13,16 +13,20 @@ import {
   type ReviewItemLike,
   type ReviewRubricSection,
 } from '../../api/review'
-import { reviewDraftKey, reviewDraftIssue, scoreIssue, stepNumber, stepNeedsReview, aiStepFor, useReviewDraftStore } from '../../stores/review-drafts'
-import { displayErrorCategory, displayStepEvidence, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
+import { reviewDraftKey, reviewDraftIssue, stepNumber, stepNeedsReview, aiStepFor, useReviewDraftStore } from '../../stores/review-drafts'
+import { displayErrorCategory, isRubricOnlyDeduction, translateGradingReason } from '../../utils/grading-reasons'
 import { formatPercent, formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
-import StepNotes from '../results-center/StepNotes.vue'
+import ReviewBatchStepInput from './ReviewBatchStepInput.vue'
+import ReviewBatchComparison from './ReviewBatchComparison.vue'
+import { batchStepNotes, stepRange, type BatchStepNote } from './batch-step-notes'
 import StepMarksLayer from '../results-center/StepMarksLayer.vue'
-import { answerMarksFor, buildStepMarks, extraExplanation, hasAnswerLocation, pageBoxToCropRect, reviewAnswerText, teacherStepsFor } from '../results-center/step-marks'
+import StepMarkRail from '../results-center/StepMarkRail.vue'
+import { provideStepFocus } from '../results-center/step-focus'
+import { answerMarksFor, blankCaption, buildStepMarks, extraExplanation, hasAnswerLocation, pageBoxToCropRect, reviewAnswerText, teacherStepsFor } from '../results-center/step-marks'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewStepRecord from './ReviewStepRecord.vue'
 import { reviewStatus } from './review-status'
@@ -32,6 +36,7 @@ const props = defineProps<{
   position: number
   submitting: boolean
   knownAspect?: number
+  showMarks?: boolean
   rubric?: ReviewRubricSection | null
 }>()
 
@@ -62,14 +67,69 @@ const { previous, undo } = useReviewEditUndo(draft)
 const cropUrl = computed(() => cropRequested.value || props.position === 0
   ? cropUrlWithoutOutline(reviewItem.value.media.crop_url)
   : null)
-const stepsToCheck = computed(() => {
+const { active, hover, pinned, select, reset } = provideStepFocus(() => reviewItem.value.review_item_id)
+const showDetails = ref(false)
+const editingStep = ref<number | null>(null)
+const detailsButton = ref<InstanceType<typeof AppButton>>()
+const card = ref<HTMLElement>()
+const steps = computed(() => {
   const item = reviewItem.value
   return buildStepMarks(item, props.rubric, teacherStepsFor(item))
-    .filter(mark => mark.tone !== 'success')
 })
+const stepsToCheck = computed(() => steps.value.filter(mark => mark.tone !== 'success'))
+const notes = computed(() => batchStepNotes(stepsToCheck.value))
+const disabled = computed(() => reviewItem.value.teacher_locked || props.submitting)
+const cells = computed(() => draft.value.stepScores?.map((step, index) => {
+  const point = props.rubric?.points.find(p => p.part_id === step.partId && p.step_id === step.stepId)
+  const goal = point?.core_goal || step.stepId
+  const ai = aiStepFor(props.item, step)?.score_awarded
+  return {
+    key: `${step.partId}::${step.stepId}`, index, step, goal,
+    title: `${goal} · ${typeof ai === 'number' ? `AI ${ai}/${step.maxScore}` : '无 AI 步骤分'}`,
+    processRequired: point?.process_required === true,
+  }
+}) ?? [])
+const commonMax = computed(() => {
+  const first = cells.value[0]?.step.maxScore
+  return cells.value.every(cell => cell.step.maxScore === first) ? first : undefined
+})
+const rechecks = computed(() => cells.value.filter(cell => cell.step.recheck))
+
+function openDetails(index: number | null = null) {
+  reset()
+  editingStep.value = index
+  showDetails.value = true
+}
+
+function closeDetails(restore: boolean) {
+  showDetails.value = false
+  hover(null)
+  if (restore) detailsButton.value?.focus()
+}
+
+function focusMark(key: string) {
+  if (disabled.value) return
+  const cell = cells.value.find(entry => entry.key === key)
+  if (cells.value.length && !cell) return
+  const id = `batch-score-${props.position}${cell ? '-' + cell.index : ''}`
+  card.value?.querySelector<HTMLInputElement>(`#${id}`)?.focus()
+}
+
+function selectNote(note: BatchStepNote) {
+  const mark = note.marks[0]
+  if (!mark) return
+  if (note.marks.length > 1) return openDetails()
+  if (mark.box && props.showMarks !== false) {
+    select(mark.key)
+    if (!pinned.value) return
+  } else if (disabled.value) return openDetails()
+  focusMark(mark.key)
+}
+
+watch(() => props.showMarks, reset)
 const cropLayout = shallowRef<CropLayoutSegment[] | null>(null)
 const cropLayoutUrl = computed(() => cropUrl.value
-  && (stepsToCheck.value.some(mark => mark.box) || hasAnswerLocation(reviewItem.value, props.rubric))
+  && (steps.value.some(mark => mark.box) || hasAnswerLocation(reviewItem.value))
   ? reviewItem.value.media.crop_layout_url : null)
 watch(cropLayoutUrl, async (url, _, onCleanup) => {
   cropLayout.value = null
@@ -82,12 +142,13 @@ watch(cropLayoutUrl, async (url, _, onCleanup) => {
 const cropMarks = computed(() => {
   const layout = cropLayout.value
   if (!layout?.length) return []
-  return stepsToCheck.value.flatMap((mark) => {
+  return steps.value.flatMap((mark) => {
     const box = mark.box && pageBoxToCropRect(mark.box, layout)
     return box ? [{ ...mark, box }] : []
   })
 })
 const cropAnswers = computed(() => answerMarksFor(reviewItem.value, props.rubric, cropLayout.value, 'crop'))
+const blank = computed(() => blankCaption(reviewItem.value))
 const issue = computed(() => reviewDraftIssue(draft.value, reviewItem.value.max_score))
 const riskReason = computed(() => {
   const item = reviewItem.value
@@ -110,17 +171,17 @@ const riskReason = computed(() => {
 const deductionReason = computed(() => {
   const item = reviewItem.value
   if (
-    item.score_awarded === null
+    blank.value || item.score_awarded === null
     || item.max_score <= 0
     || item.score_awarded >= item.max_score - 0.001
   ) return null
+  const fallback = stepsToCheck.value.some(step => step.brief || step.fullText) ? ''
+    : item.score_status === 'ai_ready' ? 'AI 未提供明确扣分依据' : 'AI 未提供明确扣分依据，建议教师复核'
   return translateGradingReason(
     item.deduction_reason
       || item.error_summary
       || displayErrorCategory(item.error_category),
-    item.score_status === 'ai_ready'
-      ? 'AI 未提供明确扣分依据'
-      : 'AI 未提供明确扣分依据，建议教师复核',
+    fallback,
   )
 })
 
@@ -160,6 +221,8 @@ function onScoreKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape' && !event.isComposing) {
     event.preventDefault()
     ;(event.currentTarget as HTMLInputElement).blur()
+    reset()
+    if (showDetails.value) closeDetails(false)
     return
   }
   const isForwardEnter =
@@ -207,6 +270,7 @@ watch(
 
 <template>
   <article
+    ref="card"
     class="review-answer-sheet"
     data-testid="review-answer-sheet"
     :data-review-item-id="reviewItem.review_item_id"
@@ -229,6 +293,10 @@ watch(
         :tone="draft.dirty && !reviewItem.teacher_locked ? 'warning' : statusTone"
         :label="draft.dirty && !reviewItem.teacher_locked ? '草稿未确认' : statusLabel"
       />
+      <div v-if="aiScore !== null" class="review-answer-sheet__ai">
+        <span>AI <b>{{ formatScore(aiScore) }} / {{ formatScore(reviewItem.max_score) }}</b></span>
+        <span>{{ formatConfidence(reviewItem.confidence_score) }}</span>
+      </div>
     </header>
 
     <div ref="imageFrame" class="review-answer-sheet__image-frame">
@@ -242,6 +310,7 @@ watch(
           :class="{ 'review-answer-sheet__crop--pending': !knownAspect && position > 0 && imageAspect === 0 }"
           :style="knownAspect ? { aspectRatio: String(knownAspect) } : undefined"
           :src="cropUrl ?? undefined"
+          :fetchpriority="position === 0 ? 'high' : 'auto'"
           :alt="`${reviewItem.student_name} 的 ${reviewItem.question_id} 答卷裁剪`"
           :data-testid="`answer-crop-${position}`"
           role="button"
@@ -254,12 +323,11 @@ watch(
           @error="onImageError"
         >
         <div
-          v-if="imageAspect > 0 && (cropMarks.length || cropAnswers.length)"
+          v-if="showMarks !== false && imageAspect > 0 && (cropMarks.length || cropAnswers.length)"
           class="review-answer-sheet__crop-marks"
           :style="{ '--review-crop-aspect': imageAspect }"
-          inert
         >
-          <StepMarksLayer :marks="cropMarks" :answers="cropAnswers" />
+          <StepMarksLayer :marks="cropMarks" :answers="cropAnswers" @activate="focusMark" />
         </div>
       </template>
       <div v-else class="review-answer-sheet__image-error" role="status">
@@ -270,38 +338,42 @@ watch(
 
     <ReviewImageDialog v-if="imageExpanded" :item="item" @close="imageExpanded = false" />
 
-    <div class="review-answer-sheet__ai">
-      <span v-if="aiScore !== null">AI <b>{{ formatScore(aiScore) }}/{{ formatScore(reviewItem.max_score) }}</b> · {{ formatConfidence(reviewItem.confidence_score) }}</span>
-      <StepNotes :marks="stepsToCheck" />
-      <p v-if="aiReason" :title="aiReason"><QuestionHtmlBlock :text="aiReason" inline wrap /></p>
-      <span v-if="reviewItem.metadata.answer_location_pending === true">作答位置待核对</span>
+    <StepMarkRail :blanks="blank ? [blank] : []" />
+    <div class="batch-feedback">
+      <div class="batch-feedback__lines">
+        <button v-for="note in notes.slice(0, 2)" :key="note.marks[0]!.key"
+          class="batch-note" type="button" :data-tone="note.tone" :title="note.text"
+          :class="{ 'is-linked': note.marks.some(mark => mark.key === active) }"
+          :aria-pressed="note.marks.length === 1 && !note.unlocated && showMarks !== false ? pinned && active === note.marks[0]!.key : undefined"
+          @mouseenter="hover(note.marks[0]!.key)" @mouseleave="hover(null)"
+          @focus="hover(note.marks[0]!.key)" @blur="hover(null)" @keydown.esc.stop="reset" @click="selectNote(note)">
+          <strong>{{ stepRange(note.marks) }}{{ note.tone === 'warning' ? ' 待核' : '' }}</strong>
+          <span><QuestionHtmlBlock :text="note.text" inline typeset-text /></span>
+          <small v-if="note.teacher">教师给分</small>
+          <small v-if="note.unlocated">未定位笔迹</small>
+          <small v-else-if="note.marks.some(mark => !mark.box)">
+            {{ stepRange(note.marks.filter(mark => !mark.box)) }} 未定位
+          </small>
+        </button>
+        <p v-if="aiReason && (!draft.stepScores || notes.length < 2)" :title="aiReason" class="batch-feedback__extra">
+          <QuestionHtmlBlock :text="aiReason" inline wrap typeset-text />
+        </p>
+        <span v-if="reviewItem.metadata.answer_location_pending === true">作答位置待核对</span>
+      </div>
+      <AppButton v-if="draft.stepScores || notes.length || aiReason" ref="detailsButton" variant="ghost"
+        size="small" aria-haspopup="dialog" :aria-expanded="showDetails"
+        @click="showDetails ? closeDetails(false) : openDetails()">
+        <template v-if="notes.length > 2">另 {{ notes.length - 2 }} 条 · </template>明细
+        <ChevronRight :size="14" aria-hidden="true" />
+      </AppButton>
     </div>
     <p v-if="draft.stepNotice" class="review-field-error">{{ draft.stepNotice }}</p>
     <div class="review-answer-sheet__decision" :class="{ 'review-answer-sheet__decision--steps': draft.stepScores }">
-      <div v-if="draft.stepScores" class="review-step-cells">
-        <div v-for="(step, index) in draft.stepScores" :key="`${step.partId}:${step.stepId}`" class="review-step-cell">
-          <label :for="`batch-score-${position}-${index}`" :title="rubric?.points[index]?.core_goal">
-            <b>{{ stepNumber(index) }} <QuestionHtmlBlock :text="rubric?.points[index]?.core_goal || step.stepId" inline wrap /></b> /{{ step.maxScore }}
-            <i v-if="stepNeedsReview(item, step).red" class="review-red-tag">{{ stepNeedsReview(item, step).label }}</i>
-          </label>
-          <span class="review-step-cell__ai" :title="displayStepEvidence(aiStepFor(item, step)?.reason)">
-            <template v-if="typeof aiStepFor(item, step)?.score_awarded === 'number'">AI {{ aiStepFor(item, step)?.score_awarded }}/{{ step.maxScore }} {{ aiStepFor(item, step)?.score_awarded === step.maxScore ? '✓' : '✗' }}</template>
-            <template v-else>{{ aiScore === null ? 'AI 未评' : '无 AI 步骤分' }}</template>
-          </span>
-          <input :id="`batch-score-${position}-${index}`" :value="step.scoreText" inputmode="numeric"
-            :disabled="reviewItem.teacher_locked || submitting" :aria-label="`第${stepNumber(index)}步给分，满分${step.maxScore}`"
-            :aria-invalid="scoreIssue(step.scoreText, step.maxScore) !== null" :data-score-position="position"
-            :aria-describedby="issue && !reviewItem.teacher_locked ? `batch-score-error-${position}` : undefined"
-            :data-review-red="stepNeedsReview(item, step).red" :class="{ 'review-score-red': stepNeedsReview(item, step).red }"
-            @input="draftStore.updateStep(draft.key, index, { scoreText: ($event.target as HTMLInputElement).value })" @focus="selectScore" @keydown="onScoreKeydown">
-          <ReviewStepRecord :item="item" :draft="draft" :index="index" :disabled="reviewItem.teacher_locked || submitting" :process-required="rubric?.points[index]?.process_required === true" />
-        </div>
-      </div>
-      <div v-else class="review-answer-sheet__total-input">
+      <div v-if="!draft.stepScores" class="review-answer-sheet__total-input">
         <label :for="`batch-score-${position}`">教师给分</label>
         <div class="review-answer-sheet__score">
           <input :id="`batch-score-${position}`" :value="draft.scoreText" inputmode="decimal"
-            :disabled="reviewItem.teacher_locked || submitting" :aria-invalid="issue !== null"
+            :disabled="disabled" :aria-invalid="issue !== null"
             :aria-describedby="issue && !reviewItem.teacher_locked ? `batch-score-error-${position}` : undefined"
             :data-testid="`teacher-score-${position}`" :data-score-position="position" :data-review-red="stepNeedsReview(item).red"
             :class="{ 'review-score-red': stepNeedsReview(item).red }"
@@ -310,11 +382,35 @@ watch(
         </div>
       </div>
       <div class="review-answer-sheet__decision-side">
-        <strong v-if="draft.stepScores">合计 {{ draft.scoreText || '—' }} / {{ reviewItem.max_score }}</strong>
+        <template v-if="draft.stepScores">
+          <b>分步给分</b>
+          <span v-if="commonMax">每步 {{ commonMax }} 分</span>
+          <strong :class="{ 'is-edited': draft.dirty }">合计 {{ draft.scoreText || '—' }} / {{ reviewItem.max_score }}</strong>
+        </template>
         <AppButton variant="ghost" size="small" class="review-answer-sheet__deep" aria-label="深查答卷"
           :disabled="submitting" @click="emit('openItem', reviewItem.review_item_id)">深查<ChevronRight :size="14" aria-hidden="true" /></AppButton>
       </div>
+      <div v-if="draft.stepScores" class="review-step-cells">
+        <div v-for="cell in cells" :key="cell.key" class="review-step-cell" :class="{ 'is-linked': active === cell.key }"
+          @mouseenter="hover(cell.key)" @mouseleave="hover(null)">
+          <label :for="`batch-score-${position}-${cell.index}`" :title="cell.title">
+            <b>{{ stepNumber(cell.index) }}</b>
+            <span><QuestionHtmlBlock :text="cell.goal" inline typeset-text /></span>
+            <small v-if="!commonMax">/{{ cell.step.maxScore }}</small>
+          </label>
+          <ReviewBatchStepInput :item="item" :draft="draft" :index="cell.index" :step="cell.step"
+            :position="position" :disabled="disabled" :issue="issue" @keydown="onScoreKeydown" />
+        </div>
+      </div>
+      <ReviewStepRecord v-if="cells.length === 1" :item="item" :draft="draft" :index="0"
+        :disabled="disabled" :process-required="cells[0]!.processRequired" compact />
+      <button v-if="rechecks.length" type="button" class="review-field-error batch-recheck" @click="openDetails(rechecks[0]!.index)">
+        {{ rechecks.map(cell => stepNumber(cell.index)).join('、') }} 需重核 · 查看判定
+      </button>
     </div>
+    <ReviewBatchComparison v-if="showDetails" v-model:editing="editingStep" :item="reviewItem" :draft="draft" :rubric="rubric" :marks="steps"
+      :notes="notes" :explanation="aiReason" :blank="blank" :position="position" :disabled="disabled" :issue="issue"
+      @close="closeDetails" @score-keydown="onScoreKeydown" />
     <p v-if="issue && !reviewItem.teacher_locked" :id="`batch-score-error-${position}`" class="review-field-error">{{ issue }}</p>
   </article>
 </template>

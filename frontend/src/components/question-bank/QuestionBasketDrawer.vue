@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { computed, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import { useAssemblyStore } from '../../stores/assembly'
+import { defaultPaperRules } from '../../api/assembly'
 import { validPaperQuestionCount } from '../../api/paper-rules'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../design-system/AppButton.vue'
 import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import AssemblyPaperSheet from '../question-assembly/AssemblyPaperSheet.vue'
-import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
+import { basketSummary, type BasketSummary } from '../../composables/workspace-dock'
 import '../../styles/question-assembly.css'
 
 const props = defineProps<{ open: boolean; context: 'class' | 'bank'; covered?: number; total?: number }>()
@@ -53,26 +54,37 @@ const unmetRules = computed(() => {
   return unmet
 })
 
-let returnFocus: HTMLElement | null = null
-watch(() => props.open, (open) => {
-  if (!open) return
-  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+const visited = ref(false)
+watch([() => props.open, () => assembly.selectedQuestionCount > 0], ([open, hasQuestions]) => {
+  if (!open) {
+    // 空篮没有卷面位置需要保留。避免首次加题时在已收起的浮窗里构建整张试卷。
+    if (!hasQuestions) visited.value = false
+    return
+  }
+  visited.value = true
   if (assembly.loadState === 'idle') void assembly.load()
-}, { immediate: true, flush: 'sync' })
+}, { immediate: true })
 
-function restoreFocus(event: Event): void {
-  event.preventDefault()
-  const target = returnFocus?.isConnected ? returnFocus : document.querySelector<HTMLElement>(
-    props.context === 'bank' ? '.qb-basket-tray button' : '.class-assembly .basket-handle',
-  )
-  target?.focus({ preventScroll: true })
-}
-
-const handleCount = computed(() => (
-  rules.value
-    ? `${assembly.selectedQuestionCount}/${rules.value.question_count}`
-    : `${assembly.selectedQuestionCount} 题`
-))
+const summary = computed<BasketSummary>(() => {
+  const unsaved = assembly.saveState === 'conflict' || assembly.saveState === 'error'
+  const failed = assembly.loadState === 'error'
+  return {
+    count: assembly.selectedQuestionCount,
+    limit: rules.value?.question_count ?? (props.context === 'class' ? defaultPaperRules().question_count : undefined),
+    minutes: minutes.value,
+    title: assembly.draft.title || '未命名试卷',
+    status: failed ? '读取失败' : unsaved ? '未保存' : assembly.saveState === 'saving' ? '保存中'
+      : assembly.loadState === 'loading' ? '读取中' : '',
+    warning: failed || unsaved,
+  }
+})
+watch(summary, value => { basketSummary.value = value }, { immediate: true })
+onBeforeUnmount(() => {
+  if (basketSummary.value === summary.value) {
+    basketSummary.value = null
+    emit('update:open', false)
+  }
+})
 
 function openRules(): void {
   emit('update:open', false)
@@ -107,62 +119,47 @@ async function clear(): Promise<void> {
 </script>
 
 <template>
-  <button
-    v-if="!open"
-    type="button"
-    class="basket-handle"
-    :aria-label="`展开试卷篮（${handleCount}）`"
-    title="展开试卷篮（B 键）"
-    @click="emit('update:open', true)"
-  ><span class="basket-handle__label">试卷篮</span><span :key="handleCount" class="basket-handle__count fx-enter">{{ handleCount }}</span></button>
-  <Sheet :open="open" @update:open="emit('update:open', $event)">
-  <SheetContent class="assembly-basket" :aria-describedby="undefined" @close-auto-focus="restoreFocus">
-    <SheetHeader class="assembly-basket__head">
-      <SheetTitle as="h2">试卷篮</SheetTitle>
-      <span class="assembly-basket__title" :title="assembly.draft.title">{{ assembly.draft.title || '未命名试卷' }}</span>
-    </SheetHeader>
+  <Teleport v-if="visited" to="#workspace-basket">
     <div class="assembly-basket__scroll">
       <StatePanel v-if="assembly.loadState === 'loading'" compact kind="loading" title="正在读取试卷篮…" />
       <StatePanel v-else-if="assembly.loadState === 'error'" compact kind="error" title="试卷篮暂时无法读取" retry-label="重试" @retry="assembly.load()" />
       <template v-else>
-      <p v-if="assembly.saveState === 'saving'" role="status" class="assembly-basket__note">正在保存试卷篮…</p>
-      <FeedbackBanner v-else-if="assembly.message" tone="warning" :title="assembly.saveState === 'conflict' || assembly.saveState === 'error' ? '试卷篮未保存' : undefined" :description="assembly.message" />
-      <div v-if="assembly.selectedQuestionCount || rules" class="assembly-basket__sum">
-        <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }} 题</b><template v-if="assembly.missingQuestionIds.length"> · 可用 {{ assembly.orderedQuestions.length }} 题</template> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
-        <p class="assembly-basket__comp">选 {{ counts.choice }} · 填 {{ counts.fill }} · 解 {{ counts.essay }}<template v-if="rules">/{{ rules.max_written_questions }}</template> · 难度 {{ difficultyText }}</p>
-        <button
-          v-if="rules"
-          type="button"
-          class="assembly-basket__rules"
-          :class="unmetRules ? 'is-warning' : 'is-ok'"
-          title="查看出卷设置"
-          @click="openRules"
-        >{{ unmetRules ? `有 ${unmetRules} 条未满足` : '规则全部满足 ✓' }}</button>
-      </div>
-      <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空"
-        description="在题卡上点“加入试卷篮”，也可以先勾选多道题再一起加入。">
-        <template #actions><AppButton variant="secondary" @click="emit('update:open', false)">返回选题</AppButton></template>
-      </StatePanel>
-      <StatePanel v-else-if="assembly.questionsState === 'error'" compact kind="error" title="题目暂时无法读取" retry-label="重试" @retry="assembly.loadQuestions(true)" />
-      <StatePanel v-else-if="assembly.questionsState === 'loading' && !assembly.orderedQuestions.length" compact kind="loading" title="正在读取题目…" />
-      <AssemblyPaperSheet v-else variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
+        <FeedbackBanner v-if="assembly.message" tone="warning" :title="assembly.saveState === 'conflict' || assembly.saveState === 'error' ? '试卷篮未保存' : undefined" :description="assembly.message" />
+        <div v-if="assembly.selectedQuestionCount || rules" class="assembly-basket__sum">
+          <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }}<template v-if="summary.limit"> / {{ summary.limit }}</template> 题</b><template v-if="assembly.missingQuestionIds.length"> · 可用 {{ assembly.orderedQuestions.length }} 题</template> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
+          <p class="assembly-basket__comp">选 {{ counts.choice }} · 填 {{ counts.fill }} · 解 {{ counts.essay }}<template v-if="rules">/{{ rules.max_written_questions }}</template> · 难度 {{ difficultyText }}</p>
+          <button
+            v-if="rules"
+            type="button"
+            class="assembly-basket__rules"
+            :class="unmetRules ? 'is-warning' : 'is-ok'"
+            title="查看出卷设置"
+            @click="openRules"
+          >{{ unmetRules ? `有 ${unmetRules} 条未满足` : '规则全部满足 ✓' }}</button>
+        </div>
+        <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空"
+          description="在题卡上点“加入试卷篮”，也可以先勾选多道题再一起加入。" />
+        <StatePanel v-else-if="assembly.questionsState === 'error'" compact kind="error" title="题目暂时无法读取" retry-label="重试" @retry="assembly.loadQuestions(true)" />
+        <StatePanel v-else-if="assembly.questionsState === 'loading' && !assembly.orderedQuestions.length" compact kind="loading" title="正在读取题目…" />
+        <AssemblyPaperSheet v-else variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
       </template>
     </div>
     <footer v-if="assembly.loadState === 'ready' || assembly.loadState === 'empty'" class="assembly-basket__foot">
+      <AppButton variant="ghost" @click="emit('update:open', false)">继续选题</AppButton>
+      <AppButton v-if="assembly.selectedQuestionCount" variant="ghost" class="is-danger" :disabled="assembly.saveState === 'saving'" @click="clear">清空</AppButton>
+      <AppButton variant="secondary" @click="openRules">出卷设置</AppButton>
       <AppButton
         v-if="context === 'class'"
         variant="primary"
         @click="proceed"
-      >去整理与出卷 →</AppButton>
+      >整理与出卷 →</AppButton>
       <AppButton
         v-else
         variant="primary"
         :to="{ path: '/question-assembly', query: { mode: 'edit' } }"
         :as="RouterLink"
         @click="emit('update:open', false)"
-      >去整理与出卷 →</AppButton>
-      <AppButton v-if="assembly.selectedQuestionCount" variant="ghost" class="is-danger" :disabled="assembly.saveState === 'saving'" @click="clear">清空</AppButton>
+      >整理与出卷 →</AppButton>
     </footer>
-  </SheetContent>
-  </Sheet>
+  </Teleport>
 </template>

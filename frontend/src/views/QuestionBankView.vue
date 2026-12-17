@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { vContentChange } from '../lib/utils'
-import { Tabs, TabPanel, Tag, Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags, Sparkles } from '@lucide/vue'
+import { Tabs, TabPanel, Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags, Sparkles, Upload } from '@lucide/vue'
 import AppDialog from '../components/design-system/AppDialog.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import AppButton from '../components/design-system/AppButton.vue'
@@ -13,8 +13,9 @@ import { useCurriculumScopeStore } from '../stores/curriculum-scope'
 import { useAssemblyStore } from '../stores/assembly'
 import QuestionBasketDrawer from '../components/question-bank/QuestionBasketDrawer.vue'
 import QuestionBasketButton from '../components/question-bank/QuestionBasketButton.vue'
-import { assemblyBasketOpen } from '../composables/assembly-basket'
+import { assemblyBasketOpen } from '../composables/workspace-dock'
 import QuestionBankTodo from '../components/question-bank/QuestionBankTodo.vue'
+import { summaryRead } from '../components/question-bank/entry-reads'
 import QuestionLedger from '../components/question-bank/QuestionLedger.vue'
 import QuestionRestoreNotice from '../components/question-bank/QuestionRestoreNotice.vue'
 import QuestionTagBrowser from '../components/question-bank/QuestionTagBrowser.vue'
@@ -80,6 +81,7 @@ const VIEW_TABS = [
   { key: 'todo', label: '处理结果', icon: ListTodo },
 ] as const
 const tab = computed<BankTab>(() => queryTab(route.query) ?? storedTab())
+const libraryMounted = ref(false)
 watch(() => route.query, query => {
   if (queryTab(query) !== null) return
   void router.replace({ query: { ...query, tab: storedTab() } })
@@ -93,6 +95,7 @@ watch(() => route.query, query => {
   else if (query.tab === 'skill') void router.replace({ query: { ...query, tab: 'tag' } })
 }, { immediate: true })
 watch(tab, value => {
+  if (value === 'paper') libraryMounted.value = true
   if (value !== 'tag' && value !== 'exam' && value !== 'entrance' && bank.papersState === 'idle') void bank.loadPapers()
 }, { immediate: true })
 const repairOpen = ref(false)
@@ -117,7 +120,7 @@ async function prefetchRepairPreview() {
   summaryController = controller
   summaryLoading.value = true
   try {
-    const value = await questionBankApi.repairSummary(controller.signal)
+    const value = await summaryRead.peek() ?? await questionBankApi.repairSummary(controller.signal)
     if (!controller.signal.aborted) repairPreview.value = value
   } catch { if (!controller.signal.aborted) repairPreview.value = null }
   finally { if (!controller.signal.aborted) summaryLoading.value = false }
@@ -428,7 +431,11 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
       <template #actions>
         <QuestionRestoreNotice v-if="(tab !== 'tag' || !index || !scope.selectedVolumeId) && (tab !== 'paper' || !activePaper)" />
         <AppButton variant="secondary" @click="openRepair('all')"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 整理</AppButton>
-        <div id="qb-library-actions" />
+        <div id="qb-library-actions">
+          <AppButton variant="primary" @click="showImport = true">
+            <template #leading><Upload :size="15" :stroke-width="2" aria-hidden="true" /></template>上传试卷
+          </AppButton>
+        </div>
       </template>
       <template #feedback>
         <FeedbackBanner v-if="questionNotice" tone="warning" :description="questionNotice" dismissible @dismiss="questionNotice = ''" />
@@ -437,8 +444,8 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     <div class="qb-workspace-wrap">
     <div v-content-change="tab" class="qb-workspace">
     <QuestionTagBrowser v-if="tab === 'tag'" :key="scope.selectedVolumeId ?? ''" ref="tagBrowser" :position="tagPosition" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" @upload="showImport = true" />
-    <div v-show="tab === 'paper'" class="qb-paper-layout">
-      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" :header-target="'#qb-library-actions'" :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="openTaxonomyReview" @review-criteria="openCriteriaReview" /></aside>
+    <div v-if="libraryMounted" v-show="tab === 'paper'" class="qb-paper-layout">
+      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" hide-header :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="openTaxonomyReview" @review-criteria="openCriteriaReview" /></aside>
       <main v-if="tab === 'paper'" ref="paperPane" class="qb-paper-detail qb-browse-pane">
         <template v-if="activePaper">
           <header class="qb-paper-heading">
@@ -488,21 +495,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     </div>
     <QuestionBasketDrawer v-model:open="basketOpen" context="bank" />
     </div>
-    <footer class="qb-basket-tray" aria-label="试卷篮摘要">
-      <strong>试卷篮 <span aria-live="polite">{{ assembly.selectedQuestionCount }}</span> 题</strong>
-      <div id="qb-batch-actions" />
-      <div v-if="assembly.loadState === 'error' || assembly.saveState === 'error' || assembly.saveState === 'conflict' || assembly.message" class="qb-basket-tray__status" role="alert">
-        {{ assembly.saveState === 'error' || assembly.saveState === 'conflict' ? '试卷篮未保存。' : '' }}{{ assembly.message }}
-        <AppButton v-if="assembly.loadState === 'error'" variant="secondary" size="small" @click="assembly.load()">重试</AppButton>
-      </div>
-      <span v-else-if="assembly.saveState === 'saving' || assembly.loadState === 'loading'" role="status">{{ assembly.saveState === 'saving' ? '正在保存试卷篮…' : '正在读取试卷篮…' }}</span>
-      <div v-else class="qb-basket-tray__items">
-        <Tag v-for="question in assembly.orderedQuestions.slice(0, 4)" :key="question.id" size="small" theme="primary" variant="light" :title="`${question.paper_title || '未命名试卷'} · 第 ${question.question_number || question.id} 题`">第 {{ question.question_number || question.id }} 题 · {{ question.question_type || '题目' }}</Tag>
-        <small v-if="assembly.selectedQuestionCount > 4">另有 {{ assembly.selectedQuestionCount - 4 }} 题</small>
-        <small v-else-if="!assembly.selectedQuestionCount">从题卡加入题目，在这里集中查看。</small>
-      </div>
-      <AppButton :variant="basketOpen ? 'secondary' : 'primary'" size="small" :aria-expanded="basketOpen" @click="basketOpen = !basketOpen">{{ basketOpen ? '收起试卷篮' : '查看试卷篮' }}</AppButton>
-    </footer>
+    <div id="qb-batch-actions" />
     <QuestionRepairDialog :open="repairOpen" :kind="repairKind" @close="repairOpen = false" @refreshed="afterRepairRefresh" @open-question="repairOpen = false; openCandidateQuestion($event)" />
     <AppDialog :open="showImport" title="上传试卷与任务" class="qb-import-dialog" @update:open="(value: boolean) => { showImport = value }">
       <QuestionImportJobs

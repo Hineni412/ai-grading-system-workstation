@@ -130,10 +130,13 @@ export function studentRate(student: ResultsCenterStudent): number | null {
   return student.max_score > 0 ? student.current_score / student.max_score : null
 }
 
+export const PASS_RATE = 0.6
+export const EXCELLENT_RATE = 0.85
+
 export function bandOfRate(rate: number): OverviewBandId {
-  if (rate >= 0.85) return 'excellent'
+  if (rate >= EXCELLENT_RATE) return 'excellent'
   if (rate >= 0.7) return 'good'
-  if (rate >= 0.6) return 'pass'
+  if (rate >= PASS_RATE) return 'pass'
   if (rate >= 0.4) return 'watch'
   return 'low'
 }
@@ -160,6 +163,10 @@ export function resolvedItemScore(
   if (!item || item.score_awarded === null) return null
   if (item.score_status === 'ungraded' || item.score_status === 'failed') return null
   return item.score_awarded
+}
+
+export function scoreBand(score: number, maximum: number): 'full' | 'partial' | 'zero' {
+  return score === 0 ? 'zero' : score >= maximum ? 'full' : 'partial'
 }
 
 export function summarizeStudents(
@@ -193,10 +200,10 @@ export function summarizeStudents(
     highest: scores.length ? Math.max(...scores) : null,
     lowest: scores.length ? Math.min(...scores) : null,
     passRate: rates.length
-      ? rates.filter((rate) => rate >= 0.6).length / rates.length
+      ? (bandCounts.pass + bandCounts.good + bandCounts.excellent) / rates.length
       : null,
     excellentRate: rates.length
-      ? rates.filter((rate) => rate >= 0.85).length / rates.length
+      ? bandCounts.excellent / rates.length
       : null,
     bandCounts,
   }
@@ -241,11 +248,9 @@ export function scoreStructureFor(
       const bucket = sums.get(item.question_id)
       if (!bucket) continue
       const score = resolvedItemScore(item)
-      if (score === null) continue
+      if (score === null || item.max_score <= 0) continue
       bucket.resolved += 1
-      if (score === 0) bucket.zero += 1
-      else if (item.max_score > 0 && score >= item.max_score) bucket.full += 1
-      else bucket.partial += 1
+      bucket[scoreBand(score, item.max_score)] += 1
     }
   }
   return sums
@@ -282,8 +287,10 @@ export function classRanksOf(
     let previous: number | null = null
     let rank = 0
     ranked.forEach((student, index) => {
-      if (previous === null || student.current_score !== previous) rank = index + 1
-      previous = student.current_score
+      if (previous === null || student.current_score < previous - 1e-9) {
+        rank = index + 1
+        previous = student.current_score
+      }
       ranks.set(student.student_id, { rank, size: ranked.length })
     })
   }
@@ -401,10 +408,10 @@ export function lineCrossings(
       currentRate: entry.student.current_score / entry.student.max_score,
     }
     result.points.push(item)
-    const wasPass = item.previousRate >= 0.6
-    const isPass = item.currentRate >= 0.6
-    const wasExcellent = item.previousRate >= 0.85
-    const isExcellent = item.currentRate >= 0.85
+    const wasPass = item.previousRate >= PASS_RATE
+    const isPass = item.currentRate >= PASS_RATE
+    const wasExcellent = item.previousRate >= EXCELLENT_RATE
+    const isExcellent = item.currentRate >= EXCELLENT_RATE
     if (!wasPass && isPass) result.passGained.push(item)
     if (wasPass && !isPass) result.passLost.push(item)
     if (!wasExcellent && isExcellent) result.excellentGained.push(item)
@@ -488,59 +495,22 @@ export function subQuestionLabelFor(
   return siblingSharesStem ? { index: sub.index, parentStem: stem } : null
 }
 
-/**
- * 合并给分：识别每个组条目覆盖的成员题目。
- * 成员的明细只出现在满分/零分等极端学生身上，中间分学生只有组条目——
- * 因此成员题的学生集合与本组条目的学生集合互斥，可据此配对，无需组标签可解析。
- */
+/** 分组由评分依据确定。缺少某道题的记录不能证明它属于合并组。 */
 export function combinedGroupMembers(
   questions: ReadonlyArray<{ question_id: string; combined_group?: boolean }>,
   students: readonly ResultsCenterStudent[],
 ): Map<string, Set<string>> {
-  const groupIds = questions
-    .filter((question) => question.combined_group === true)
-    .map((question) => question.question_id)
-  const groups = new Map<string, Set<string>>(
-    groupIds.map((groupId) => [groupId, new Set<string>()] as const),
-  )
-  if (groupIds.length === 0) return groups
-  const ordinaryIds = new Set(
-    questions
-      .filter((question) => question.combined_group !== true)
-      .map((question) => question.question_id),
-  )
-  const holders = new Map<string, Set<number>>()
+  const groups = new Map<string, Set<string>>()
+  for (const question of questions) {
+    if (question.combined_group) groups.set(question.question_id, new Set())
+  }
+  if (!groups.size) return groups
   for (const student of students) {
     for (const item of student.items) {
-      const set = holders.get(item.question_id) ?? new Set<number>()
-      set.add(student.student_id)
-      holders.set(item.question_id, set)
+      const members = groups.get(item.question_id)
+      if (!members || members.size || !item.combined_group_members?.length) continue
+      for (const id of item.combined_group_members) members.add(id)
     }
-  }
-  const disjointGroups = new Map<string, string[]>()
-  for (const questionId of ordinaryIds) {
-    const memberStudents = holders.get(questionId)
-    if (!memberStudents) continue
-    const candidates: string[] = []
-    for (const groupId of groupIds) {
-      const groupStudents = holders.get(groupId) ?? new Set<number>()
-      let disjoint = true
-      for (const studentId of memberStudents) {
-        if (groupStudents.has(studentId)) { disjoint = false; break }
-      }
-      if (disjoint) candidates.push(groupId)
-    }
-    if (candidates.length > 0) disjointGroups.set(questionId, candidates)
-  }
-  for (const [questionId, candidates] of disjointGroups) {
-    const memberStudents = holders.get(questionId) ?? new Set<number>()
-    // 组条目与成员题理想上恰好分完所有学生，取覆盖最广的一组。
-    const best = candidates.reduce((winner, groupId) => {
-      const coverage = (holders.get(groupId)?.size ?? 0) + memberStudents.size
-      const bestCoverage = (holders.get(winner)?.size ?? 0) + memberStudents.size
-      return coverage > bestCoverage ? groupId : winner
-    })
-    groups.get(best)!.add(questionId)
   }
   return groups
 }
@@ -568,10 +538,11 @@ export function groupScoreOf(
   const entry = student.items.find((item) => item.question_id === groupId)
   if (entry !== undefined) {
     const score = resolvedItemScore(entry)
-    return score === null ? null : { score, max: entry.max_score }
+    return score === null || entry.max_score <= 0 ? null : { score, max: entry.max_score }
   }
   const memberItems = student.items.filter((item) => members.has(item.question_id))
-  if (memberItems.length === 0) return null
+  if (!members.size || memberItems.length !== members.size
+    || new Set(memberItems.map(item => item.question_id)).size !== members.size) return null
   let score = 0
   let max = 0
   for (const item of memberItems) {
@@ -580,7 +551,7 @@ export function groupScoreOf(
     score += resolved
     max += item.max_score
   }
-  return { score, max }
+  return max > 0 ? { score, max } : null
 }
 
 /** 合并组按全体的得分率；无人有组内任何得分时为 null。 */
@@ -611,9 +582,7 @@ export function groupStructureFor(
     const entry = groupScoreOf(student, groupId, members)
     if (entry === null) continue
     structure.resolved += 1
-    if (entry.score === 0) structure.zero += 1
-    else if (entry.max > 0 && entry.score >= entry.max) structure.full += 1
-    else structure.partial += 1
+    structure[scoreBand(entry.score, entry.max)] += 1
   }
   return structure
 }

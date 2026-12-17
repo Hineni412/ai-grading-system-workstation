@@ -11,7 +11,6 @@ from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 from lxml import etree
 
-from question_bank.document_pipeline.legacy_exports import PublishedMathMetadata
 from question_bank.services.rich_content_service import (
     strip_leading_question_number, strip_question_source_score,
     strip_question_source_score_blocks,
@@ -316,14 +315,6 @@ def select_question_parts(question, metadata, selected_parts, labels):
         answer_text=plain(_keep(text_answer, chosen) if text_answer else solutions), image_paths=images)
     content = dict(rich, question_blocks=selected, answer_blocks=solutions)
     return prepared, replace(metadata, rich_content=content), chosen != set(labels)
-
-
-def select_calculation_parts(question: dict, metadata: PublishedMathMetadata, wrong_parts: set[int]):
-    """Compatibility entry point for original calculation-only callers."""
-    units = _units([{'text': str(question.get('question_text') or '')}])
-    numbers = [int(match[1]) for block in units for match in [_PART.match(block.get('text', ''))] if match]
-    labels = {f'part-{number}': f'（{number}）' for number in numbers}
-    return select_question_parts(question, metadata, {f'part-{number}' for number in wrong_parts}, labels)
 
 
 def normalize_print_content(question, metadata, *, data_root):

@@ -106,6 +106,20 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     monkeypatch.setattr(DiagnosisProfileService, "semester_mastery", _spy_semester_mastery)
     monkeypatch.setattr(exporter_module, "_personal_knowledge_view", _spy_knowledge_view)
 
+    # Before the answer evidence is even requested, expose only the owner and anonymous class totals.
+    from backend.personal_reports import personal_report_html_parts
+    stream = personal_report_html_parts(db, sid, present_id, reports, narrative_mode='none', streaming=True)
+    first = next(stream)
+    assert 'class="summaryCard"' in first and 'class="bars"' in first
+    assert '<h1>李四</h1>' in first and '<b>50</b><small> / 100</small>' in first
+    assert '<b>2</b><small> / 2</small>' in first and '张三' not in first
+    assert 'class="v2-top-row"' not in first and 'data-q=' not in first
+    trend, paper, portrait = stream
+    assert 'id="parent-scores"' in trend and 'class="card native-score"' in trend
+    assert f'/personal-reports/{present_id}/shots/' in paper and 'id="parent-data"' not in paper
+    assert 'id="parent-data"' in portrait and '张三' not in trend + paper + portrait
+    assert f'/personal-reports/{student_id}/shots/' not in paper + portrait
+
     with closing(sqlite3.connect(db.db_path)) as connection, connection:
         connection.execute("UPDATE session_attendance SET attendance_status='absent' WHERE session_id=? AND student_id=?", (sid, student_id))
     monkeypatch.setattr('backend.model_profiles.content_generation.resolve_content_generation_settings',
@@ -285,6 +299,17 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert projection.items[1].assessment["features"] == {}
     assert store.load(sid, student_id)['narrative'] == PERSONAL_NARRATIVE
 
+    # A correction between the first byte and the answer lookup must not mix two score versions.
+    changing = personal_report_html_parts(db, sid, present_id, reports, streaming=True)
+    assert '<b>50</b><small> / 100</small>' in next(changing)
+    with closing(sqlite3.connect(db.db_path)) as conn, conn:
+        conn.execute("UPDATE session_results SET student_score=35 WHERE session_id=? AND student_id=?",
+                     (sid, present_id))
+    remainder = ''.join(changing)
+    assert '重新打开' in remainder and '/shots/' not in remainder
+    updated = client.get(f'/api/sessions/{sid}/personal-reports/{present_id}/html')
+    assert '<b>35</b><small> / 100</small>' in updated.text and 'id="parent-data"' in updated.text
+
 
 def _write_rubric(tmp_path: Path) -> Path:
     from path_manager import get_path_manager
@@ -351,6 +376,12 @@ def _seed_manual_only_session(tmp_path: Path) -> Path:
 
 
 def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None:
+    from backend.analytics.service import score_type_maps_from_rubric
+    from backend.grading_workflow import rubric_scoring_item_scores
+    from backend.review.service import _load_scoring_item_map
+    from backend.scan_grading.ai_batch_grading_service import build_major_question_specs, _detail_full_score
+    from backend.scan_grading.grading_completeness import GradingCompletenessChecker
+    from backend.scan_grading.solution_answer_guard import rubric_question_meta
     from backend.session_analysis import assemble_session_analysis
 
     db_path = _seed_manual_only_session(tmp_path)
@@ -370,7 +401,38 @@ def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None
     assert "张三" in scores.astype(str).values
     assert 7 in scores.values
 
+    from openpyxl import Workbook
+    from backend.session_analysis import _score_distribution
+
+    sheet = Workbook().active
+    students = pandas.DataFrame([
+        dict(class_name="A", student_id=i, student_code=str(i), student_name=str(i),
+             student_score=score, total_score=110)
+        for i, score in enumerate([66, 94, 94, 65], 1)
+    ])
+    ReportGenerator(db_path, tmp_path / "reports")._write_class_score_sheet(sheet, "合成考试", students)
+    assert [row[0] for row in sheet.values if isinstance(row[0], int)] == [1, 1, 3, 4]
+    distribution = _score_distribution([66, 94, 94, 65], 110)
+    assert distribution["pass_rate"] == .75
+    assert [band["count"] for band in distribution["bands"]] == [2, 0, 1, 1, 0]
+
     with closing(open_grading_repositories(db_path)) as repositories:
+        rubric = {"questions": [
+            {"question_id": "Q1", "max_score": 5, "parts": [{"part_id": "Q1"}]},
+            {"question_id": "Q2", "parts": [{"part_id": "Q2", "part_score": 3}]},
+            {"question_id": "Q3", "parts": [
+                {"part_id": "Q3(1)", "part_score": 2}, {"part_id": "Q3(2)", "part_score": 4}]},
+        ]}
+        leaves = {"Q1": 5, "Q2": 3, "Q3(1)": 2, "Q3(2)": 4}
+        specs = build_major_question_specs(rubric, {})
+        assert [spec.max_score for spec in specs] == [5, 3, 6]
+        assert {qid: _detail_full_score(spec, qid) for spec in specs for qid in spec.detail_question_ids} == leaves
+        assert {qid: rubric_question_meta(rubric, qid)[1] for qid in leaves} == leaves
+        assert rubric_scoring_item_scores(rubric) == leaves
+        assert sorted(GradingCompletenessChecker(rubric)._question_lookup[1].values()) == [2, 3, 4, 5]
+        assert _load_scoring_item_map(rubric)[0] == leaves
+        assert score_type_maps_from_rubric(rubric)[0] == {**leaves, "Q3": 6}
+        assert repositories.results._load_rubric_maps_for_session(1, rubric=rubric)["score"] == {**leaves, "Q3": 6}
         scope = assemble_session_analysis(repositories, 1, page_only=True, student_scope_id=1)
         [student] = scope.students
         assert student.result_id == -1 and student.student_score == 7
@@ -873,37 +935,20 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             profile = student_profile(db, reports, [1, 2, 2], mine.student_id)
             dims = {d["dimension"]: d for d in profile["dimensions"]}
             calc = dims["运算与化简"]
-            assert (calc["error_count"], calc["opportunity_count"], calc["score"], calc["error_share"]) == (2, 2, 0, 100)
-            assert calc["class_sufficient"] and calc["class_score"] == 33.3 and calc["delta"] is None
-            assert dims["推理与依据"]["opportunity_count"] == dims["方法与建模"]["opportunity_count"] == 0
-            assert dims["过程与规范"]["opportunity_count"] == 0
-            assert not dims["概念辨析"]["sufficient"] and dims["审题与识图"]["opportunity_count"] == 0
-            assert profile["session_views"]["1"]["dimensions"][3]["opportunity_count"] == 0
+            assert (calc["error_count"], calc["error_share"]) == (2, 100)
+            assert all(d["comparison"]["gap"] is None for d in dims.values())
+            assert profile["session_views"]["1"]["dimensions"][3]["error_count"] == 0
             assert profile["session_views"]["2"]["dimensions"] == profile["dimensions"]
             assert profile["objective_summary"] == {"score_rate": 0, "class_score_rate": 50}
             assert profile["honest_states"] == {"blank_count": 2, "unknown_count": 2,
                                                 "unlabeled_sessions": [{"session_id": 1, "session_name": "TEST-旧场"}]}
-            assert "均未补标" in student_profile(db, reports, [1], mine.student_id)["summary"]
-            # 名单视图沿用本人的逐步记录，不向同水平对照借用其他学生或其他场次的失分内容。
-            from backend.student_insights import compare_dimensions, comparisons, practice_items
+            # 名单与训练快览采用同一个对照，单场不借用其他场次的失分或同学。
+            from backend.student_insights import practice_items
             inspector = student_profile(db, reports, [2, 1], mine.student_id, inspector=True)
+            assert profile["dimensions"] == inspector["dimensions"]
             assert inspector["practice"] == [] and "practice" not in profile
             assert inspector["timelines"] == profile["timelines"]
             assert all(d["comparison"]["status"] == "limited" for d in inspector["dimensions"])
-            assert all("comparison" not in d for d in profile["dimensions"])
-            mine_outcomes = {(str(i), dim): v for i in range(4)
-                             for dim, v in (("运算与化简", 0), ("概念辨析", 1))}
-            group = {i: SimpleNamespace(classroom="甲", level=.7, outcomes={k: .5 for k in mine_outcomes})
-                     for i in range(6)}
-            group[0].outcomes = mine_outcomes
-            group[6] = SimpleNamespace(classroom="乙", level=.7, outcomes=mine_outcomes)
-            group[7] = SimpleNamespace(classroom="甲", level=.95, outcomes=mine_outcomes)
-            match = comparisons(group, 0)
-            compare_dimensions(inspector, [match, match])
-            assert inspector["dimensions"][3]["comparison"] == {
-                "count": 8, "exams": 2, "own": 0, "expected": 50, "gap": -50, "status": "weak"}
-            assert inspector["dimensions"][0]["comparison"]["status"] == "strong"
-            assert not comparisons({i: x for i, x in group.items() if i != 1}, 0)
             def event(n, lost):
                 return ("sk_test", "整理方程", {"session_id": n, "question_id": "Q1", "lost": lost,
                                              "causes": ["移项未变号"] if lost else []})
@@ -916,41 +961,50 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             saved_unknown = {"Q2": {"records": old_index["Q2"][mine.student_id]}}
             marked = project_exam(db, old, old_index, {mine.student_id}, 1, "TEST-补标", history=saved_unknown)
             assert not marked[mine.student_id].unlabeled
-            by_tags = replace(current, question_assessments={
-                "Q2": {"tags": {"literacy": ["运算能力", "推理能力", "模型观念"]}},
-                "Q3": {"computation": 0}})
-            tagged = project_exam(db, by_tags, mechanism_index(by_tags), {peer.student_id}, 2, "TEST-标签")
-            assert tagged[peer.student_id].own.opportunities == {
-                "方法与建模": 1, "推理与依据": 1, "运算与化简": 1, "过程与规范": 1}
             from backend.learning_portrait import profile as portrait
-            # 三次同题，满分、部分分、空白各成一档。选填和空白均无具体机制。
-            tiers = replace(current, students=[
-                replace(mine, student_id=i, records=[replace(obj, score=obj.max_score * rate,
-                        answer_state="clear" if rate else "blank")])
-                for i, rate in enumerate((1, 0.5, 0), 1)
-            ], question_assessments={"Q1": {"computation": 1, "trap": 1, "knowledge": 1,
-                                           "param_dynamic": 1, "reasoning": 1}})
-            samples = [project_exam(db, tiers, mechanism_index(tiers), {1, 2, 3}, n, str(n)) for n in range(3)]
-            for i, pct, start in [(1, 100, 20), (2, 50, 20), (3, 0, 0)]:
-                v = portrait(i, [sample[i] for sample in samples])
-                assert v["scale_start"] == start and v["dimensions"][5]["opportunity_count"] == 0
-                assert all(d["score"] == pct and d["class_score"] == 50 and d["delta"] == pct-50
-                           and not d["error_count"] for d in v["dimensions"][:5])
-                assert all(t["mechanism"] == BLANK for t in v["timelines"])
-                assert ["均达到 100%", "选填失分 3 题", "未作答 3 题"][i - 1] in v["summary"]
-                assert {r["kind"] for r in v["related_losses"]} == (set() if i == 1 else {"objective" if i == 2 else "blank"})
+            # 只导出一人也要从同班全体取对照。四项运算都失分、四项概念全对。
+            objective = next(q for q in current.questions if q.question_id == "Q1")
+            questions = [replace(objective, question_id=f"T{i}") for i in range(9)]
+            def pupil(uid, rates, level=.7, room="甲"):
+                return replace(mine, student_id=uid, class_name=room, student_score=level * 100, records=[
+                    replace(obj, question_id=q.question_id, score=obj.max_score * (rate or 0),
+                            answer_state="clear" if rate is not None else "blank")
+                    for q, rate in zip(questions, rates)])
+            rates = [0]*4 + [1]*4 + [None]
+            cohort = [pupil(i, [.5]*9, .82) for i in range(501, 506)]
+            others = [pupil(506, rates, .83), pupil(507, rates, room="乙"), pupil(508, [None]*9)]
+            uid = mine.student_id
+            tiers = replace(current, questions=questions, full_score=100,
+                            students=[pupil(uid, rates), *cohort, *others],
+                            question_assessments={q.question_id: {"knowledge" if 4 <= i < 8 else "computation": 1}
+                                                  for i, q in enumerate(questions)})
+            def project(data, ids):
+                return project_exam(db, data, mechanism_index(data), ids, 2, "TEST")[uid]
+            one = project(tiers, {uid})
+            single = portrait(uid, [one])
+            assert single["dimensions"][3]["comparison"] == {
+                "count": 4, "exams": 1, "own": 0, "expected": 50, "gap": -50, "status": "limited"}
+            assert single == portrait(uid, [project(tiers, {s.student_id for s in tiers.students})])
+            assert single["dimensions"][0]["comparison"]["gap"] == 50
+            assert single["honest_states"]["blank_count"] == 1
+            assert [r["kind"] for r in single["related_losses"]] == ["objective"]*4 + ["blank"]
+            short = replace(tiers, students=[tiers.students[0], *cohort[:-1], *others])
+            assert all(d["comparison"]["count"] == 0 for d in portrait(uid, [project(short, {uid})])["dimensions"])
+            tagged = replace(tiers, question_assessments={
+                "T0": {"tags": {"能力": ["运算能力", "概念辨析"]}},
+                "T4": {"tags": ["概念理解"]}, "T5": {"knowledge": 1},
+            })
+            weighted = portrait(uid, [project(tagged, {uid})])["dimensions"]
+            assert weighted[0]["comparison"] == {
+                "count": 3, "exams": 1, "own": 80, "expected": 50, "gap": 30, "status": "limited"}
+            assert weighted[3]["comparison"]["count"] == 1 and weighted[3]["comparison"]["gap"] is None
             multi = replace(work, scoring_steps=[arithmetic,{**arithmetic,"step_id":"B"}],
                             failed_steps=[arithmetic,{**arithmetic,"step_id":"B"}])
             blank_work = replace(work, score=0, answer_state="blank", failed_steps=[], scoring_steps=[])
             for item, expected in [(multi, 2), (blank_work, 0)]:
-                one = replace(current, students=[replace(mine, records=[item])])
-                entry = project_exam(db, one, mechanism_index(one), {mine.student_id}, 2, "TEST")[mine.student_id]
-                assert entry.own.opportunities["运算与化简"] == 1 and entry.own.errors["运算与化简"] == expected
-                assert entry.own.opportunities["过程与规范"] == 0
+                entry = project(replace(current, students=[replace(mine, records=[item])]), {uid})
+                assert portrait(uid, [entry])["dimensions"][3]["error_count"] == expected
                 assert bool(entry.related) == (expected == 0)
-            perfect = replace(tiers, students=tiers.students[:1])
-            perfect_exam = project_exam(db, perfect, {}, {1}, 1, "TEST")[1]
-            assert portrait(1, [perfect_exam]*3)["scale_start"] == 50
             sessions = SimpleNamespace(get_grading_session=lambda _: {"curriculum_volume_id": "TEST"},
                                        list_grading_sessions=lambda: [
                                            {"id": n, "curriculum_volume_id": "TEST"} for n in exams])
@@ -962,13 +1016,71 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             assert views["semester"]["dimensions"] == profile["dimensions"]
             assert views["current"]["honest_states"]["unknown_count"] == 1
             assert views["current"]["session_count"] == 1 and views["semester"]["session_count"] == 2
+            # 家长端只能使用本人的已计分小问。跨场关联按考试时间和步骤，
+            # 不能靠场次编号排序，也不能沿用另一位学生或总分复核前的错因。
+            from backend.reporting.personal_learning import ExamWork, summarize
+
+            def report_exam_work(number, who, results):
+                paper = replace(current, session_id=number, students=[who])
+                questions, events = {}, []
+                for q, score, status in results:
+                    questions[q] = {"steps": [dict(
+                        step_id="S1", state=status, score_awarded=score, max_score=10,
+                        key_steps=[dict(key="sk_test", name="移项")], explicit_step=True)]}
+                    events.append(dict(uid=who.student_id, exam=number, q=q, step="S1", state=status,
+                                       skill="sk_test", name="移项", goal="移项", source="teacher",
+                                       kind="符号处理", note="核对符号"))
+                return ExamWork(paper, who, questions, events, {})
+
+            failed = replace(work, question_id="Q2", score=4, max_score=10)
+            earlier = replace(mine, records=[failed, replace(failed, question_id="Q5")])
+            successful = replace(mine, records=[replace(failed, score=10)])
+            past = report_exam_work(10, earlier, [("Q2", 4, "independent"), ("Q5", 4, "independent")])
+            owned = {10: past, 2: report_exam_work(2, successful, [("Q2", 10, "met")]),
+                     3: report_exam_work(3, peer, [("Q2", 0, "independent")]),
+                     4: report_exam_work(4, earlier, [("Q5", 4, "independent")])}
+            timeline = [dict(session_id=s, score=5) for s in (10, 3, 2)]
+            progress = summarize(current, successful, timeline, owned, None, {})
+            assert set(progress["records"]) == {"10:Q2", "10:Q5", "2:Q2"}
+            assert [x["ref"] for x in progress["gains"][0]["before"]] == ["10:Q2", "10:Q5"]
+            assert progress["gains"][0]["now"][0]["teacher"]
+            past.events[1]["state"] = "carried"
+            assert not summarize(current, successful, timeline, owned, None, {})["gains"]
+            owned[2] = report_exam_work(2, mine, [("Q2", 4, "independent")])
+            loss = summarize(current, replace(mine, records=[failed]), timeline, owned, None, {})
+            assert loss["records"]["2:Q2"]["sameStep"] == {"sk_test": ["10:Q2"]}
+            final = replace(mine, records=[replace(failed, score=9)])
+            revised = summarize(current, final, timeline, owned, None, {})["records"]["2:Q2"]
+            assert revised["loss"] == {"uncertain": 1} and not revised["skills"]
             offline = learning_portrait_html(views, 2, online=False)
+            assert "如何判断强弱" not in offline and "未作答与原因未明的题目" not in offline
             assert "TEST-未来" not in offline and "TEST-旧场" in offline
             assert 'data-view="semester"' in offline and 'data-view="current"' in offline
             assert 'lp-scale' in offline and 'lp-print' in offline and 'lp-legend' in offline
-            from backend.reporting.personal_portrait import PORTRAIT_JS, PORTRAIT_CSS
-            assert '选填失分（不推测过程）' in PORTRAIT_JS and 'view.scale_start' in PORTRAIT_JS
+            from backend.reporting.personal_portrait import PORTRAIT_CSS
+            assert "同水平" in offline and "百分点" in offline
             assert '.lp .lp-print' in PORTRAIT_CSS and '.lp .lp-switch' in PORTRAIT_CSS
+            # 相同考试范围核对名单、训练快览、在线和单人导出，保留按报告截止时间截取的规则。
+            exams.update({1: replace(tiers, session_id=1, graded_at="2026-01"), 2: tiers})
+            with scoped.context() as refresh:
+                from integration.result_cache import ResultCache
+                refresh.setattr("backend.learning_portrait._EXAMS", ResultCache(4))
+                roster = student_profile(db, reports, [1, 2], uid, inspector=True)
+                quick = student_profile(db, reports, [1, 2], uid)
+                for cached in (None, project_exam(db, tiers, mechanism_index(tiers), {uid}, 2, tiers.session_name)):
+                    pair = exporter._load_personal_error_histories(
+                        db, histories, tiers, reports, tmp_path, student_ids={uid}, index=mechanism_index(tiers),
+                        current_exams=cached)[uid]["portrait"]
+                    for key in ("dimensions", "focus_index", "summary", "radar_span"):
+                        assert pair["semester"][key] == roster[key] == quick[key]
+                        assert pair["current"][key] == roster["session_views"]["2"][key] == single[key]
+                    assert pair["semester"]["dimensions"][3]["comparison"] == {
+                        "count": 8, "exams": 2, "own": 0, "expected": 50, "gap": -50, "status": "weak"}
+                    assert pair["semester"]["dimensions"][0]["comparison"]["status"] == "strong"
+                    assert pair["semester"]["radar_span"] == 50
+                    html = learning_portrait_html(pair, 2, online=False)
+                    assert "TEST-未来" not in html and "TEST-other" not in html
+                    assert all("student_id" not in loss for loss in pair["semester"]["related_losses"])
             assert state_path.read_bytes() == success and len(calls) == 2
         actual.score = actual.max_score
         assert "Q2" not in student_error_map({}, synthetic.students[0], None, synthetic, _prepared=index)

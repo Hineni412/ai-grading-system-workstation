@@ -23,7 +23,8 @@ const route = useRoute(), router = useRouter()
 const curriculum = useCurriculumScopeStore(), store = useMasteryOverviewStore()
 const overview = computed(() => store.overview)
 const typeMode = computed(() => overview.value?.target_kind === 'type')
-const view = computed(() => route.query.view === 'steps' ? 'steps' : 'students')
+// 旧的步骤掌握链接仍能定位原来的学生、题型和步骤。
+const view = computed(() => route.query.view === 'steps' || route.query.view === 'mastery' ? 'steps' : 'students')
 const focus = computed(() => typeof route.query.focus === 'string' ? route.query.focus.trim() : '')
 function setDrawerOpen(open: boolean) {
   if (!open && focus.value) void router.replace({ query: { ...route.query, focus: undefined }, hash: route.hash })
@@ -40,7 +41,7 @@ watch(view, async (current, previous) => {
   workspace.scrollTop = viewScroll[current]
 })
 const overviewMetricNote = computed(() => view.value === 'steps'
-  ? '只统计有独立失分或已完成记录的学生。解题过程中明确的移项未变号、去分母漏乘整数项也计入相应卡点。同一小问只计一次，先修关系本身不计失分。'
+  ? '卡点排行和溯源图按考试中有完成或独立失分记录的学生统计。学生作答只计有明确步骤依据的考试和已发布训练，同一小问只记一次。先修关系、沿用前错不计入。失分后在更晚一场完成且没有再错，记为近期改善。'
   : `学情关注显示该生本册${typeMode.value ? '题型' : '训练目标'}的档位与作答覆盖，点击表头按明显薄弱项数排序。位置和最近走势按学生视图选定的考试范围计算。`)
 const keyStepStats = computed(() => store.keyStepStats)
 const keyStepStatsLoading = computed(() => store.keyStepState === 'loading')
@@ -115,8 +116,8 @@ onBeforeUnmount(() => store.stopReading())
         <StudentStandingView v-if="view === 'students'" :overview="overview" :stuck-counts="keyStepStats?.student_stuck_counts ?? null" />
       </KeepAlive>
 
-      <template v-if="view === 'steps'">
-        <StepOverview v-if="keyStepStats?.trace" :trace="keyStepStats.trace" :volume="curriculum.selectedVolumeId" :exams="overview.exam_scope.sessions" />
+      <template v-if="view !== 'students'">
+        <StepOverview v-if="keyStepStats" :stats="keyStepStats" :volume="curriculum.selectedVolumeId" :overview="overview" />
         <StatePanel v-else-if="store.keyStepState === 'error'" kind="error" title="卡点统计读取失败" retry-label="重新读取" @retry="refreshOverview" />
         <StatePanel v-else-if="keyStepStatsLoading || keyStepPublicationPending" kind="loading" title="正在汇总本学期卡点…" />
         <StatePanel v-else kind="empty" title="当前范围暂无关键步骤记录" />

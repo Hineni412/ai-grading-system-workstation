@@ -253,10 +253,11 @@ export function taskDetail(job: JobResponse): string {
   const words = detail.match(/[A-Za-z]+/g) ?? []
   if (/[\u3400-\u9fff]/u.test(detail) && !/[A-Za-z]:[\\/]|https?:|[/\\]|\.(?:zip|docx|pdf|xlsx)\b/i.test(detail)
     && words.every(word => ['AI', 'PDF', 'Word', 'JSON', 'OCR'].includes(word))) return detail
+  if (job.status === 'paused') return '任务已暂停，可回到原页面查看。'
   if (job.status === 'failed') return '本次处理未完成，请返回原操作页面检查。'
   if (job.status === 'cancelled') return '本次处理已取消。'
   if (job.status === 'succeeded') return '本次任务已完成。'
-  return job.status === 'queued' ? '正在等待处理。' : `正在${taskName(job).replace(/^生成|^导出|^准备/u, '')}。`
+  return job.status === 'queued' ? '正在等待处理。' : '正在处理。'
 }
 
 export function taskScope(job: JobResponse, examNames: Map<number, string>, paperLabel?: string): string {
@@ -280,8 +281,10 @@ export function taskScope(job: JobResponse, examNames: Map<number, string>, pape
 }
 
 export function needsAttention(job: JobResponse): boolean {
-  return TERMINAL_JOB_STATUSES.has(job.status)
-    && ['部分完成', '等待教师核对', '未完成', '已安全暂停', '待文字识别', '未提取到题目', '待核对导入结果'].includes(taskOutcome(job).label)
+  if (job.status === 'paused') return true
+  if (!TERMINAL_JOB_STATUSES.has(job.status)) return false
+  const { tone } = taskOutcome(job)
+  return tone === 'warning' || tone === 'error'
 }
 
 export interface TaskTarget {

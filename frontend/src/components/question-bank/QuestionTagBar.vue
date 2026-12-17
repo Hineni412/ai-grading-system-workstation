@@ -58,19 +58,26 @@ const rows = computed(() => {
 })
 const groups = computed(() => {
   if (!groupBySection.value) return [{ id: '', label: '', chapter: '', rows: rows.value }]
+  // 每个标签只归入一次，展开目录时不为每个小节重复遍历全部标签。
+  const bySection = new Map<string, typeof rows.value>()
+  for (const item of rows.value) {
+    const section = bySection.get(item.section)
+    if (section) section.push(item)
+    else bySection.set(item.section, [item])
+  }
   const result: { id: string; label: string; chapter: string; rows: typeof rows.value }[] = []
   const used = new Set<string>()
   for (const chapter of props.index.chapters) {
     for (const section of chapter.sections) {
       if (props.selection.sections.length && !needle.value && !pickedSections.value.has(section.id)) continue
-      const items = rows.value.filter(item => item.section === section.id)
+      const items = bySection.get(section.id) ?? []
       if (items.length) {
         result.push({ id: section.id, label: section.label, chapter: chapter.label, rows: items })
         for (const item of items) used.add(item.value)
       }
     }
     if (!props.selection.sections.length || needle.value || props.selection.sections.includes(chapter.id)) {
-      const items = rows.value.filter(item => item.section === chapter.id)
+      const items = bySection.get(chapter.id) ?? []
       if (items.length) {
         result.push({ id: chapter.id, label: '跨小节', chapter: chapter.label, rows: items })
         for (const item of items) used.add(item.value)

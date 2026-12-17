@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { preferredScrollBehavior, vTabIndicator } from '../lib/utils'
+import { overviewStats } from '../components/results-center/overview-stats'
 import { computed, defineAsyncComponent, inject, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { examPickerKey } from '../composables/useSessionSwitch'
 import AppClassFilter from '../components/design-system/AppClassFilter.vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { ClipboardCheck, Download, FileCheck, FileClock, FileText, Layers, LayoutDashboard, ListChecks, Presentation, Table2 } from '@lucide/vue'
+import { Check, ChevronLeft, ChevronRight, ClipboardCheck, Maximize2, Minimize2, PanelRight, Download, FileCheck, FileClock, FileText, Layers, LayoutDashboard, ListChecks, Presentation, Table2 } from '@lucide/vue'
 import { formatClassName } from '../utils/class-label'
 
 import type {
@@ -17,20 +18,25 @@ import type {
 import { personalReportStatusText } from '../api/personal-reports'
 import { useJobStore } from '../stores/jobs'
 import PersonalReportReader from '../components/results-center/PersonalReportReader.vue'
+import QuestionInspection from '../components/results-center/QuestionInspection.vue'
+import { initialInspection, questionSummary, scoreBands, itemHeatStyle, resolvedItemRate, shortQuestionId, type ScoreBand } from '../components/results-center/matrix-inspection'
 import ReportPipelineButton from '../components/results-center/ReportPipelineButton.vue'
 import PaperAssignmentTools from '../components/results-center/PaperAssignmentTools.vue'
 import ClassAnalysisPanel from '../components/results-center/ClassAnalysisPanel.vue'
 import CauseAnalysisPanel from '../components/results-center/CauseAnalysisPanel.vue'
+import type { CauseWorkspace } from '../components/results-center/cause-workspace'
 import ResultsOverviewPanel from '../components/results-center/ResultsOverviewPanel.vue'
 import { causeLocation, sharesClass, type CauseLink } from '../components/results-center/results-navigation'
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
 import { invalidateStudentPaperData, scoreStatusLabel } from '../components/results-center/student-paper'
 import {
-  classRanksOf,
-  combinedGroupMembers,
   combinedMemberMap,
   formatScore,
   groupScoreOf,
+  isCompleteStudent,
+  resolvedItemScore,
+  studentRate,
+  summarizeStudents,
 } from '../components/results-center/results-overview'
 import AppButton from '../components/design-system/AppButton.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
@@ -77,6 +83,7 @@ const paperSaved = ref(false)
 let paperRefreshVersion = 0
 const paperAssignmentTools = ref<InstanceType<typeof PaperAssignmentTools> | null>(null)
 const drawerItemKey = ref<string | null>(null)
+const drawerStartOnPage = ref(false)
 const matrixSort = ref<{
   key: MatrixSortKey
   direction: SortDirection
@@ -88,7 +95,12 @@ const matrixSort = ref<{
 })
 let drawerTrigger: HTMLElement | null = null
 let pendingDrawerFocus: HTMLElement | null = null
-let reportOrigin: { studentId: number; itemKey: string | null } | null = null
+const drawerTab = ref<'paper' | 'report'>('paper')
+const drawerFull = ref(false)
+const paperMounted = ref(false)
+const reportMounted = ref(false)
+const drawerOrder = ref<number[]>([])
+const drawerPosition = computed(() => drawerOrder.value.findIndex(id => id === selectedStudent.value?.student_id))
 
 function resetPaperRefresh() {
   paperRefreshVersion += 1
@@ -186,6 +198,12 @@ const lessonFocusQuestion = computed(() => stringQuery(route.query.question))
 // 总览范围与诊断页共用 class 参数：从诊断返回时总览保持同一班级。
 const overviewScope = computed(() => stringQuery(route.query.class))
 const causeLink = computed(() => causeLocation(route.query))
+const causeWorkspace = ref<CauseWorkspace>()
+let lastCause: CauseLink | undefined
+watch([() => sessionStore.selectedSessionId, () => resultsStore.analysisRevision], () => {
+  causeWorkspace.value = undefined
+  lastCause = undefined
+})
 
 const isImportSession = computed(() => sessionStore.currentSession?.kind === 'zhixue_import')
 const activeFilter = computed<DetailFilter>(() => {
@@ -202,22 +220,12 @@ const activeFilter = computed<DetailFilter>(() => {
 })
 
 const results = computed(() => resultsStore.sessionId === sessionStore.selectedSessionId ? resultsStore.results : null)
-const classOptions = computed(() => [...new Set(
-  (results.value?.students ?? []).map((student) => student.class_name ?? ''),
-)].sort((left, right) => left.localeCompare(right, 'zh-CN', { numeric: true })))
-const studentItemIndex = computed(() => new Map(
-  (results.value?.students ?? []).map((student) => [
-    student.student_id,
-    new Map(student.items.map((item) => [item.question_id, item])),
-  ]),
-))
+const currentStats = computed(() => results.value ? overviewStats(results.value) : null)
+const classOptions = computed(() => currentStats.value?.classes ?? [])
+const studentItemIndex = computed(() => currentStats.value?.items)
 
-// 合并给分：组条目与成员题在单生记录里互斥（中间分只有组条目，
-// 满分/零分学生只有成员明细），据此配对成员题，用于列头与空格的展示。
-const combinedGroups = computed(() => combinedGroupMembers(
-  results.value?.questions ?? [],
-  results.value?.students ?? [],
-))
+// 列头、总览与缺项提示都使用同一份成绩响应中的合并组。
+const combinedGroups = computed(() => currentStats.value?.groups ?? new Map<string, Set<string>>())
 const combinedMemberOf = computed(() => combinedMemberMap(combinedGroups.value))
 
 const studentsInClass = computed(() => (results.value?.students ?? []).filter(
@@ -225,21 +233,37 @@ const studentsInClass = computed(() => (results.value?.students ?? []).filter(
 ))
 
 const searchableStudents = computed(() => studentsInClass.value.filter(student => matchesFilter(student, activeFilter.value)))
-const visibleStudents = computed(() => searchableStudents.value.filter(student => matchesStudent(student, search.value)))
+const inspection = reactive(initialInspection())
+const inspectionQuestions = computed(() => (results.value?.questions ?? []).filter(q => !combinedMemberOf.value.has(q.question_id)))
+const inspectedQuestion = computed(() => inspectionQuestions.value.find(q => q.question_id === inspection.question)
+  ?? inspectionQuestions.value[0])
+const inspectionScope = computed(() => searchableStudents.value.filter(student => matchesStudent(student, search.value)))
+const inspectedStats = computed(() => {
+  const id = inspectedQuestion.value?.question_id
+  return id && (inspection.open || inspection.band)
+    ? questionSummary(inspectionScope.value, id, combinedGroups.value.get(id), itemFor)
+    : null
+})
+const visibleStudents = computed(() => {
+  const stats = inspectedStats.value
+  return stats && inspection.band
+    ? inspectionScope.value.filter(s => stats.entries.get(s.student_id)?.band === inspection.band)
+    : inspectionScope.value
+})
 const hasSearch = computed(() => Boolean(search.value.text || search.value.studentId !== null))
 const waitingForReports = ref(false)
 
-const classRanks = computed(() => classRanksOf(results.value?.students ?? []))
+const classRanks = computed(() => currentStats.value?.ranks)
 
 function studentRankText(student: ResultsCenterStudent): string | null {
-  const entry = classRanks.value.get(student.student_id)
+  const entry = classRanks.value?.get(student.student_id)
   return entry === null || entry === undefined
     ? null
     : `第 ${entry.rank} 名`
 }
 
 function studentRankTitle(student: ResultsCenterStudent): string | null {
-  const entry = classRanks.value.get(student.student_id)
+  const entry = classRanks.value?.get(student.student_id)
   return entry === null || entry === undefined
     ? null
     : `按当前完整成绩排名，班内共 ${entry.size} 人有名次`
@@ -249,17 +273,16 @@ const summary = computed(() => {
   const original = results.value?.summary
   if (!original || activeTab.value !== 'details') return original ?? null
   const students = visibleStudents.value
-  const complete = students.filter((student) => matchesFilter(student, 'complete'))
-  const scores = complete.map((student) => student.current_score)
+  const stats = summarizeStudents(students, selectedClass.value)
   const items = students.flatMap((student) => student.items)
   return {
     ...original,
-    student_count: students.length,
-    complete_student_count: complete.length,
-    average_sample_count: complete.length,
-    average_score: scores.length ? scores.reduce((total, score) => total + score, 0) / scores.length : null,
-    highest_score: scores.length ? Math.max(...scores) : null,
-    lowest_score: scores.length ? Math.min(...scores) : null,
+    student_count: stats.studentCount,
+    complete_student_count: stats.completeCount,
+    average_sample_count: stats.completeCount,
+    average_score: stats.average,
+    highest_score: stats.highest,
+    lowest_score: stats.lowest,
     ungraded_item_count: items.filter((item) => item.score_status === 'ungraded').length,
     failed_item_count: items.filter((item) => item.score_status === 'failed').length,
     needs_review_item_count: items.filter((item) => item.score_status === 'ai_review').length,
@@ -268,11 +291,13 @@ const summary = computed(() => {
   }
 })
 
+// 同一份名单排序共用比较器，避免每比较两名学生就重新构造一次。
+const byStudentCode = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
 const matrixStudents = computed(() => [...visibleStudents.value].sort(
   (left, right) => compareMatrixStudents(left, right),
 ))
 
-const matrixViewport = reactive({ top: 0, height: 680, rowHeight: 58, headerHeight: 60 })
+const matrixViewport = reactive({ top: 0, height: 680, rowHeight: 54, headerHeight: 60 })
 const matrixRange = computed<{ start: number; end: number }>((previous) => {
   const size = matrixStudents.value.length
   if (size <= 40) return { start: 0, end: size }
@@ -282,11 +307,105 @@ const matrixRange = computed<{ start: number; end: number }>((previous) => {
   return previous?.start === start && previous?.end === end ? previous : { start, end }
 })
 const matrixWindowStudents = computed(() => matrixStudents.value.slice(matrixRange.value.start, matrixRange.value.end))
+const inspectedStudent = computed(() => matrixStudents.value.find(s => s.student_id === inspection.student)
+  ?? matrixStudents.value[0])
+const inspectedItem = computed(() => {
+  const student = inspectedStudent.value
+  const question = inspectedQuestion.value
+  if (!student || !question) return undefined
+  return inspectedStats.value?.entries.get(student.student_id)?.item ?? itemFor(student, question.question_id)
+    ?? student.items.find(i => combinedGroups.value.get(question.question_id)?.has(i.question_id))
+})
+const inspectionLabel = computed(() => hasSearch.value || activeFilter.value !== 'all'
+  ? '筛选范围' : selectedClass.value === null ? '全部班级' : formatClassName(selectedClass.value))
+const pointer = ref<{ student?: number; question?: string }>({})
+const markedQuestion = computed(() => pointer.value.question ?? (inspection.open ? inspectedQuestion.value?.question_id : undefined))
+const markedStudent = computed(() => pointer.value.student ?? (inspection.open ? inspectedStudent.value?.student_id : undefined))
+const activeBand = computed(() => scoreBands.find(b => b.key === inspection.band))
+const questionBreaks = computed(() => {
+  const ids = matrixQuestions.value.map(q => q.question_id)
+  const base = (id: string) => id.match(/^Q?\d+/i)?.[0] ?? id
+  return new Set(ids.filter((id, i) => {
+    const next = ids[i + 1]
+    return next && base(id) !== base(next) && (id !== base(id) || next !== base(next))
+  }))
+})
+const pointedQuestion = computed(() => matrixQuestions.value.find(q => q.question_id === markedQuestion.value))
+const pointedStudent = computed(() => markedStudent.value !== undefined
+  ? matrixWindowStudents.value.find(s => s.student_id === markedStudent.value) : undefined)
+function pointCell(event: Event) {
+  const cell = event.target instanceof Element ? event.target.closest<HTMLElement>('th,td') : null
+  const question = cell?.dataset.question
+  const row = cell?.closest('tr')?.dataset.studentId
+  const student = row ? Number(row) : undefined
+  if (pointer.value.student !== student || pointer.value.question !== question) pointer.value = { student, question }
+}
+function revealInspection(vertical = false) {
+  void nextTick(() => {
+    const el = matrixScroller.value
+    if (!el || !inspection.open) return
+    const head = Array.from(el.querySelectorAll<HTMLElement>('th[data-question]')).find(h => h.dataset.question === inspectedQuestion.value?.question_id)
+    const left = el.querySelector('thead .results-matrix__total')?.getBoundingClientRect().right
+    if (head && left) {
+      const rect = head.getBoundingClientRect()
+      const right = el.getBoundingClientRect().left + el.clientWidth
+      el.scrollLeft += Math.min(0, rect.left - left - 4) + Math.max(0, rect.right - right + 4)
+    }
+    if (!vertical || !inspectedStudent.value) return
+    const top = matrixStudents.value.indexOf(inspectedStudent.value) * matrixViewport.rowHeight
+    const bottom = top + matrixViewport.rowHeight + matrixViewport.headerHeight + 6
+    if (top < el.scrollTop) el.scrollTop = top
+    else if (bottom > el.scrollTop + el.clientHeight) el.scrollTop = bottom - el.clientHeight
+  })
+}
+function toggleInspection() {
+  inspection.open = !inspection.open
+  if (!inspection.open) return
+  const start = Math.ceil((matrixScroller.value?.scrollTop ?? 0) / matrixViewport.rowHeight)
+  const index = inspectedStudent.value ? matrixStudents.value.indexOf(inspectedStudent.value) : -1
+  if (index < start || (index - start + 1) * matrixViewport.rowHeight > matrixViewport.height - matrixViewport.headerHeight) {
+    inspection.student = matrixStudents.value[start]?.student_id ?? null
+  }
+  inspectQuestion(inspection.question ?? matrixSort.value.questionId ?? inspectedQuestion.value?.question_id ?? '')
+}
+function inspectQuestion(id: string) {
+  const target = combinedMemberOf.value.get(id) ?? id
+  if (target !== inspectedQuestion.value?.question_id) inspection.band = null
+  inspection.question = target
+  revealInspection(true)
+}
+function filterScores(band: ScoreBand | null) {
+  inspection.band = band
+  inspection.student = matrixStudents.value[0]?.student_id ?? null
+  if (matrixScroller.value) matrixScroller.value.scrollTop = 0
+}
+function moveInspection(by: number) {
+  const list = matrixStudents.value
+  if (!inspectedStudent.value || !list.length) return
+  const index = list.indexOf(inspectedStudent.value)
+  inspection.student = list[(index + by + list.length) % list.length]!.student_id
+  revealInspection(true)
+}
+function inspectPaper(event: MouseEvent) {
+  if (inspectedStudent.value && inspectedItem.value) openStudentDrawer(inspectedStudent.value, event, inspectedItem.value.review_item_id)
+}
+function inspectReport(event: MouseEvent) {
+  if (inspectedStudent.value) openStudentDrawer(inspectedStudent.value, event, inspectedItem.value?.review_item_id, 'report')
+}
+watch([selectedClass, search, activeFilter], () => {
+  if (pendingRestoration) return
+  inspection.band = null
+  inspection.student = null
+  if (matrixScroller.value) matrixScroller.value.scrollTop = 0
+})
 let matrixResizeObserver: ResizeObserver | null = null
 function syncMatrixViewport(): void {
   const element = matrixScroller.value
   if (!element) return
-  const rowHeight = element.querySelector('tbody tr[data-student-id]')?.getBoundingClientRect().height
+  // 使用相邻行起点的间距，避免表格的行间留白累积到虚拟滚动偏移。
+  const first = element.querySelector('tbody tr[data-student-id]')
+  const next = first?.nextElementSibling
+  const rowHeight = first && next ? next.getBoundingClientRect().top - first.getBoundingClientRect().top : 0
   Object.assign(matrixViewport, {
     top: element.scrollTop,
     height: element.clientHeight || 680,
@@ -304,14 +423,17 @@ watch(matrixScroller, (element) => {
   if (!element) return
   matrixResizeObserver = new ResizeObserver(syncMatrixViewport)
   matrixResizeObserver.observe(element)
-  if (!pendingRestoration) {
+  if (!pendingRestoration && (matrixPosition.top || matrixPosition.left)) {
     element.scrollTop = matrixPosition.top
     element.scrollLeft = matrixPosition.left
     matrixCollapsed.value = element.scrollTop > 8
   }
-  syncMatrixViewport()
+  // 首次尺寸由 ResizeObserver 在绘制前报告，不在挂载过程中强制计算整页布局。
 })
-watch(matrixStudents, () => { void nextTick(syncMatrixViewport) }, { flush: 'post' })
+// 未显示成绩明细时不为尺寸测量排序整份名单。首次挂载仍交给 ResizeObserver。
+watch(() => matrixScroller.value ? matrixStudents.value : null, (current, previous) => {
+  if (current && previous) void nextTick(syncMatrixViewport)
+}, { flush: 'post' })
 onBeforeUnmount(() => { matrixResizeObserver?.disconnect() })
 
 const matrixQuestions = computed(() => (results.value?.questions ?? []).map((question) => {
@@ -330,9 +452,8 @@ const matrixQuestions = computed(() => (results.value?.questions ?? []).map((que
     }
   }
   const scores = visibleStudents.value
-    .map((student) => itemFor(student, question.question_id))
-    .filter((item) => item !== null && item.score_awarded !== null && !['ungraded', 'failed'].includes(item.score_status))
-    .map((item) => item!.score_awarded!)
+    .map((student) => resolvedItemScore(itemFor(student, question.question_id)))
+    .filter((score) => score !== null)
   return {
     ...question,
     combined_member: combinedMemberOf.value.has(question.question_id),
@@ -346,9 +467,7 @@ const matrixQuestions = computed(() => (results.value?.questions ?? []).map((que
 const jobStore = useJobStore()
 const personalStates = computed(() => resultsStore.reportSessionId === sessionStore.selectedSessionId ? resultsStore.reports : [])
 const personalStateError = computed(() => resultsStore.reportSessionId === sessionStore.selectedSessionId ? resultsStore.reportError : '')
-const readerStudentId = ref<number | null>(null)
 const readerReportSessionId = ref<number | undefined>()
-const readerStudents = ref<ResultsCenterStudent[]>([])
 const highlightedStudentId = ref<number | null>(null)
 const personalStatesByStudent = computed(() => new Map(personalStates.value.map(state => [state.student_id, state])))
 function reportState(student: ResultsCenterStudent) { return personalStatesByStudent.value.get(student.student_id) }
@@ -394,35 +513,50 @@ async function refreshPersonalStates(force = true) {
 }
 watch(
   [() => sessionStore.selectedSessionId, showingReportStates, () => resultsStore.reportRevision, isImportSession],
-  ([sessionId, visible, , imported], previous) => {
-    if (sessionId !== previous?.[0]) readerStudentId.value = null
+  ([sessionId, visible, , imported]) => {
     if (sessionId !== null && visible && !imported) void refreshPersonalStates(false)
   },
   { immediate: true },
 )
-function openPersonalReport(student: ResultsCenterStudent, reportSessionId?: number) {
-  reportOrigin = selectedStudent.value?.student_id === student.student_id
-    ? { studentId: student.student_id, itemKey: studentPaperPanel.value?.selectedItemKey ?? null } : null
-  readerStudents.value = [...matrixStudents.value]
-  if (!readerStudents.value.some(s => s.student_id === student.student_id)) readerStudents.value.push(student)
+function openPersonalReport(student: ResultsCenterStudent, reportSessionId?: number, event?: MouseEvent) {
+  openStudentDrawer(student, event, null, 'report')
   readerReportSessionId.value = reportSessionId
-  readerStudentId.value = student.student_id
-  selectedStudent.value = null
 }
-function closePersonalReport(studentId: number) {
-  readerStudentId.value = null
-  highlightedStudentId.value = studentId
-  const student = results.value?.students.find(s => s.student_id === studentId)
-  if (student) {
-    const reportButton = matrixScroller.value?.querySelector<HTMLElement>(
-      `tr[data-student-id="${studentId}"] .personal-report-status`,
-    )
-    const sameStudent = reportOrigin?.studentId === studentId
-    const returnTarget = (sameStudent && drawerTrigger) || reportButton || matrixScroller.value || drawerTrigger
-    openStudentDrawer(student, undefined, sameStudent ? reportOrigin?.itemKey : null)
-    drawerTrigger = returnTarget
-    reportOrigin = null
-  }
+
+function showDrawerTab(tab: 'paper' | 'report') {
+  drawerTab.value = tab
+  if (tab === 'report') reportMounted.value = true
+  else paperMounted.value = true
+}
+
+function moveDrawerStudent(delta: number) {
+  const nextId = drawerOrder.value[drawerPosition.value + delta]
+  const next = results.value?.students.find(s => s.student_id === nextId)
+  if (!next || !selectedStudent.value || studentPaperPanel.value?.submitting) return
+  const key = studentPaperPanel.value?.selectedItemKey ?? drawerItemKey.value
+  const question = selectedStudent.value.items.find(i => i.review_item_id === key)?.question_id
+  drawerItemKey.value = next.items.find(i => i.question_id === question)?.review_item_id ?? null
+  resetPaperRefresh()
+  selectedStudent.value = next
+  if (studentPaperPanel.value) drawerStartOnPage.value = studentPaperPanel.value.view === 'page'
+  paperMounted.value = drawerTab.value === 'paper'
+  reportMounted.value = drawerTab.value === 'report'
+  if (activeTab.value === 'details') inspection.student = next.student_id
+}
+
+function drawerKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+  if (!(event.target instanceof HTMLElement) || event.target.closest('input, textarea, select, [contenteditable], [role=combobox], [role=slider], .paper-viewer')) return
+  event.preventDefault()
+  moveDrawerStudent(event.key === 'ArrowLeft' ? -1 : 1)
+}
+
+function escapeDrawer(event?: Event) {
+  if (drawerFull.value) {
+    event?.preventDefault()
+    drawerFull.value = false
+  } else if (!event) closeStudentDrawer()
 }
 function reviewFromPersonalReport(studentId: number, questionId: string, reportSessionId: number) {
   const student = results.value?.students.find(s => s.student_id === studentId)
@@ -435,7 +569,8 @@ function reviewFromPersonalReport(studentId: number, questionId: string, reportS
   resultsStore.reportReturn = {sessionId: sid, studentId, reportSessionId}
   navigateToReview(item, student)
 }
-watch(results, () => {
+// 即使命中成绩缓存，也要等场次初始化和筛选恢复后再打开抽屉。
+function restorePersonalReport() {
   const pending = resultsStore.reportReturn
   if (!pending || pending.sessionId !== sessionStore.selectedSessionId) return
   const student = results.value?.students.find(s => s.student_id === pending.studentId)
@@ -443,7 +578,9 @@ watch(results, () => {
   // 能进入复核说明此前已在读正文；未生成时恢复数据版，已有叙述由阅读器切回分析版。
   openPersonalReport(student, pending.reportSessionId)
   resultsStore.reportReturn = null
-}, {flush: 'post', immediate: true})
+}
+onMounted(restorePersonalReport)
+watch(results, restorePersonalReport, { flush: 'post' })
 
 const orderedDrawerItems = computed(() => {
   if (!selectedStudent.value || !results.value) return []
@@ -494,6 +631,7 @@ watch(
     finishViewRestoration()
     const saved = resultsStore.viewState
     pendingRestoration = saved?.sessionId === sessionId && saved.fullPath === route.fullPath ? saved : null
+    Object.assign(inspection, pendingRestoration?.inspection ?? initialInspection())
     search.value = { text: pendingRestoration?.searchQuery ?? '', studentId: pendingRestoration?.searchStudentId ?? null }
     selectedClass.value = pendingRestoration?.selectedClass ?? null
     matrixSort.value = pendingRestoration
@@ -504,9 +642,17 @@ watch(
       return
     }
     void resultsStore.ensure(sessionId)
+    void resultsStore.verifyScores(sessionId)
   },
   { immediate: true },
 )
+
+function verifyOnFocus() {
+  const id = sessionStore.selectedSessionId
+  if (id !== null && !document.hidden) void resultsStore.verifyScores(id)
+}
+onMounted(() => window.addEventListener('focus', verifyOnFocus))
+onBeforeUnmount(() => window.removeEventListener('focus', verifyOnFocus))
 
 function rememberView(): void {
   const sessionId = sessionStore.selectedSessionId
@@ -524,6 +670,7 @@ function rememberView(): void {
     scrollLeft: scroller?.scrollLeft ?? 0,
     matrixScrollTop: matrixScroller.value?.scrollTop ?? 0,
     matrixScrollLeft: matrixScroller.value?.scrollLeft ?? 0,
+    inspection: { ...inspection },
   }
 }
 
@@ -624,9 +771,7 @@ function matchesFilter(
       || student.failed_count > 0
       || student.needs_review_count > 0
   }
-  if (filter === 'complete') {
-    return student.ungraded_count === 0 && student.failed_count === 0
-  }
+  if (filter === 'complete') return isCompleteStudent(student)
   if (filter === 'needs_review') return student.needs_review_count > 0
   if (filter === 'incomplete') return student.ungraded_count > 0
   return student.failed_count > 0
@@ -642,6 +787,7 @@ function selectTab(tab: ResultsTab): void {
   if (sharesClass(activeTab.value)) lastOverviewClass = overviewScope.value
   if (activeTab.value === 'analysis') lastAnalysisQuestion = analysisFocusQuestion.value
   if (tab === 'details' && lastFilter !== 'all') query.filter = lastFilter
+  if (tab === 'causes' && lastCause) Object.assign(query, lastCause)
   if (sharesClass(tab) && lastOverviewClass) query.class = lastOverviewClass
   if (tab === 'analysis' && activeTab.value !== 'lesson') {
     if (lastAnalysisQuestion) query.question = lastAnalysisQuestion
@@ -673,6 +819,7 @@ function selectDetailFilter(filter: DetailFilter): void {
 }
 
 function resetDetailFilters() {
+  inspection.band = null
   search.value = emptyStudentSearch
   if (activeFilter.value !== 'all') selectDetailFilter('all')
   void nextTick(() => resultsPage.value?.querySelector<HTMLInputElement>('.results-filter-bar__search input')?.focus())
@@ -720,6 +867,7 @@ function refresh(): void {
 
 
 function onMatrixScroll(event: Event): void {
+  pointer.value = {}
   matrixCollapsed.value = (event.target as HTMLElement).scrollTop > 8
   syncMatrixViewport()
 }
@@ -737,7 +885,7 @@ const matrixHasAiScores = computed(() => (results.value?.students ?? []).some(
 
 function shortScoreStatusLabel(status: ResultsScoreStatus): string {
   if (status === 'ai_ready') return ''
-  if (status === 'teacher_final') return matrixHasAiScores.value ? '教师' : ''
+  if (status === 'teacher_final') return ''
   return {
     ungraded: '未评',
     failed: '失败',
@@ -767,6 +915,8 @@ function setMatrixSort(key: MatrixSortKey, questionId: string | null = null): vo
       ? 'descending'
       : 'ascending',
   }
+  if (inspection.open && questionId) inspectQuestion(questionId)
+  if (inspection.open) filterScores(inspection.band)
 }
 
 function matrixAriaSort(
@@ -793,25 +943,24 @@ function compareMatrixStudents(
   const sort = matrixSort.value
   let result = 0
   if (sort.key === 'student') {
-    result = (left.student_code ?? '').localeCompare(
-      right.student_code ?? '',
-      'zh-CN',
-      { numeric: true, sensitivity: 'base' },
-    )
+    result = byStudentCode.compare(left.student_code ?? '', right.student_code ?? '')
       || left.student_name.localeCompare(right.student_name, 'zh-CN')
       || left.student_id - right.student_id
   } else if (sort.key === 'total') {
     return compareOptionalRates(
-      studentTotalRate(left),
-      studentTotalRate(right),
+      studentRate(left),
+      studentRate(right),
       sort.direction,
     )
   } else {
-    return compareOptionalRates(
-      resolvedItemRate(itemFor(left, sort.questionId ?? '')),
-      resolvedItemRate(itemFor(right, sort.questionId ?? '')),
-      sort.direction,
-    )
+    const id = sort.questionId ?? ''
+    const members = combinedGroups.value.get(id)
+    const rate = (student: ResultsCenterStudent) => {
+      if (!members) return resolvedItemRate(itemFor(student, id))
+      const group = groupScoreOf(student, id, members)
+      return group ? group.score / group.max : null
+    }
+    return compareOptionalRates(rate(left), rate(right), sort.direction)
   }
   return sort.direction === 'ascending' ? result : -result
 }
@@ -827,49 +976,17 @@ function compareOptionalRates(
   return direction === 'ascending' ? left - right : right - left
 }
 
-function studentTotalRate(student: ResultsCenterStudent): number | null {
-  return student.max_score > 0 ? student.current_score / student.max_score : null
-}
-
-function resolvedItemRate(item: ResultsCenterItem | null): number | null {
-  if (
-    !item
-    || !['ai_ready', 'teacher_final'].includes(item.score_status)
-    || item.score_awarded === null
-    || item.max_score <= 0
-  ) return null
-  return item.score_awarded / item.max_score
-}
-
-function heatStyle(rate: number | null): Record<string, string> | undefined {
-  if (rate === null) return undefined
-  const bounded = Math.max(0, Math.min(1, rate))
-  const hue = Math.round(7 + bounded * 126)
-  return {
-    backgroundColor: `hsl(${hue} 52% 88%)`,
-    color: 'var(--color-text-primary)',
-  }
-}
-
-function totalHeatStyle(
-  student: ResultsCenterStudent,
-): Record<string, string> | undefined {
-  if (student.ungraded_count > 0 || student.failed_count > 0) return undefined
-  return heatStyle(studentTotalRate(student))
-}
-
-function questionHeatStyle(
-  student: ResultsCenterStudent,
-  questionId: string,
-): Record<string, string> | undefined {
-  return heatStyle(resolvedItemRate(itemFor(student, questionId)))
+// 每个可见单元格只定位一次明细，标题、分值、状态和点击共用它。
+function matrixCells(student: ResultsCenterStudent) {
+  const row = studentItemIndex.value?.get(student.student_id)
+  return matrixQuestions.value.map(question => ({ question, cell: row?.get(question.question_id) ?? null }))
 }
 
 function itemFor(
   student: ResultsCenterStudent,
   questionId: string,
 ): ResultsCenterItem | null {
-  return studentItemIndex.value.get(student.student_id)?.get(questionId) ?? null
+  return studentItemIndex.value?.get(student.student_id)?.get(questionId) ?? null
 }
 
 function navigateToReview(item: ResultsCenterItem, student: ResultsCenterStudent): void {
@@ -948,12 +1065,26 @@ function openStudentDrawer(
   student: ResultsCenterStudent,
   event?: MouseEvent,
   itemKey: string | null = null,
+  tab: 'paper' | 'report' = 'paper',
 ): void {
   resetPaperRefresh()
+  drawerFull.value = false
+  readerReportSessionId.value = undefined
+  reportMounted.value = false
+  paperMounted.value = false
+  showDrawerTab(tab)
+  drawerOrder.value = matrixStudents.value.map(s => s.student_id)
+  if (!drawerOrder.value.includes(student.student_id)) drawerOrder.value = [student.student_id]
   drawerTrigger = event?.currentTarget instanceof HTMLElement
     ? event.currentTarget
     : document.activeElement instanceof HTMLElement ? document.activeElement : null
   drawerItemKey.value = itemKey
+  drawerStartOnPage.value = itemKey === null
+  if (activeTab.value === 'details') {
+    inspection.student = student.student_id
+    const question = itemKey && student.items.find(i => i.review_item_id === itemKey)?.question_id
+    if (question && !inspection.band) inspection.question = combinedMemberOf.value.get(question) ?? question
+  }
   selectedStudent.value = student
 }
 
@@ -983,6 +1114,7 @@ function openQuestionInAnalysis(
 }
 
 function openCause(link: CauseLink): void {
+  lastCause = link
   const query = {
     ...selectedSessionQuery(), tab: 'causes', class: overviewScope.value || undefined, ...link,
   }
@@ -1007,6 +1139,7 @@ function setOverviewScope(className: string | null): void {
 
 function closeStudentDrawer(restoreFocus = true): void {
   if (selectedStudent.value === null) return
+  if (restoreFocus && reportMounted.value) highlightedStudentId.value = selectedStudent.value.student_id
   pendingDrawerFocus = restoreFocus ? drawerTrigger : null
   resetPaperRefresh()
   selectedStudent.value = null
@@ -1015,13 +1148,13 @@ function closeStudentDrawer(restoreFocus = true): void {
 }
 
 function restoreDrawerFocus(event: Event) {
-  if (readerStudentId.value !== null || selectedStudent.value !== null) {
+  if (selectedStudent.value !== null) {
     event.preventDefault()
     return
   }
   const target = pendingDrawerFocus
   pendingDrawerFocus = null
-  if (!target?.isConnected) return
+  if (!target?.isConnected) { matrixScroller.value?.focus({ preventScroll: true }); return }
   event.preventDefault()
   target.focus({ preventScroll: true })
 }
@@ -1131,6 +1264,7 @@ function restoreDrawerFocus(event: Event) {
 
     <CauseAnalysisPanel
       v-else-if="activeTab === 'causes'"
+      v-model:workspace="causeWorkspace"
       :session-id="sessionStore.selectedSessionId"
       :revision="resultsStore.analysisRevision"
       :class-name="overviewScope ?? ''"
@@ -1226,12 +1360,15 @@ function restoreDrawerFocus(event: Event) {
                   :aria-pressed="activeFilter === 'complete'"
                   @click="selectDetailFilter('complete')"
                 >
-                  成绩完整 {{ summary?.complete_student_count }}/{{ summary?.student_count }} 人
+                  <template v-if="summary?.student_count === summary?.complete_student_count">
+                    <Check :size="14" aria-hidden="true" /> {{ summary?.student_count }} 人 · 成绩完整
+                  </template>
+                  <template v-else>成绩完整 {{ summary?.complete_student_count }}/{{ summary?.student_count }} 人</template>
                 </button>
                 <span class="results-conclusion__stats">
-                  平均 {{ formatScore(summary?.average_score ?? null) }} ·
-                  最高 {{ formatScore(summary?.highest_score ?? null) }} ·
-                  最低 {{ formatScore(summary?.lowest_score ?? null) }}
+                  平均 <b>{{ formatScore(summary?.average_score ?? null) }}</b>
+                  最高 <b>{{ formatScore(summary?.highest_score ?? null) }}</b>
+                  最低 <b>{{ formatScore(summary?.lowest_score ?? null) }}</b>
                 </span>
                 <template
                   v-if="(summary?.needs_review_item_count ?? 0)
@@ -1291,7 +1428,7 @@ function restoreDrawerFocus(event: Event) {
               <button v-else type="button" :aria-pressed="activeFilter === 'reports'"
                 :disabled="!personalStates.length && (waitingForReports || !!personalStateError) && activeFilter !== 'reports'"
                 :class="{'is-active': activeFilter === 'reports'}" @click="selectDetailFilter('reports')">
-                报告未生成或可更新<template v-if="personalStates.length">（{{ reportsNeedGeneration }}）</template>
+                报告未生成或可更新<template v-if="reportsNeedGeneration">（{{ reportsNeedGeneration }}）</template>
               </button>
               <AppButton
                 v-if="activeFilter !== 'all' && (matrixCollapsed || !visibleStudents.length || !['attention', 'reports'].includes(activeFilter))"
@@ -1301,12 +1438,17 @@ function restoreDrawerFocus(event: Event) {
               >
                 取消{{ ['reports', 'attention'].includes(activeFilter) ? '筛选' : '“' + DETAIL_FILTER_LABELS[activeFilter] + '”' }}
               </AppButton>
-              <span aria-live="polite">显示 {{ visibleStudents.length }}/{{ studentsInClass.length }} 人</span>
+              <span v-if="matrixCollapsed || visibleStudents.length !== studentsInClass.length" aria-live="polite">显示 {{ visibleStudents.length }}/{{ studentsInClass.length }} 人</span>
+              <AppButton v-if="inspectionQuestions.length" class="results-check-toggle" size="small"
+                :variant="inspection.open ? 'primary' : 'secondary'" :aria-expanded="inspection.open" @click="toggleInspection">
+                <PanelRight :size="15" aria-hidden="true" />逐题核对
+              </AppButton>
             </div>
           </div>
 
           <FeedbackBanner v-if="!isImportSession && personalStateError" tone="warning" :title="personalStateError"
             action-label="重试" @action="refreshPersonalStates()" />
+          <div class="results-board">
           <div
             v-show="visibleStudents.length"
             ref="matrixScroller"
@@ -1314,6 +1456,10 @@ function restoreDrawerFocus(event: Event) {
             tabindex="0"
             aria-label="逐题成绩表，可横向滚动。聚焦姓名或分数后，用方向键移动，回车查看作答。"
             @keydown="moveMatrixFocus"
+            @pointerover="pointCell"
+            @focusin="pointCell"
+            @pointerleave="pointer = {}"
+            @focusout="pointer = {}"
             @scroll.passive="onMatrixScroll"
           >
             <table class="app-heat-table results-matrix" :aria-rowcount="matrixStudents.length + 1">
@@ -1325,7 +1471,7 @@ function restoreDrawerFocus(event: Event) {
                     :aria-sort="matrixAriaSort('student')"
                   >
                     <button type="button" class="results-matrix__sort" @click="setMatrixSort('student')">
-                      学生 <span aria-hidden="true">{{ matrixSortArrow('student') }}</span>
+                      学生 <i aria-hidden="true">{{ matrixSortArrow('student') }}</i>
                     </button>
                   </th>
                   <th
@@ -1334,7 +1480,7 @@ function restoreDrawerFocus(event: Event) {
                     :aria-sort="matrixAriaSort('total')"
                   >
                     <button type="button" class="results-matrix__sort" @click="setMatrixSort('total')">
-                      当前总分 <span aria-hidden="true">{{ matrixSortArrow('total') }}</span>
+                      当前总分 <i aria-hidden="true">{{ matrixSortArrow('total') }}</i>
                     </button>
                   </th>
                   <th
@@ -1342,6 +1488,8 @@ function restoreDrawerFocus(event: Event) {
                     :key="question.question_id"
                     scope="col"
                     :aria-sort="matrixAriaSort('question', question.question_id)"
+                    :data-question="question.question_id"
+                    :class="{ 'is-cross': markedQuestion === question.question_id, 'is-break': questionBreaks.has(question.question_id) }"
                   >
                     <button
                       type="button"
@@ -1349,14 +1497,14 @@ function restoreDrawerFocus(event: Event) {
                       :title="question.combined_group ? '这几题合起来给一个总分' : question.combined_member ? '本题并入合并给分组' : undefined"
                       @click="setMatrixSort('question', question.question_id)"
                     >
-                      <strong>{{ question.question_id }}</strong>
+                      <strong>{{ shortQuestionId(question.question_id) }}</strong>
                       <i aria-hidden="true">{{ matrixSortArrow('question', question.question_id) }}</i>
                     </button>
                     <span v-if="question.combined_member" class="results-matrix__combined-note">
                       并入合并给分
                     </span>
                     <span v-else>
-                      {{ question.combined_group ? '合并给分 · ' : '' }}均分 {{ formatScore(question.average_score) }}
+                      {{ question.combined_group ? '合并给分 · ' : '' }}均 {{ formatScore(question.average_score) }}
                       / {{ formatScore(question.max_score) }}
                     </span>
                   </th>
@@ -1367,23 +1515,22 @@ function restoreDrawerFocus(event: Event) {
                   <td :colspan="matrixQuestions.length + 2" :style="{ height: `${matrixRange.start * matrixViewport.rowHeight}px` }"></td>
                 </tr>
                 <tr v-for="(student, index) in matrixWindowStudents" :key="student.student_id" :data-student-id="student.student_id"
-                  :aria-rowindex="matrixRange.start + index + 2" :class="{'personal-report-highlight': highlightedStudentId === student.student_id}">
+                  :aria-rowindex="matrixRange.start + index + 2" :class="{'personal-report-highlight': highlightedStudentId === student.student_id, 'is-cross': markedStudent === student.student_id}">
                   <th scope="row" class="results-matrix__identity">
                     <button type="button" class="results-matrix__student" :class="{ 'has-report': !isImportSession }"
                       :title="[student.student_name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ')"
                       @click="openStudentDrawer(student, $event)">
-                      <span class="results-matrix__name"><strong class="app-action-label">{{ student.student_name }}</strong><em v-if="studentRankText(student)" class="results-matrix__rank" :title="studentRankTitle(student) ?? undefined">{{ studentRankText(student) }}</em></span>
+                      <span class="results-matrix__name"><strong>{{ student.student_name }}</strong><em v-if="studentRankText(student)" class="results-matrix__rank" :title="studentRankTitle(student) ?? undefined">{{ studentRankText(student) }}</em></span>
                       <span>{{ student.student_code || '无学号' }} · {{ formatClassName(student.class_name) }}</span>
                     </button>
                     <AppIconButton v-if="!isImportSession && reportState(student) && reportState(student)?.status !== 'unavailable'"
                       size="compact" :class="['personal-report-status', `personal-report-status--${reportState(student)?.status}`]"
-                      :label="reportLabel(student)" @click="openPersonalReport(student)"
+                      :label="reportLabel(student)" @click="openPersonalReport(student, undefined, $event)"
                       :icon="reportState(student)?.status === 'stale' ? FileClock : reportState(student)?.status === 'missing' ? FileText : FileCheck" />
                     <span v-else-if="!isImportSession && reportState(student)?.status === 'unavailable'" class="personal-report-unavailable" :title="reportState(student)?.reason ?? ''">{{ reportState(student)?.reason === '缺考' ? '缺考' : '不可生成' }}</span>
                   </th>
                   <td
                     class="results-matrix__total"
-                    :style="totalHeatStyle(student)"
                   >
                     <strong>
                       {{ currentTotalPrefix(student) }}{{ formatScore(student.current_score) }}
@@ -1392,21 +1539,25 @@ function restoreDrawerFocus(event: Event) {
                     <span v-if="studentIssueText(student)">{{ studentIssueText(student) }}</span>
                   </td>
                   <td
-                    v-for="question in matrixQuestions"
+                    v-for="{ question, cell } in matrixCells(student)"
                     :key="question.question_id"
                     class="results-matrix__score"
-                    :style="questionHeatStyle(student, question.question_id)"
+                    :class="{ 'is-cross': markedQuestion === question.question_id, 'is-break': questionBreaks.has(question.question_id) }"
+                    :data-question="question.question_id"
+                    :style="itemHeatStyle(cell)"
                   >
                     <button
-                      v-if="itemFor(student, question.question_id)"
+                      v-if="cell"
                       type="button"
-                      :data-status="itemFor(student, question.question_id)!.score_status"
-                      :title="scoreStatusLabel(itemFor(student, question.question_id)!.score_status)"
-                      :aria-label="`${student.student_name}，${question.question_id}，${scoreStatusLabel(itemFor(student, question.question_id)!.score_status)}，得分 ${formatScore(itemFor(student, question.question_id)!.score_awarded)}，查看作答`"
-                      @click="openStudentDrawer(student, $event, itemFor(student, question.question_id)!.review_item_id)"
+                      :data-status="cell.score_status"
+                      :title="scoreStatusLabel(cell.score_status)"
+                      :aria-label="`${student.student_name}，${question.question_id}，${scoreStatusLabel(cell.score_status)}，得分 ${formatScore(cell.score_awarded)}，查看作答`"
+                      @click="openStudentDrawer(student, $event, cell.review_item_id)"
                     >
-                      <strong>{{ formatScore(itemFor(student, question.question_id)!.score_awarded) }}</strong>
-                      <span v-if="shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status)">{{ shortScoreStatusLabel(itemFor(student, question.question_id)!.score_status) }}</span>
+                      <strong>{{ formatScore(cell.score_awarded) }}</strong>
+                      <Check v-if="matrixHasAiScores && cell.score_status === 'teacher_final'"
+                        class="teacher-check" :size="13" aria-hidden="true" />
+                      <span v-else-if="shortScoreStatusLabel(cell.score_status)">{{ shortScoreStatusLabel(cell.score_status) }}</span>
                     </button>
                     <span
                       v-else-if="question.combined_member
@@ -1432,6 +1583,32 @@ function restoreDrawerFocus(event: Event) {
               <AppButton v-if="selectedClass !== null" size="small" @click="selectedClass = null">查看全部班级</AppButton>
             </template>
           </StatePanel>
+          <QuestionInspection v-if="inspection.open && inspectedQuestion && inspectedStats"
+            :questions="inspectionQuestions" :question="inspectedQuestion" :stats="inspectedStats"
+            :scope="inspectionLabel" :band="inspection.band" :student="inspectedStudent"
+            :rank="inspectedStudent && studentRankText(inspectedStudent)" :item="inspectedItem"
+            :report="!isImportSession && inspectedStudent && reportState(inspectedStudent) && reportState(inspectedStudent)?.status !== 'unavailable' ? reportLabel(inspectedStudent) : ''"
+            :student-count="matrixStudents.length" @collapse="toggleInspection" @select="inspectQuestion"
+            @filter="filterScores" @move="moveInspection" @paper="inspectPaper" @report="inspectReport" />
+          </div>
+          <div class="results-board-foot">
+            <span v-for="b in scoreBands" :key="b.key"><i :class="b.key" />{{ b.label }}</span>
+            <span v-if="matrixHasAiScores"><Check :size="14" aria-hidden="true" />教师已确认</span>
+            <button v-if="activeBand" type="button" class="results-chip" aria-pressed="true" @click="filterScores(null)">
+              {{ inspectedQuestion && shortQuestionId(inspectedQuestion.question_id) }} · {{ activeBand.label }} ×
+            </button>
+            <span class="results-board-hint">
+              <template v-if="pointedStudent && pointedQuestion">
+                <b>{{ pointedStudent.student_name }}</b> {{ shortQuestionId(pointedQuestion.question_id) }}
+                <strong>{{ formatScore(itemFor(pointedStudent, pointedQuestion.question_id)?.score_awarded ?? null) }} / {{ formatScore(pointedQuestion.max_score) }} 分</strong>
+                <template v-if="itemFor(pointedStudent, pointedQuestion.question_id)?.score_status === 'teacher_final'">教师已确认</template>
+                <template v-if="pointedQuestion.average_score !== null">均分 {{ formatScore(pointedQuestion.average_score) }}</template>
+              </template>
+              <template v-else-if="pointedStudent">{{ pointedStudent.student_name }} · {{ formatClassName(pointedStudent.class_name) }} · {{ pointedStudent.student_code || '无学号' }}</template>
+              <template v-else-if="pointedQuestion">{{ shortQuestionId(pointedQuestion.question_id) }} · 满分 {{ formatScore(pointedQuestion.max_score) }} 分 · 点击按得分排序</template>
+              <template v-else>点分数查看原卷<template v-if="!isImportSession">，点姓名旁的图标查看个人报告</template></template>
+            </span>
+          </div>
         </section>
         <AppIconButton
           v-if="matrixCollapsed"
@@ -1447,6 +1624,9 @@ function restoreDrawerFocus(event: Event) {
     <Sheet :open="selectedStudent !== null" @update:open="(value: boolean) => { if (!value) closeStudentDrawer() }">
       <SheetContent
         class="results-drawer"
+        :class="{ 'is-full': drawerFull, 'is-report': drawerTab === 'report' }"
+        @escape-key-down="escapeDrawer"
+        @keydown="drawerKeydown"
         :show-close="false"
         :aria-describedby="undefined"
         @open-auto-focus="focusDrawerClose"
@@ -1457,11 +1637,11 @@ function restoreDrawerFocus(event: Event) {
             <div class="results-drawer__headline">
               <SheetTitle as="h2">{{ selectedStudent.student_name }}</SheetTitle>
               <p>
+                <template v-if="selectedStudent.class_name">{{ formatClassName(selectedStudent.class_name) }} · </template>
                 {{ selectedStudent.student_code || '未填写学号' }}
-                <template v-if="selectedStudent.class_name"> · {{ selectedStudent.class_name }}</template>
               </p>
             </div>
-            <div class="results-drawer__total">
+            <div v-show="drawerTab === 'paper'" class="results-drawer__total">
               <span>{{ currentTotalPrefix(selectedStudent) }}总分</span>
               <strong>
                 {{ formatScore(selectedStudent.current_score) }}
@@ -1470,28 +1650,47 @@ function restoreDrawerFocus(event: Event) {
               <em v-if="studentRankText(selectedStudent)">{{ studentRankText(selectedStudent) }}</em>
               <em v-if="studentIssueText(selectedStudent)">{{ studentIssueText(selectedStudent) }}</em>
             </div>
+            <div v-if="drawerOrder.length > 1" class="results-drawer__pagination">
+              <AppIconButton label="上一位" size="small" :icon="ChevronLeft" :disabled="drawerPosition <= 0 || studentPaperPanel?.submitting" @click="moveDrawerStudent(-1)" />
+              <span title="按打开时的排序和筛选">{{ drawerPosition + 1 }} / {{ drawerOrder.length }} 人</span>
+              <AppIconButton label="下一位" size="small" :icon="ChevronRight" :disabled="drawerPosition + 1 >= drawerOrder.length || studentPaperPanel?.submitting" @click="moveDrawerStudent(1)" />
+            </div>
             <FeedbackBanner v-if="paperRefresh === 'failed'" tone="warning"
               :title="paperSaved ? '此份评分已保存。页面暂时无法刷新。' : '答卷评分暂时无法读取。'"
               action-label="重新读取" @action="retryStudentPaperRead" />
             <FeedbackBanner v-else-if="paperSaved" tone="success"
               :description="paperRefresh === 'loading' ? '此份评分已保存，正在刷新。' : '此份评分已保存。'" />
             <div class="results-drawer__actions">
-              <AppButton v-if="!isImportSession && drawerReportAction" size="small" @click="openPersonalReport(selectedStudent)">
-                {{ drawerReportAction }}
-              </AppButton>
-              <AppButton v-if="!isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
+              <AppIconButton size="small" :icon="drawerFull ? Minimize2 : Maximize2"
+                :label="drawerFull ? '退出全屏' : '全屏查看'" @click="drawerFull = !drawerFull" />
+              <AppButton v-if="drawerTab === 'paper' && !isImportSession && selectedStudent.items.some(item => item.result_id !== null)"
                 size="small" @click="paperAssignmentTools?.openUnlink(selectedStudent)">解除错误关联</AppButton>
               <SheetClose as-child>
                 <AppIconButton size="small" label="关闭" icon="close" />
               </SheetClose>
             </div>
-            <p v-if="!isImportSession && (drawerReport?.read_error || drawerReportNote)" class="results-drawer__report-note">
+          </SheetHeader>
+          <div v-if="!isImportSession" class="results-drawer__bar">
+            <div class="results-drawer__tabs" role="group" aria-label="学生资料">
+              <button type="button" :aria-pressed="drawerTab === 'paper'" @click="showDrawerTab('paper')">
+                <FileText :size="16" aria-hidden="true" />学生原卷
+              </button>
+              <button type="button" :aria-pressed="drawerTab === 'report'" :title="drawerReportAction || drawerReportNote"
+                :disabled="!drawerReportAction && !reportMounted" @click="showDrawerTab('report')">
+                <FileCheck :size="16" aria-hidden="true" />个人报告
+              </button>
+            </div>
+            <p v-if="drawerTab === 'paper' && (drawerReport?.read_error || drawerReportNote)" class="results-drawer__report-note">
               {{ drawerReport?.read_error }} {{ drawerReportNote }}
               <AppButton v-if="personalStateError" variant="ghost" size="small" :loading="waitingForReports" @click="refreshPersonalStates()">重试</AppButton>
             </p>
-          </SheetHeader>
+            <div v-show="drawerTab === 'report'" id="results-report-tools"></div>
+          </div>
           <StudentPaperPanel
-            v-if="results"
+            v-if="results && paperMounted"
+            v-show="drawerTab === 'paper'"
+            :key="selectedStudent.student_id"
+            :start-on-page="drawerStartOnPage"
             class="results-drawer__paper"
             ref="studentPaperPanel"
             :session-id="results.session_id"
@@ -1508,15 +1707,14 @@ function restoreDrawerFocus(event: Event) {
             @reload="onPaperPanelReload"
             @selection-change="resetPaperRefresh"
           />
+          <PersonalReportReader v-if="reportMounted && sessionStore.selectedSessionId !== null && !isImportSession"
+            :active="drawerTab === 'report'" :student="selectedStudent" :report-states="personalStates"
+            :session-id="sessionStore.selectedSessionId" :report-session-id="readerReportSessionId"
+            :volume-id="sessionStore.currentSession?.curriculum_volume_id" :revision="resultsStore.reportRevision"
+            @close="escapeDrawer()" @move="moveDrawerStudent" @review="reviewFromPersonalReport" />
         </template>
       </SheetContent>
     </Sheet>
-    <PersonalReportReader v-if="readerStudentId !== null && sessionStore.selectedSessionId !== null"
-      :students="readerStudents" :report-states="personalStates" :student-id="readerStudentId" :session-id="sessionStore.selectedSessionId"
-      :report-session-id="readerReportSessionId" :volume-id="sessionStore.currentSession?.curriculum_volume_id"
-      :import-session="isImportSession"
-      :revision="resultsStore.reportRevision"
-      @close="closePersonalReport" @review="reviewFromPersonalReport" />
   </section>
 </template>
 

@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { classificationRead, repairRead, summaryRead } from './entry-reads'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Sparkles, Layers, ClipboardCheck, CircleHelp } from '@lucide/vue'
+import { ListChecks, Layers, ClipboardCheck, CircleHelp } from '@lucide/vue'
 import { PopoverClose, PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
-import { questionBankApi, type QuestionRepairKind, type QuestionRepairPreview, type QuestionSkillIndex } from '../../api/question-bank'
-import { classificationApi, type ClassificationOverview, type ClassificationField, type ClassificationReviewJob, type TaxonomyReviewOperationSummary, type TypeReviewJob } from '../../api/question-bank-classification'
+import type { QuestionRepairKind, QuestionRepairPreview, QuestionSkillIndex } from '../../api/question-bank'
+import type { ClassificationOverview, ClassificationField, ClassificationReviewJob, TaxonomyReviewOperationSummary, TypeReviewJob } from '../../api/question-bank-classification'
 import { questionBankTaxonomyApi, type TaxonomyReviewOperation } from '../../api/question-bank-taxonomy'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { useCurriculumScopeStore } from '../../stores/curriculum-scope'
@@ -181,7 +182,7 @@ async function loadOverview(offset = requestedReviewOffset) {
   overviewLoading.value = true
   reserveFailed.value = false
   try {
-    const value = await classificationApi.overview(request.signal, offset)
+    const value = await classificationRead.read(request.signal, offset)
     if (request.signal.aborted) return
     overview.value = value
     requestedReviewOffset = value.taxonomy_review_operations_offset ?? 0
@@ -195,7 +196,7 @@ async function loadPreview() {
   const seq = ++sequence
   previewLoading.value = true; previewFailed.value = false
   const overviewRead = loadOverview()
-  const summary = await questionBankApi.repairSummary().catch(() => null)
+  const summary = summaryRead.take() ?? await summaryRead.read().catch(() => null)
   // The review history is independent of the list of questions to check.
   if (!initialized && summary && !todoManualKinds.some(kind => summary.todo_counts?.[kind])) await overviewRead
   if (seq !== sequence) return
@@ -293,7 +294,7 @@ async function loadPage(append = false) {
   const page = append ? (pagePreview.value?.page ?? 1) + 1 : 1
   pageLoading.value = true; pageFailed.value = false
   try {
-    const value = await questionBankApi.repairPage(lane, page, controller.signal,
+    const value = await repairRead.read(controller.signal, lane, page,
       mode.value === 'ai' ? currentStep.value?.key : undefined)
     if (controller.signal.aborted) return
     loadedScope = scope
@@ -384,7 +385,7 @@ onBeforeUnmount(() => {
       <nav class="qb-workflow-modes" aria-label="题目处理状态" @keydown="moveChoice($event, 'horizontal')">
         <button :class="{ 'is-active': mode === 'complete' }" :aria-pressed="mode === 'complete'" @click="setMode('complete')"><ClipboardCheck :size="19" /><span>完成</span><b>{{ results.complete }} 题</b></button>
         <button :class="{ 'is-active': mode === 'reserve' }" :aria-pressed="mode === 'reserve'" @click="setMode('reserve')"><Layers :size="19" /><span>完成·待归类</span><b>{{ results.awaiting }} 题</b></button>
-        <button :class="{ 'is-active': mode === 'manual' || mode === 'ai' }" :aria-pressed="mode === 'manual' || mode === 'ai'" @click="openNeedsProcessing"><Sparkles :size="19" /><span>需处理</span><b>{{ results.attention }} 题</b></button>
+        <button :class="{ 'is-active': mode === 'manual' || mode === 'ai' }" :aria-pressed="mode === 'manual' || mode === 'ai'" @click="openNeedsProcessing"><ListChecks :size="19" aria-hidden="true" /><span>需处理</span><b>{{ results.attention }} 题</b></button>
       </nav>
       <div v-if="mode === 'manual' || mode === 'ai'" class="qb-todo-controls">
       <nav class="qb-todo-filters" aria-label="处理方式" @keydown="moveChoice($event, 'horizontal')">

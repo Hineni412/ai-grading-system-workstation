@@ -9,6 +9,7 @@ import { useScanGradingStore } from '../../stores/scan-grading'
 import { useConfirm } from '../../composables/useConfirm'
 import { formatBytes } from '../../lib/format'
 import { formatClassName } from '../../utils/class-label'
+import { matchesStudentText, normalizeStudentSearch } from '../../utils/student-search'
 
 export interface AssignedPaper {
   targetType: 'group' | 'issue'
@@ -137,6 +138,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const preflightGroups = computed(() => store.preflight?.groups ?? [])
 
   const reviewFilter = ref<ReviewFilter>('todo')
+  const reviewSearch = ref('')
   const selectedRowKey = ref<string | null>(null)
   const selectedIndex = ref(0)
   const rememberedRows = new Map<ReviewFilter, string>()
@@ -147,6 +149,15 @@ export function useScanPreflight(sessionId: Ref<number>) {
   const decisionMap = computed(() => new Map(
     (store.preflight?.decisions ?? []).map((item) => [`${item.target_type}:${item.target_id}`, item]),
   ))
+  const studentsById = computed(() => new Map(store.students.map(student => [student.id, student])))
+
+  // 卷头和名单只显示生效的归属，未保存的选人仍由选人控件和“已选”提示展示。
+  function rowStudent(row: ReviewRow) {
+    if (row.item.assignment_paper_id != null || row.item.discarded || row.item.unclaimed) return
+    const decision = decisionMap.value.get(row.key)
+    const id = decision ? (decision.action === 'match' ? decision.student_id : null) : row.item.student_id
+    return typeof id === 'number' ? studentsById.value.get(id) : undefined
+  }
 
   // Mirrors effective_preflight_papers: which paper currently belongs to each
   // student, so picking an already-assigned student can be resolved inline.
@@ -203,7 +214,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
   function rowSortName(row: ReviewRow): string {
     if (row.targetType === 'group') {
       const decision = decisionMap.value.get(row.key)
-      const savedStudent = store.students.find((item) => item.id === decision?.student_id)
+      const savedStudent = rowStudent(row)
       return String(
         (decision?.action === 'match' ? savedStudent?.name : undefined)
         || row.item.student_name || row.item.detected_name || '',
@@ -255,7 +266,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     }
     return counts
   })
-  const matchingRows = computed<ReviewRow[]>(() => {
+  const bucketRows = computed<ReviewRow[]>(() => {
     if (reviewFilter.value === 'all') return reviewRows.value
     if (reviewFilter.value === 'discarded') return reviewRows.value.filter(row => row.item.discarded)
     if (reviewFilter.value === 'todo') {
@@ -264,6 +275,18 @@ export function useScanPreflight(sessionId: Ref<number>) {
       )
     }
     return reviewRows.value.filter((row) => !row.item.discarded && row.bucket === reviewFilter.value)
+  })
+  const matchingRows = computed(() => {
+    const query = normalizeStudentSearch(reviewSearch.value).replace(/\s+班$/, '班')
+    if (!query) return bucketRows.value
+    return bucketRows.value.filter(row => {
+      const student = rowStudent(row)
+      if (student && matchesStudentText(student, query)) return true
+      const detectedClass = itemText(row.item, 'detected_class_name')
+      return [rowDisplayName(row), itemText(row.item, 'detected_name'), detectedClass,
+        detectedClass && formatClassName(detectedClass)]
+        .some(value => normalizeStudentSearch(value).includes(query))
+    })
   })
   function defaultReviewFilter(): ReviewFilter {
     if (reviewCounts.value.todo) return 'todo'
@@ -328,6 +351,13 @@ export function useScanPreflight(sessionId: Ref<number>) {
     const index = filteredReviewRows.value.findIndex((item) => item.key === row.key)
     if (index >= 0) selectedIndex.value = index
   }
+  // 搜索时保留仍命中的答卷，否则选中第一条。清空搜索后继续核对此卷。
+  watch(reviewSearch, (query) => {
+    if (!query.trim()) return
+    const rows = filteredReviewRows.value
+    const match = rows.find(row => row.key === selectedRowKey.value) ?? rows[0]
+    if (match) selectRow(match)
+  })
   function selectRowAt(index: number): void {
     const row = filteredReviewRows.value[Math.min(Math.max(index, 0), filteredReviewRows.value.length - 1)]
     if (row) selectRow(row)
@@ -338,6 +368,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     selectRowAt(current + offset)
   }
   function jumpToRow(key: string): void {
+    reviewSearch.value = ''
     if (!filteredReviewRows.value.some((row) => row.key === key)) {
       setReviewFilter(reviewRows.value.find(row => row.key === key)?.item.discarded ? 'discarded' : 'all')
     }
@@ -386,11 +417,10 @@ export function useScanPreflight(sessionId: Ref<number>) {
   })
   function rowDisplayName(row: ReviewRow): string {
     if (typeof row.item.assignment_paper_id === 'number') return `答卷 #${row.item.assignment_paper_id}`
-    const decision = decisionMap.value.get(row.key)
-    if (decision?.action === 'match') {
-      const student = store.students.find((item) => item.id === decision.student_id)
-      if (student?.name) return student.name
-    }
+    const student = rowStudent(row)
+    if (student?.name) return student.name
+    const saved = decisionMap.value.get(row.key)
+    if (saved?.action === 'match' && saved.student_id !== row.item.student_id) return '已选学生'
     if (row.targetType === 'issue') {
       if (row.item.issue_type === 'page_layout_unconfirmed') return '卷面异常'
       if (row.item.issue_type === 'missing_back') return '缺反面'
@@ -401,6 +431,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
   function rowStatusLabel(row: ReviewRow): string {
     if (row.item.discarded) return '已弃用'
     if (row.item.assignment_paper_id) return '待认领'
+    if (row.bucket === 'done') return decisionMap.value.get(row.key)?.action === 'invalid' ? '已标无效' : '已匹配'
     if (row.bucket === 'unmatched' && row.targetType === 'issue' && !row.item.back_media_url) return '待核对'
     return REVIEW_BUCKET_LABELS[row.bucket]
   }
@@ -455,8 +486,8 @@ export function useScanPreflight(sessionId: Ref<number>) {
     }
   }).sort((a, b) => b.targets.length - a.targets.length))
 
-  watch(() => selectedRow.value?.key, () => {
-    detailSide.value = 'front'
+  watch(selectedRow, row => {
+    if (!row?.item.back_media_url) detailSide.value = 'front'
   })
 
   function otherAssignedPapers(targetId: string): AssignedPaper[] {
@@ -632,13 +663,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
         return `${student ? [student.name, student.student_code, formatClassName(student.class_name)].filter(Boolean).join(' · ') + '：' : ''}${c.message}`
       }).join(' ')
   }
-  function classEvidence(item: Record<string, unknown>, targetType: 'group' | 'issue'): string {
-    if (!item.detected_class_name) return ''
-    const saved = decisionFor(targetType, String(item.id))
-    const student = store.students.find((s) => s.id === (selectedStudents.value[String(item.id)]
-      ?? (saved?.action === 'match' ? saved.student_id : item.student_id)))
-    return `卷面班级 ${formatClassName(String(item.detected_class_name))} · 所选学生 ${student ? formatClassName(student.class_name) : '尚未选择'}`
-  }
   function transferMatch(
     targetType: 'group' | 'issue',
     targetId: string,
@@ -775,6 +799,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     decisionNotice.value = ''
     decisionFailed.value = false
     reviewFilterNeedsDefault = true
+    reviewSearch.value = ''
     reviewFilter.value = 'todo'
     selectedRowKey.value = null
     selectedIndex.value = 0
@@ -809,6 +834,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     preflightPageAssignment,
     preflightGroups,
     reviewFilter,
+    reviewSearch,
     selectedRowKey,
     detailSide,
     decisionMap,
@@ -839,6 +865,7 @@ export function useScanPreflight(sessionId: Ref<number>) {
     setReviewFilter,
     onReviewListKeydown,
     rowDisplayName,
+    rowStudent,
     rowStatusLabel,
     pendingPickName,
     rowSortName,
@@ -855,7 +882,6 @@ export function useScanPreflight(sessionId: Ref<number>) {
     submitDecisions,
     saveDecision,
     conflictMessages,
-    classEvidence,
     transferMatch,
     keepConflictTarget,
     openViewer,

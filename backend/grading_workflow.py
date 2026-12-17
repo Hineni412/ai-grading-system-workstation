@@ -11,6 +11,8 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Iterable, Literal
 
+from backend.question_id_contract import rubric_score_map
+
 GradingWorkflowMode = Literal["ai", "manual"]
 OBJECTIVE_GRADING_TYPES = frozenset({"choice", "fill_blank"})
 NON_SUBJECTIVE_GRADING_TYPES = OBJECTIVE_GRADING_TYPES | {"judgement", "true_false", "direct_answer"}
@@ -464,37 +466,8 @@ def _rubric_scoring_groups(rubric: dict[str, Any]) -> list[dict[str, Any]]:
     return groups
 
 
-def rubric_scoring_item_scores(
-    rubric: dict[str, Any],
-) -> dict[str, float]:
-    scores: dict[str, float] = {}
-    questions = rubric.get("questions") if isinstance(rubric, dict) else []
-    for question in questions if isinstance(questions, list) else []:
-        if not isinstance(question, dict):
-            continue
-        parts = [
-            part
-            for part in question.get("parts", [])
-            if isinstance(part, dict)
-            and str(part.get("part_id") or "").strip()
-        ]
-        if parts:
-            for part in parts:
-                try:
-                    scores[str(part["part_id"]).strip()] = float(
-                        part.get("part_score", 0)
-                    )
-                except (TypeError, ValueError):
-                    continue
-            continue
-        question_id = str(question.get("question_id") or "").strip()
-        if not question_id:
-            continue
-        try:
-            scores[question_id] = float(question.get("max_score", 0))
-        except (TypeError, ValueError):
-            continue
-    return scores
+def rubric_scoring_item_scores(rubric: dict[str, Any]) -> dict[str, float]:
+    return rubric_score_map(rubric, include_parent=False)
 
 
 __all__ = [

@@ -452,12 +452,6 @@
   text-align: center;
 }
 
-.review-quick-score__input:focus-visible {
-  outline: var(--border-width) solid var(--color-accent);
-  outline-offset: var(--focus-offset);
-  box-shadow: var(--focus-ring);
-}
-
 .review-quick-score__input--invalid {
   border-color: var(--color-danger);
   color: var(--color-danger);
@@ -496,7 +490,12 @@
 }
 
 .review-rubric-point--red { border: 1px solid var(--color-danger); background: var(--color-danger-subtle); }
-.review-page input.review-score-red { border: 2px solid var(--color-danger); background: var(--color-danger-subtle); }
+.review-page input.review-score-red {
+  --field-focus-border: var(--color-danger);
+  --field-focus-bg: color-mix(in srgb, var(--color-danger) 4%, var(--color-bg-surface));
+  border: 2px solid var(--color-danger);
+  background: var(--color-danger-subtle);
+}
 .review-red-tag { display: inline-block; font-style: normal; font-size: var(--font-size-caption); line-height: 15px; padding: 0 4px; border: 1px solid var(--color-danger); border-radius: 4px; color: var(--color-danger); background: var(--color-danger-subtle); white-space: nowrap; }
 .review-step-record { min-width: 0; font-size: var(--font-size-caption); line-height: 1.45; color: var(--color-text-muted); }
 .review-step-record p { margin: 0; }

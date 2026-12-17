@@ -463,7 +463,7 @@
 
 /* 考试切换浮层：浅色卡片（含深色侧栏下的两种触发形态共用） */
 .exam-switcher-popover {
-  z-index: 1050;
+  z-index: var(--layer-switcher);
   display: grid;
   width: 328px;
   max-width: calc(100vw - 16px);
@@ -507,13 +507,7 @@
   color: var(--color-text-muted);
 }
 
-.exam-switcher-popover__search:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: var(--focus-ring);
-}
-
-.exam-switcher-popover__search-input,
-.exam-switcher-popover__search-input:focus-visible {
+.exam-switcher-popover__search-input {
   width: 100%;
   min-width: 0;
   min-height: var(--control-height-default);
@@ -823,8 +817,8 @@
 
 /* 桌面导航保持页头、固定控件和点击位置稳定。 */
 @media screen and (prefers-reduced-motion: no-preference) {
-  .page-enter-from { opacity: 0; }
-  .page-enter-active { transition: opacity var(--duration-base) var(--ease-out); }
+  .page-enter-from { opacity: 0.92; }
+  .page-enter-active { transition: opacity var(--duration-fast) var(--ease-out); }
 }
 
 .page-leave-active {

@@ -17,6 +17,7 @@ import AppButton from '../design-system/AppButton.vue'
 import BackButton from '../design-system/BackButton.vue'
 import StudentMatchSelect from '../scan-grading/StudentMatchSelect.vue'
 import ReviewEvidenceViewer from './ReviewEvidenceViewer.vue'
+import { provideStepFocus } from '../results-center/step-focus'
 import ReviewImageDialog from './ReviewImageDialog.vue'
 import ReviewScoringInspector from './ReviewScoringInspector.vue'
 
@@ -56,6 +57,7 @@ const sourceOptions: readonly {
 ]
 const selectedSource = ref<EvidenceSource>('crop')
 const resolvedItem = computed(() => resolveReviewItem(props.item))
+provideStepFocus(() => resolvedItem.value.review_item_id)
 const availableSources = computed(() =>
   sourceOptions.filter((option) => Boolean(resolvedItem.value.media[option.mediaKey])),
 )

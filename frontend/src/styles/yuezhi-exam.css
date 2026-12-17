@@ -1,0 +1,144 @@
+/* 只调整工作面、层次和状态。表格轨道、节距、画布和图像尺寸均由业务组件控制。 */
+:root .app-shell .main-workspace {
+  & :is(.config-workspace,.import-workspace,.template-regions-view,.scan-grading) {
+    & .page-header { border-bottom-color: var(--yz-rule); box-shadow: var(--shadow-raised); }
+    & .page-header__text { color: var(--color-text-secondary); }
+    & .step-progress__connector.is-done { background: var(--yz-edge); }
+    & .step-progress__item.is-done:not(.is-current) .step-progress__node {
+      background:var(--color-teacher-subtle);color:var(--yz-ok);border-color:transparent;
+    }
+    & .step-progress__item.is-done:not(.is-current) .step-progress__label { color:var(--color-text-secondary); }
+    & .step-progress__item.is-current .step-progress__node {
+      color:white; background:var(--color-accent);border-color:var(--color-accent);
+      box-shadow:0 0 0 3px var(--color-accent-subtle);
+    }
+    & .step-progress__item.is-current .step-progress__label { color:var(--color-accent-hover); }
+    & .step-progress button:disabled .step-progress__label { color:var(--color-text-muted); }
+    & :is(input,textarea):focus-visible:not([aria-invalid=true]) { border-color:var(--color-accent);box-shadow:var(--yz-focus); }
+    & :is(h2,h3) { color:var(--yz-head); }
+    & .app-button[data-variant=primary]:not(:disabled) { box-shadow:0 2px 4px rgb(65 62 170 / 14%); }
+    & .app-button[data-variant=outline]:not(:disabled):hover { color:var(--color-accent-hover);background-color:var(--yz-mist);border-color:var(--yz-edge); }
+  }
+
+  /* 考试与试卷。选中行、当前卡片和评分点使用同一条左侧标记。 */
+  & :is(.config-intake-bar,.session-draft-panel,.question-review,.config-generation__plan,.import-panel) {
+    border-color:var(--color-border-default);border-radius:var(--radius-panel);box-shadow:var(--yz-panel);
+  }
+  & .config-intake-bar { background:var(--yz-wash); }
+  & .session-draft-panel__materials { border-color:var(--yz-rule); }
+  & .session-draft-panel__materials svg {color:var(--color-accent)}
+  & .question-review__bar { background:var(--yz-mist);border-color:var(--yz-rule); }
+  & .question-review__count {color:var(--color-accent-hover);font-variant-numeric:tabular-nums}
+  & .question-review__list { background-color:var(--color-bg-surface);border-color:var(--yz-rule); }
+  & .question-review__row {border-color:var(--yz-rule)}
+  & .question-review__row-button:hover { background:var(--yz-mist); }
+  & .question-review__row-button[aria-selected=true],
+  & .question-review__row:has([aria-pressed=true]) {
+    background:var(--color-accent-subtle);color:var(--color-accent-hover);box-shadow:var(--yz-rail);
+  }
+  & .question-review__type-chip {background:var(--color-bg-subtle);color:var(--color-text-secondary);border-color:transparent}
+  & .question-review__card {border-color:var(--yz-rule);background:var(--color-bg-surface)}
+  & .question-review__card.is-focused {background:var(--yz-wash);box-shadow:var(--yz-rail)}
+  & .question-review__answer-flow {color:var(--color-text-secondary)}
+  & .question-review__answer-mini {color:var(--yz-ok);font-weight:var(--font-weight-semibold)}
+  & .config-generation__plan {background:var(--yz-wash)}
+  & .config-generation__limits strong {color:var(--color-ai);font-variant-numeric:tabular-nums}
+  & .config-generation__retry {border-color:var(--yz-edge)}
+  & .score-review {
+    & :is(.rubric-ledger__outline,.rubric-part,.journal) {box-shadow:var(--yz-panel);border-color:var(--color-border-default)}
+    & .rubric-part__heading {background:var(--yz-wash);color:var(--yz-head);border-color:var(--yz-rule)}
+    & .rubric-ledger__outline button:is([aria-current=true],.active,.is-active) { background:var(--color-bg-selected);box-shadow:var(--yz-rail); }
+    & .rubric-part__total {color:var(--color-accent-hover)}
+    & .rubric-part__col-head {color:var(--color-text-muted)}
+    & .rubric-unit-card:not(:has(.pin.active)):hover {background:var(--yz-mist)}
+    & .rubric-unit-card__score:not(:focus,:disabled,[aria-invalid=true]) { background:var(--yz-mist);border-color:var(--yz-edge); }
+    & .rubric-ledger__total {background:var(--color-accent);color:white;border-radius:var(--radius-control)}
+    & .rubric-ledger__total :is(b,strong) {color:inherit}
+    & .score-save-status {color:var(--yz-ok)}
+    & .journal-head { background:linear-gradient(105deg,var(--color-ai-subtle),var(--color-bg-surface));border-color:var(--yz-edge); }
+    & .journal .compose {background:linear-gradient(var(--yz-mist),var(--color-bg-surface))}
+    & .journal .notes-title {border-color:var(--yz-rule)}
+    & .config-editor__save-bar {border-color:var(--color-border-default);box-shadow:var(--yz-footer-shadow)}
+  }
+
+  /* 导入表单。确认、金额、异常和只读语义保留原标签。 */
+  & .import-workspace {
+    & .import-sec {border-color:var(--color-border-default)}
+    & .import-sec__head h2 {box-shadow:inset 0 -6px var(--color-ai-subtle)}
+    & .import-upload-section { background:linear-gradient(125deg,var(--color-bg-surface) 40%,var(--yz-mist)); }
+    & :is(.import-file-group,.import-file-heading,.import-sheet) {border-color:var(--yz-rule)}
+    & .import-file-heading svg:not(.is-danger *) {color:var(--color-accent)}
+    & .import-sheet:not(.import-sheet--ignored) .import-sheet-row { background:var(--yz-mist);border-radius:var(--radius-control); }
+    & .import-sheet-count {color:var(--yz-ok);font-variant-numeric:tabular-nums}
+    & .import-table-wrap thead th {background:var(--color-ai-subtle);color:var(--yz-head);border-bottom-color:var(--yz-edge)}
+    & .import-table-wrap tbody tr:is(:hover,:focus-within) td {background-color:var(--yz-mist)}
+    & .import-table-wrap td {border-color:var(--yz-rule);font-variant-numeric:tabular-nums}
+    & .import-table-wrap input:not([aria-invalid=true],:focus,:disabled) {background:var(--yz-mist);color:var(--color-accent-hover);border-color:var(--yz-edge)}
+    & .import-sticky-bar {box-shadow:var(--yz-footer-shadow);border-color:var(--color-border-default)}
+  }
+
+  /* 题框的颜色由编辑器渲染，不对 canvas、图像或缩放变换应用滤镜。 */
+  & .template-regions-view {
+    & .template-regions-view__ruler[data-state=confirmed] {background:var(--color-teacher-subtle);color:var(--yz-ok)}
+    & .template-regions-view__ruler[data-state=draft] {background:var(--color-warning-subtle);color:var(--color-warning)}
+    & .template-upload__current {background:var(--color-bg-surface);border-color:var(--yz-rule)}
+    & .region-editor .toolbar {background:var(--yz-wash);border-color:var(--yz-edge)}
+    & .region-editor :is(.tool-button,.toolbar-group) {border-radius:var(--radius-control);border-color:var(--color-border-default)}
+    & .region-editor .tool-button:is([aria-pressed=true],.is-active) {background:var(--color-accent);border-color:var(--color-accent);color:white;box-shadow:var(--shadow-raised)}
+    & .region-editor .tool-button:hover:not(:disabled,[aria-pressed=true],.is-active) {background:var(--color-bg-selected);color:var(--color-accent-hover)}
+    & .region-editor .zoom-value {color:var(--color-accent-hover);font-variant-numeric:tabular-nums}
+    & .region-editor .canvas-shell {background:var(--yz-canvas)}
+    & .region-editor .canvas {box-shadow:0 2px 10px rgb(36 39 85 / 9%)}
+    & .region-editor .statusbar {background:var(--color-bg-surface);border-color:var(--yz-rule)}
+    & .region-editor [data-role=drawer] {box-shadow:var(--shadow-overlay);border-color:var(--color-border-default)}
+  }
+}
+
+:root .app-shell .main-workspace .scan-grading {
+  & .scan-stage__heading { color:var(--yz-head); }
+  & .scan-drop {
+    border-color:var(--yz-edge);border-radius:var(--radius-panel);
+    background:linear-gradient(106deg,var(--yz-mist),var(--color-bg-surface) 55%,var(--yz-mist));
+  }
+  & .scan-drop:is(:hover,:focus-within) {border-color:var(--color-accent);box-shadow:var(--yz-focus)}
+  & .scan-drop__icon {color:var(--color-accent);background:var(--color-bg-surface);box-shadow:var(--shadow-raised)}
+  & .scan-file-list li {background:var(--color-bg-surface);border-color:var(--yz-rule)}
+  & .scan-file-list strong {color:var(--yz-head)}
+  & :is(.scan-review-nav,.scan-review-detail,.scan-grade-start__intro,.grading-plan,.run-progress-board,
+    .review-rates,.review-pending,.review-distribution,.scan-confirm) {
+    box-shadow:var(--yz-panel); border-radius:var(--radius-panel);
+  }
+  & :is(.scan-review-filters,.scan-review-detail__toolbar,.scan-review-footer,.grading-plan__header,.run-phase__heading) {
+    background:var(--yz-wash);border-color:var(--yz-rule)
+  }
+  & .scan-review-item[aria-current=true] {background:var(--color-bg-selected);box-shadow:var(--yz-rail);color:var(--color-accent-hover)}
+  & .scan-review-item:not([aria-current=true]):hover {background:var(--yz-mist)}
+  & .scan-review-item__number {color:var(--color-text-muted);font-variant-numeric:tabular-nums}
+  & .scan-review-canvas {background:var(--yz-canvas)}
+  & .scan-match-feedback {color:var(--color-text-secondary)}
+  & .scan-start-summary strong {color:var(--yz-ok)}
+  & .grading-modes button {border-radius:var(--radius-panel)}
+  & .grading-modes button[data-selected=true] {
+    background:var(--yz-wash);border-color:var(--color-accent);
+    box-shadow:var(--yz-rail),var(--shadow-raised);
+  }
+  & .grading-modes [data-grading-mode=manual][data-selected=true] {
+    border-color:var(--yz-ok);box-shadow:inset 3px 0 var(--yz-ok);
+    background:linear-gradient(100deg,var(--color-teacher-subtle),var(--color-bg-surface));color:var(--yz-ok);
+  }
+  & .grading-plan[data-status=ready] .grading-plan__header {
+    background:linear-gradient(108deg,var(--color-teacher-subtle),var(--color-bg-surface));color:var(--yz-ok);
+  }
+  & .grading-plan__requests strong {color:var(--color-ai);font-variant-numeric:tabular-nums}
+  & .grading-plan__confirm {border-color:var(--yz-rule)}
+  & .run-overview {background:var(--yz-wash)}
+  & .run-overview__percent {color:var(--color-accent-hover);font-variant-numeric:tabular-nums}
+  & .run-phase[aria-current=step] {background:var(--yz-mist);box-shadow:var(--yz-rail)}
+  & .run-meter {accent-color:var(--color-accent)}
+  & .review-rate-tile:not(.has-pending,.has-spot) {background:linear-gradient(var(--color-bg-surface),var(--yz-mist));border-color:var(--color-border-default)}
+  & .review-rate-tile.has-pending {background:var(--color-warning-subtle);box-shadow:inset 0 2px #ce7a2b}
+  & .review-rate-tile:hover {border-color:var(--color-accent);box-shadow:var(--yz-focus)}
+  & .review-rate-tile__rate {color:var(--yz-head);font-variant-numeric:tabular-nums}
+  & .review-pending__row {border-color:var(--yz-rule)}
+  & .review-distribution__summary strong {color:var(--color-accent-hover)}
+}

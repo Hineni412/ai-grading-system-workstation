@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from 'vue'
 
-import { Button } from 'tdesign-vue-next'
+import Button from 'tdesign-vue-next/es/button'
 import { cn } from '@/lib/utils'
 import type { AppIconName } from '../../navigation'
 import AppIcon from '../shell/AppIcon.vue'

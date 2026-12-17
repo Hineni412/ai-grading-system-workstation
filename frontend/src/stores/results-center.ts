@@ -2,6 +2,7 @@ import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
 
 import { onRemoteApiDataWritten } from '../api/client'
+import { discardEntryReads } from '../api/entry-read'
 import { ApiError, isCancelled } from '../api/errors'
 import { jobApi, TERMINAL_JOB_STATUSES, type JobResponse } from '../api/jobs'
 import { personalReportsApi, type PersonalReportState } from '../api/personal-reports'
@@ -15,6 +16,7 @@ import { invalidateComparisonResults } from '../components/results-center/compar
 import { invalidatePipelineStatus } from '../components/results-center/pipeline-status-cache'
 import { invalidateSessionResults } from '../components/results-center/session-results-cache'
 import { createExamResourceRead } from './exam-resource-read'
+import type { InspectionState } from '../components/results-center/matrix-inspection'
 import { JOB_STORAGE_KEY, useJobStore } from './jobs'
 
 export type ResultsCenterLoader = (
@@ -43,6 +45,7 @@ export interface ResultsViewState {
   scrollLeft: number
   matrixScrollTop: number
   matrixScrollLeft: number
+  inspection?: InspectionState
 }
 
 function retainExamRead<T>(
@@ -81,7 +84,7 @@ function retainExamRead<T>(
     read.reset()
   }
 
-  return { revision, load, ensure, reset }
+  return { revision, load, ensure, reset, current: () => !pending && loadedRevision === revision.value }
 }
 
 const scoreJobs = new Set(['grading_run', 'scan_analysis'])
@@ -110,7 +113,7 @@ function resultJobRefs(value: string | null): Map<number, boolean> {
 }
 
 export const useResultsCenterStore = defineStore('results-center', () => {
-  const results = ref<ResultsCenterResponse | null>(null)
+  const results = shallowRef<ResultsCenterResponse | null>(null)
   const reports = shallowRef<PersonalReportState[]>([])
   const viewState = ref<ResultsViewState | null>(null)
   const reportReturn = ref<{sessionId: number; studentId: number; reportSessionId: number} | null>(null)
@@ -143,11 +146,37 @@ export const useResultsCenterStore = defineStore('results-center', () => {
   })
   const reportStates = retainExamRead(reportRead, personalReportsApi.states)
 
+  // 页面重入和恢复焦点时也核对外部写入。旧请求不能覆盖重批、切换考试或稍后完成的读取。
+  let validation: AbortController | undefined
+  async function verifyScores(id: number) {
+    const before = results.value
+    if (!before || before.session_id !== id || !scores.current()) return
+    validation?.abort()
+    const controller = validation = new AbortController()
+    const revision = scores.revision.value
+    const current = () => !controller.signal.aborted && scores.current()
+      && revision === scores.revision.value && results.value === before
+    try {
+      const updated = await fetchResultsCenter(id, controller.signal, true, before)
+      if (!current() || updated === before) return
+      invalidateScores(id)
+      await scores.load(id, async () => updated)
+    } catch {
+      // 无法确认时走原有的重新读取、错误提示和重试流程。
+      if (current()) invalidateScores(id)
+    } finally {
+      if (validation === controller) validation = undefined
+    }
+  }
+  onScopeDispose(() => validation?.abort())
+
   function matchesScope(sessionId?: number): boolean {
     return sessionId === undefined || read.sessionId.value === sessionId
   }
 
   function invalidateAnalysis(sessionId?: number) {
+    // 评分或分析版本变化后，已发出但还未交给页面的预读也失效。
+    discardEntryReads()
     invalidateClassAnalysis(sessionId)
     if (matchesScope(sessionId)) analysisRevision.value++
   }
@@ -161,7 +190,10 @@ export const useResultsCenterStore = defineStore('results-center', () => {
     if (matchesScope(sessionId)) pipelineRevision.value++
   }
 
+  // 工作台可能未打开过成绩明细。即使尚未建立对应的成绩读取，也要刷新考试进度。
+  const workbenchRevision = ref(0)
   function invalidateScores(sessionId?: number) {
+    workbenchRevision.value++
     invalidateAnalysis(sessionId)
     invalidateSessionResults(sessionId)
     invalidateComparisonResults(sessionId)
@@ -293,6 +325,7 @@ export const useResultsCenterStore = defineStore('results-center', () => {
     ...read,
     results,
     scoreRevision: scores.revision,
+    workbenchRevision,
     analysisRevision,
     assignmentRevision,
     pipelineRevision,
@@ -308,6 +341,7 @@ export const useResultsCenterStore = defineStore('results-center', () => {
     setReviewNavigation,
     load: scores.load,
     ensure: scores.ensure,
+    verifyScores,
     reset,
   }
 })

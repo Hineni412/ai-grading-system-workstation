@@ -10,7 +10,7 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
     scope = profile.get("exam_scope") or {}
     sessions = scope.get("sessions") or [{"session_id": sid} for sid in scope.get("session_ids", ())]
     session_ids = [int(session["session_id"]) for session in sessions]
-    if not student_ids or not session_ids:
+    if not student_ids:
         return {"students": profile.get("students") or [], "sessions": sessions, "rows": {}}
     from backend.step_diagnosis import build_session_step_diagnosis
     by_session = {}
@@ -21,6 +21,7 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
         build_session_step_diagnosis(
             service.db, session_id, student_ids=student_ids,
             question_bank_path=service.question_bank_db_path,
+            use_saved_step_history=True,
             assessment_rows=by_session.get(session_id, []) if assessment_rows is not None else None,
         )
         for session_id in session_ids
@@ -48,7 +49,8 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
             with closing(_open_direct_read_connection(service.question_bank_db_path)) as bank:
                 tag_rows = bank.execute(tag_sql, bank_ids).fetchall()
         for row in tag_rows:
-            type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
+            if is_type_key(str(row["tag_value"])):
+                type_by_bank.setdefault(int(row["question_id"]), str(row["tag_value"]))
     rows = {}
     steps = {}
     order = 0
@@ -56,12 +58,15 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
         for student_id, student_items in diagnosis.students.items():
             for qid, item in student_items.items():
                 bank_id = lookup_bank_question_id(links, diagnosis.session_id, str(qid))
-                type_key = type_by_bank.get(bank_id or -1)
+                types = item.get("type_keys") or ()
+                type_key = types[0] if len(types) == 1 else type_by_bank.get(bank_id or -1)
                 if not type_key:
                     continue
+                if not types:
+                    item["type_keys"] = [type_key]
                 for step in item.get("steps") or []:
                     state = str(step.get("state") or "")
-                    if state not in {"independent", "met"}:
+                    if state not in {"independent", "met"} or step.get("process_unconfirmed"):
                         continue
                     step_id = str(step.get("step_id") or "")
                     uid = (diagnosis.session_id, str(qid), step_id)
@@ -69,15 +74,17 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
                         steps[uid] = (
                             type_key,
                             tuple((str(target["key"]), str(target.get("name") or target["key"]))
-                                  for target in diagnosis.type_steps.get((qid, step_id), step.get("key_steps") or [])
+                                  for target in step.get("key_steps") or []
                                   if target.get("key")),
                             tuple((str(node["key"]), str(node["name"]), bool(node["direct"]))
                                   for node in diagnosis.linked_nodes.get((qid, step_id), ())))
                     if steps[uid][1] or steps[uid][2]:
                         rows.setdefault(str(student_id), []).append((order, *uid, state))
                         order += 1
+    from integration.step_mastery import semester_step_mastery
+    mastery = semester_step_mastery(service, diagnoses, profile, volume_id, session_ids, student_ids)
     if not include_chains:
-        return {"steps": steps, "rows": rows}
+        return {"steps": steps, "rows": rows, "step_mastery": mastery}
     from backend.step_trace import observations
     traces = {str(student): list(observations(diagnoses, student)) for student in student_ids}
     stuck_counts = {}
@@ -88,7 +95,7 @@ def key_step_type_evidence(service, profile, *, assessment_rows=None, volume_id=
                 lost[key].add((exam, qid))
         stuck_counts[student] = sum(len(items) >= 2 for items in lost.values())
     return {"students": profile.get("students") or [], "sessions": sessions, "rows": rows, "traces": traces,
-            "steps": steps, "stuck_counts": stuck_counts}
+            "steps": steps, "stuck_counts": stuck_counts, "step_mastery": mastery}
 
 
 def personal_exam_steps(student, evidence, metadata, forms):
@@ -122,18 +129,22 @@ def personal_exam_steps(student, evidence, metadata, forms):
                 events[typ].append((at, failed))
     latest = defaultdict(dict)
     step_attempts = defaultdict(lambda: defaultdict(dict))
-    for _, session, qid, step, state in evidence.get("rows", {}).get(str(student["student_id"]), ()):
-        at = times.get(session)
-        part = parts.get((session, qid), {})
-        if not at or part.get("loss_scope") == "local_only" or state not in {"independent", "met"}:
-            continue
-        typ, skills, _ = evidence["steps"][session, qid, step]
-        failed = state == "independent"
-        if failed and part.get("difficulty_source") == "formula" and part.get("part_difficulty"):
-            events[typ].append((at, True))
-        for key, _ in skills:
-            if not key.startswith("sk_"):
+    for skill in evidence.get("step_mastery", {}).get(str(student["student_id"]), ()):
+        for event in skill["events"]:
+            session = event["session_id"]
+            if session is None or len(event["type_keys"]) != 1:
                 continue
+            typ, = event["type_keys"]
+            key = skill["key"]
+            qid = event["question_id"]
+            part = parts.get((session, qid), {})
+            at = times.get(session) or event.get("occurred_at")
+            if not at:
+                continue
+            failed = event["lost"]
+            if (failed and part.get("loss_scope") != "local_only"
+                    and part.get("difficulty_source") == "formula" and part.get("part_difficulty")):
+                events[typ].append((at, True))
             latest[typ][key] = max(latest[typ].get(key, ("", False)), (at, failed))
             attempts = step_attempts[typ][key]
             attempts[session] = max(attempts.get(session, ("", False)), (at, failed))

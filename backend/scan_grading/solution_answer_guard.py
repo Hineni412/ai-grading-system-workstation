@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from backend.scan_grading.answer_normalizer import normalize_answer_text
+from backend.question_id_contract import rubric_question_maximum, rubric_scoring_items
 from backend.scan_grading.equivalence_engine import read_system_solution
 
 SOLUTION_TYPES = {"proof", "calculation", "comprehensive"}
@@ -125,7 +126,8 @@ def rubric_question_meta(rubric: dict[str, Any], question_id: str) -> tuple[str,
         qtype = str(question.get("question_type") or "")
         qid = str(question.get("question_id") or "")
         if qid == question_id:
-            return _meta_from_question_node(question, qtype)
+            maximum = rubric_question_maximum(question) or 0.0
+            return qtype, maximum, _answer_only_max_from_node(question, maximum)
         parts = question.get("parts")
         if not isinstance(parts, list):
             continue
@@ -133,10 +135,7 @@ def rubric_question_meta(rubric: dict[str, Any], question_id: str) -> tuple[str,
             if not isinstance(part, dict):
                 continue
             if str(part.get("part_id") or "") == question_id:
-                try:
-                    part_score = float(part.get("part_score") or question.get("max_score") or 0)
-                except (TypeError, ValueError):
-                    part_score = 0.0
+                part_score = dict(rubric_scoring_items(question)).get(question_id) or 0.0
                 if "answer_only_max_score" in part:
                     answer_only = _answer_only_max_from_node(part, part_score)
                 else:
@@ -182,14 +181,6 @@ def part_requires_process(rubric: dict[str, Any], part_id: str) -> bool:
     return qtype not in _OBJECTIVE_TYPES and response_mode_requires_process(
         rubric_response_mode(rubric, part_id)
     )
-
-
-def _meta_from_question_node(question: dict[str, Any], qtype: str) -> tuple[str, float, int]:
-    try:
-        max_score = float(question.get("max_score") or 0)
-    except (TypeError, ValueError):
-        max_score = 0.0
-    return qtype, max_score, _answer_only_max_from_node(question, max_score)
 
 
 def _answer_only_max_from_node(question: dict[str, Any], max_score: float) -> int:
@@ -705,6 +696,33 @@ def answer_location_metadata(
         "answer_regions": locations,
         "answer_location_pending": not locations or len(locations) != len(regions) or (has_work and not located_work),
     }
+
+
+_REASONING_GOAL = re.compile(r"证明|说明理由|说明原因|论证|推理|推导|推出|判定依据|定理前提|说明.{0,20}依据")
+_ADMITTED_GAP = re.compile(
+    r"(?:省写|略写|省略|未写出?|未说明|未交代|未体现|缺少|跳过)(?:了)?(?:中间的?|关键的?|必要的?)?"
+    r"(?:平行|斜率相等|判定条件|定理|前提|分类依据|推理|推导|论证|证明|理由|依据)"
+    r"|(?:仅|只)(?:有|写(?:出)?)(?:前提和|条件和|已知和)?结论"
+)
+
+
+def reasoning_conflicts(rubric, qid, assessments):
+    """模型承认省去关键依据却给分时保留候选分，交教师核实。"""
+    if not assessments or not response_mode_requires_process(rubric_response_mode(rubric, qid)):
+        return []
+    steps = {(s.get("part_id"), s.get("step_id")): s for s in rubric_scoring_unit_steps(rubric, qid)}
+    conflicts = []
+    for record in assessments:
+        if record.get("achievement") not in {"full", "equivalent"}:
+            continue
+        step = steps.get((record.get("part_id"), record.get("step_id")), {})
+        goal = f"{step.get('core_goal', '')} {step.get('required_elements', '')}"
+        if not _REASONING_GOAL.search(goal):
+            continue
+        reason = str(record.get("reason") or "")
+        if _ADMITTED_GAP.search(reason) and not re.search(r"并未省|无需|不要求|前文已|图中已|上一步已", reason):
+            conflicts.append(f"判定点 {record['step_id']} 已给分，但说明中提到省略推理依据，请核对等价证据")
+    return conflicts
 
 
 def uncertain_step_ids(normalized: list[dict[str, Any]] | None) -> list[str]:

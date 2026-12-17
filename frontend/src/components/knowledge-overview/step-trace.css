@@ -1,13 +1,13 @@
-.trace-hot { --ink-step:#b3402a; --wash-step:#fff5f2; --stripe-step:#c23b26; }
-.trace-warn { --ink-step:#805417; --wash-step:#fffaec; --stripe-step:#b87314; }
-.trace-ok { --ink-step:#267353; --wash-step:#f0faf5; --stripe-step:#287a58; }
-.trace-check { --ink-step:#496579; --wash-step:#f3f7fa; --stripe-step:#8197ac; }
+.trace-hot { --ink-step:var(--yz-trace-risk); --wash-step:var(--yz-trace-risk-wash); --stripe-step:var(--yz-trace-risk-rule); }
+.trace-warn { --ink-step:var(--yz-trace-warning); --wash-step:var(--yz-trace-warning-wash); --stripe-step:var(--yz-trace-warning-rule); }
+.trace-ok { --ink-step:var(--yz-trace-success); --wash-step:var(--yz-trace-success-wash); --stripe-step:var(--yz-trace-success-rule); }
+.trace-check { --ink-step:var(--yz-trace-info); --wash-step:var(--yz-trace-info-wash); --stripe-step:var(--yz-trace-info-rule); }
 .trace-graph, .trace-workspace {
-  --rule-step:#dfe2ed; --muted-step:#606b83; --accent-step:#5151cd;
-  color:#292b48; font-size:13px; line-height:1.45; font-variant-numeric:tabular-nums;
+  --rule-step:var(--yz-trace-line); --muted-step:var(--yz-trace-muted); --accent-step:var(--yz-trace-focus);
+  color:var(--yz-trace-ink); font-size:13px; line-height:1.45; font-variant-numeric:tabular-nums;
 }
 .trace-graph {
-  display:flex; flex-direction:column; min-width:0; min-height:0; background:#fff;
+  display:flex; flex-direction:column; min-width:0; min-height:0; background:var(--yz-surface);
   border:1px solid var(--rule-step); border-radius:10px; overflow:hidden;
 }
 .trace-graph.is-compact { height:clamp(285px, 37vh, 390px); flex:none; }
@@ -17,7 +17,7 @@
 }
 .trace-tools { padding:11px 12px 7px; flex-wrap:wrap; gap:9px; }
 .trace-tools strong { font-size:14px; margin-inline-end:auto; }
-.trace-switch { padding:3px; border-radius:7px; background:#f0f2f8; gap:0; }
+.trace-switch { padding:3px; border-radius:7px; background:var(--yz-trace-subtle); gap:0; }
 .trace-switch button, .trace-expand {
   border:0; padding:4px 8px; font-size:12px; border-radius:5px; color:var(--muted-step);
   background:transparent; cursor:pointer; white-space:nowrap;
@@ -29,7 +29,7 @@
 .trace-legend small { margin-inline-start:auto; }
 .trace-legend i { border-radius:3px; width:10px; height:10px; background:var(--stripe-step); }
 .trace-legend .trace-check i { border:1px dashed var(--ink-step); background:var(--wash-step); }
-.trace-canvas { flex:1; overflow:auto; background:#fafbfe; scrollbar-width:thin; }
+.trace-canvas { flex:1; overflow:auto; background:var(--yz-trace-hint); scrollbar-width:thin; }
 .trace-board {
   position:relative; display:grid; grid-template-columns:repeat(var(--lanes),minmax(0,1fr));
   margin:auto; min-height:100%; min-width:calc(var(--lanes) * 143px); max-width:calc(var(--lanes) * 245px);
@@ -37,8 +37,8 @@
 .trace-lane { display:flex; flex-direction:column; min-width:0; }
 .trace-lane + .trace-lane { border-left:1px dashed var(--rule-step); }
 .trace-lane h4 { position:sticky; z-index:2; top:0; margin:0; text-align:center; font-size:12px;
-  letter-spacing:.04em; color:#565e78; line-height:31px; background:#f0f2f8; }
-.trace-lane:last-child h4 { color:var(--accent-step); background:#efeffc; }
+  letter-spacing:.04em; color:var(--yz-trace-meta); line-height:31px; background:var(--yz-trace-subtle); }
+.trace-lane:last-child h4 { color:var(--accent-step); background:var(--yz-trace-selected); }
 .trace-cards { flex:1; display:flex; flex-direction:column; justify-content:center; gap:17px; padding:13px 14px; }
 .trace-card {
   position:relative; min-width:0; display:grid; gap:6px; padding:9px 8px 9px 10px; text-align:left;
@@ -46,22 +46,26 @@
   background:var(--wash-step); line-height:1.4; font-size:12px; cursor:pointer; overflow-wrap:anywhere;
   transition:opacity .15s, box-shadow .15s;
 }
-.trace-card strong { font-size:13px; line-height:1.4; font-weight:600; color:#292b48; }
+.trace-card strong { font-size:13px; line-height:1.4; font-weight:600; color:var(--yz-trace-ink); }
 .trace-card.trace-check { border:1.5px dashed var(--stripe-step); }
 .trace-card[aria-pressed=true] { outline:2px solid var(--accent-step); outline-offset:2px; }
 .trace-card:hover { box-shadow:0 2px 10px #292b481f; }
 .trace-caption, .trace-qty { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:2px; }
-.trace-caption span { color:var(--muted-step); font-size:11px; }
+.trace-caption span { color:var(--muted-step); font-size:var(--yz-small-reading); }
 .trace-qty b { font-size:14px; line-height:1.15; }
-.trace-meter { background:#dfe2ed; display:block; height:4px; border-radius:6px; overflow:hidden; }
-.trace-meter i { display:block; height:100%; background:var(--stripe-step,#c23b26); }
+.trace-meter { background:var(--yz-trace-line); display:block; height:4px; border-radius:6px; overflow:hidden; }
+.trace-meter i { display:block; height:100%; background:var(--stripe-step,var(--yz-trace-risk-rule)); }
 .trace-card.faded { opacity:.55; }
 .trace-wires { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
 .trace-wires path { stroke:var(--stripe-step); fill:none; stroke-width:2; stroke-linecap:round; }
 .trace-wires .trace-check { stroke-dasharray:4 4; }
 .trace-wires .faded { opacity:.18; }
 .trace-foot { padding:8px 12px; border-top:1px solid var(--rule-step); }
-.trace-badge { display:inline-flex; white-space:nowrap; font-size:11px; font-weight:600; padding:2px 6px; border-radius:5px;
+.trace-selection, .trace-selection > div { display:flex; align-items:center; gap:12px; }
+.trace-selection { justify-content:space-between; padding:10px 16px; border-top:1px solid var(--rule-step); }
+.trace-selection > div { flex-wrap:wrap; gap:4px 12px; color:var(--muted-step); }
+.trace-selection strong { color:var(--color-text-primary); font-size:14px; }
+.trace-badge { display:inline-flex; white-space:nowrap; font-size:var(--yz-small-reading); font-weight:600; padding:2px 6px; border-radius:5px;
   color:var(--ink-step); background:var(--wash-step); border:1px solid color-mix(in srgb,var(--stripe-step) 37%,transparent); }
 .trace-badge.trace-check { border-style:dashed; }
 .is-compact .trace-tools { padding-block:6px; }

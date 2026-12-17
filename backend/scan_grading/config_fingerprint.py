@@ -7,7 +7,7 @@ from pathlib import Path
 from backend.answer_regions.answer_region_geometry import answer_regions_with_template_source_sizes
 from backend.llm.api_profiles import get_api_profile_store, resolve_profile_for_task
 from backend.repositories.access import GradingRepositoryAccess, as_grading_repositories
-from backend.scan_grading.grading_run_identity import grading_config_fingerprint
+from backend.scan_grading.grading_run_identity import AGENT_MODEL, grading_config_fingerprint
 from path_manager import resolve_stored_file_path
 
 
@@ -18,6 +18,7 @@ def session_grading_config_fingerprint(
     session_id: int,
     grading_mode: str,
     grading_model: str | None = None,
+    external_agent: bool = False,
 ) -> str:
     db = as_grading_repositories(db)
     session = db.sessions.get_grading_session(int(session_id))
@@ -38,7 +39,7 @@ def session_grading_config_fingerprint(
         int(session_id),
         data_root=Path(data_root),
     )
-    profile = resolve_profile_for_task(get_api_profile_store(), "grading")
+    profile = {} if external_agent else resolve_profile_for_task(get_api_profile_store(), "grading")
     model = grading_model or profile.get("grading_model") or os.getenv("LLM_GRADING_MODEL") or "gpt-4o"
     return grading_config_fingerprint(
         rubric=rubric,
@@ -49,7 +50,8 @@ def session_grading_config_fingerprint(
             if grading_mode in {"ai", "hybrid_batch", "full_paper"}
             else "ai"
         ),
-        grading_model=model,
+        grading_model=AGENT_MODEL if external_agent else model,
+        external_agent=external_agent,
         reasoning_effort=profile.get("reasoning_effort"),
     )
 

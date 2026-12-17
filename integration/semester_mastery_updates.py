@@ -345,6 +345,7 @@ class SemesterMasteryUpdates:
                 from backend.api.routers.assembly import semester_assembly_responses
                 from backend.api.routers.training import obsolete_semester_page_keys, semester_page_responses
                 from backend.students.exam_evidence import student_key_step_pages
+                from backend.student_insights import inspector_responses
                 rows = list(semester_assembly_responses(
                     service, volume, profile=profile, mastery=values,
                     projections=projections, causes=assembly_data, revision=revision))
@@ -363,6 +364,7 @@ class SemesterMasteryUpdates:
                 page_inputs = {"diagnosis": profile, "overview": overview, "mastery": values,
                                "resolver": resolver, "key_steps": key_step_data}
                 del prepared, assessment_rows, overview_rows, exam_observations
+                rows.extend(inspector_responses(service, resolved, context.raise_if_cancelled))
                 for row in semester_page_responses(service, volume, prepared=page_inputs, changes=changes):
                     context.raise_if_cancelled()
                     if self._stop.is_set():

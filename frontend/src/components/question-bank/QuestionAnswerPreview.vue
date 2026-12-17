@@ -135,11 +135,11 @@ defineExpose({ show })
 </template>
 
 <style>
-.app-dialog-overlay:has(+ .question-answer-dialog) { z-index: 1210; }
+.app-dialog-overlay:has(+ .question-answer-dialog) { z-index: var(--layer-answer-mask); }
 .app-dialog.app-dialog--wide.question-answer-dialog {
   width: min(1120px, 92vw);
   max-height: 86dvh;
-  z-index: 1211;
+  z-index: var(--layer-answer);
 }
 .question-answer-dialog .app-dialog__body { display: flex; overflow: hidden; padding: 0; }
 .question-answer-page { width: 100%; overflow: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-4); }

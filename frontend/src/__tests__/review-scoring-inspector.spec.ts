@@ -8,7 +8,7 @@ import type { ConfigEditorEdit, ConfigEditorRow } from '../api/config-workspace'
 import RubricEditorTable from '../components/config/RubricEditorTable.vue'
 import type { ResultsCenterItem, ResultsCenterResponse, ResultsCenterStudent } from '../api/results-center';
 import type { ReviewConfirmResponse, ReviewItem, ReviewRubricSection } from '../api/review';
-import { confirmReviewItem, fetchReviewItems, fetchReviewRubric } from '../api/review';
+import { confirmReviewItem, fetchCropLayout, fetchReviewItems, fetchReviewRubric } from '../api/review';
 import { fetchRegionWorkspace, type RegionWorkspace } from '../api/template-regions';
 import { clearReviewRubrics } from '../components/review/review-rubric-cache';
 import ReviewScoringInspector from '../components/review/ReviewScoringInspector.vue'
@@ -18,14 +18,31 @@ import { useReviewDraftStore } from '../stores/review-drafts';
 import { useReviewQueueStore } from '../stores/review-queue';
 
 async function checkResultsGuidance() {
+  const { combinedGroupMembers, groupScoreOf, groupStructureFor } = await import('../components/results-center/results-overview')
+  const { resolvedItemRate } = await import('../components/results-center/matrix-inspection')
+  const combined = { ...panelItem, question_id: '合计', combined_group: true, combined_group_members: ['Q1', 'Q2'] }
+  const withGroup = { ...panelStudent, items: [combined] }
+  const split = { ...panelStudent, student_id: 4, items: ['Q1', 'Q2', 'Q3'].map(question_id => (
+    { ...panelItem, question_id, score_awarded: 3, max_score: 3 }
+  )) }
+  // Q3 只在有小问分的学生中出现，也不属于合并组。
+  const members = combinedGroupMembers([combined, ...split.items], [withGroup, split]).get('合计')!
+  expect([...members]).toEqual(['Q1', 'Q2'])
+  expect(groupScoreOf({ ...split, items: split.items.slice(0, 1) }, '合计', members)).toBeNull()
+  expect(groupStructureFor([withGroup, split], '合计', members)).toEqual({ full: 1, partial: 1, zero: 0, resolved: 2 })
+  expect(resolvedItemRate(panelItem)).toBe(.5)
+  expect(resolvedItemRate({ ...panelItem, score_status: 'failed' })).toBeNull()
   const { causeLocation, sharesClass } = await import('../components/results-center/results-navigation')
   const { guideFor, suggestedQuestions } = await import('../components/results-center/results-guide')
   const { currentFindings } = await import('../components/results-center/finding-groups')
   const api = await import('../api/overview-findings')
   const { default: Guide } = await import('../components/results-center/OverviewFindings.vue')
   expect(causeLocation({ theme: '机制甲' })).toEqual({ causeView: 'mechanisms', mechanism: '机制甲' })
+  expect(causeLocation({ theme: '计算与化简|符号与变向失误' })).toEqual({ causeView: 'mechanisms', mechanism: '符号与变向失误' })
   expect(causeLocation({ causeView: 'steps', step: 'step-x', mechanism: '旧值' })).toEqual({ causeView: 'steps', step: 'step-x' })
   expect(causeLocation({ causeView: 'cross' })).toEqual({ causeView: 'cross' })
+  expect(causeLocation({})).toEqual({ causeView: 'steps', step: '' })
+  expect(causeLocation({ causeView: 'cross', step: 'step-x' })).toEqual({ causeView: 'steps', step: 'step-x' })
   expect(['overview', 'analysis', 'causes', 'lesson'].every(sharesClass)).toBe(true)
   expect(suggestedQuestions([{ class_rate: .5999 }, { class_rate: .6 }])).toEqual([{ class_rate: .5999 }])
   const rows = ['Q1', 'Q2'].map((questionId, i) => ({
@@ -233,6 +250,7 @@ function checkClassroomPresentation() {
 vi.mock('../api/review', async (importOriginal) => ({
   ...await importOriginal<typeof import('../api/review')>(),
   fetchReviewRubric: vi.fn(),
+  fetchCropLayout: vi.fn(),
   fetchReviewItems: vi.fn(),
   confirmReviewItem: vi.fn(),
 }))
@@ -329,13 +347,14 @@ const panelReviewItem: ReviewItem = {
   candidate_scores: [],
   metadata: {
     step_assessments: [
-      { part_id: 'Q2', step_id: 'S1', score_awarded: 3, achievement: 'full' },
+      { part_id: 'Q2', step_id: 'S1', score_awarded: 3, achievement: 'full',
+        evidence_box: { page: 'front', x: .2, y: .2, w: .4, h: .1 } },
       { part_id: 'Q2', step_id: 'S2', score_awarded: 0, achievement: 'none',
         brief: '结果未达成', missing_or_error: '移项时漏写负号',
         evidence_box: { page: 'front', x: .2, y: .4, w: .4, h: .1 } },
     ],
   },
-  media,
+  media: { ...media, crop_layout_url: '/api/layout' },
 }
 
 const panelRubric: ReviewRubricSection = {
@@ -578,6 +597,9 @@ describe('review scoring inspector', () => {
       metadata: { ...panelReviewItem.metadata, teacher_review: { revision: 5, steps: savedSteps } },
     }
     let storedItem = panelReviewItem
+    vi.mocked(fetchCropLayout).mockResolvedValue([
+      { page: 'front', x: 0, y: 0, w: 1, h: 1, left: 0, top: 0, width: 1, height: 1 },
+    ])
     vi.mocked(fetchRegionWorkspace).mockResolvedValue(panelWorkspace)
     vi.mocked(fetchReviewItems).mockImplementation(async (_, questionId) => questionId === 'Q2' ? [storedItem] : [])
     vi.mocked(fetchReviewRubric).mockResolvedValue(panelRubric)
@@ -596,6 +618,15 @@ describe('review scoring inspector', () => {
     expect(host.querySelector('.paper-steps')?.textContent).toContain('②')
     expect(host.querySelector('.paper-steps')?.textContent).toContain('移项时漏写负号')
     expect(host.textContent).not.toContain('结果未达成')
+    // 对照卷面批注不切走裁图，点得分框也不能改写教师草稿。
+    await vi.waitFor(() => expect(host.querySelector('.smp-tag[data-tone="success"]')?.textContent).toBe('① 3 分'))
+    host.querySelector<HTMLButtonElement>('.paper-steps button')!.click()
+    await nextTick()
+    expect(host.querySelector('.paper-question .smp-box.is-active')?.getAttribute('data-tone')).toBe('danger')
+    host.querySelector<HTMLButtonElement>('.smp-tag[data-tone="success"]')!.click()
+    await nextTick()
+    expect(host.querySelector('.paper-question .smp-box.is-active')?.getAttribute('data-tone')).toBe('success')
+    expect(stepInputs[1]!.value).toBe('0')
     stepInputs[1]!.value = '2'
     stepInputs[1]!.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -635,6 +666,8 @@ describe('review scoring inspector', () => {
       const reopenedStep = host.querySelectorAll<HTMLInputElement>('.paper-rubric-point__input input')[1]
       expect(reopenedStep?.value).toBe('2')
       expect(host.querySelector('.paper-steps')?.textContent).toContain('2 / 3')
+      expect(host.querySelector('.smp-tag[data-tone="danger"]')?.textContent).toContain('移项时漏写负号')
+      expect(host.querySelector('.smp-box.is-active')).toBeNull()
       expect(host.querySelector('.paper-steps')?.textContent).toContain('移项时漏写负号')
       expect(drafts.drafts[draft.key]?.baseRevision).toBe(5)
     })

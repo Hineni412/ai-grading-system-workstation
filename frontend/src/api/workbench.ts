@@ -259,6 +259,7 @@ export function fetchWorkbenchOverview(
   const query = new URLSearchParams()
   if (sessionId !== null) query.set('session_id', String(requireSessionId(sessionId)))
   query.set('recent_limit', '5')
+  query.set('landing', 'true')
   if (curriculumVolumeId) query.set('curriculum_volume_id', curriculumVolumeId)
   return apiClient.request(`/api/workbench/overview?${query.toString()}`, {
     decode: decodeWorkbenchOverview,
