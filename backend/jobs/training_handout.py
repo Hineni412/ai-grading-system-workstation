@@ -13,6 +13,7 @@ from backend.jobs.manager import JobContext, JobManager
 from integration.data_generation import data_versions
 from question_bank.database.schema import connect
 from question_bank.exporters.paper_docx_exporter import SectionSpec, export_question_paper_docx
+from question_bank.exporters.print_settings import PRINT_LAYOUT_VERSION
 from question_bank.document_pipeline.legacy_exports import published_math_metadata
 from question_bank.exporters.paper_pdf_exporter import export_question_paper_pdf, export_question_paper_pdf_batch
 from question_bank.services.question_read_service import QuestionBankReadService
@@ -82,7 +83,7 @@ def submit_handout_export(db_path: Path, manager: JobManager,
     payload = {"draft_id": draft_id, "expected_revision": revision, "format": fmt}
     versions = data_versions(db_path)
     if versions is not None:
-        payload.update(layout_version=5, materials=versions.get("materials", 0),
+        payload.update(layout_version=PRINT_LAYOUT_VERSION, materials=versions.get("materials", 0),
                        materials_global=versions.get("materials_global", 0))
         existing = manager.store.find_latest_job_by_payload(
             job_type="personalized_handout_export", payload_equals=payload, statuses=("succeeded",),

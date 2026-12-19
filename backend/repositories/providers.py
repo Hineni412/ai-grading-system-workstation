@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import TypeVar
 
 from backend.performance.metrics import instrument_sqlite_connection
@@ -38,6 +40,35 @@ def cached_grading_read(
 
 class InstrumentedSQLiteConnectionFactory(SQLiteConnectionFactory):
     """Count repository SQL in the existing request performance log."""
+
+    def __init__(self, database: Path, *, busy_timeout_ms: int = 5_000) -> None:
+        super().__init__(database, busy_timeout_ms=busy_timeout_ms)
+        self._reads = threading.local()
+
+    @contextmanager
+    def reuse_reads(self) -> Iterator[None]:
+        """Share a read-only connection for sequential calls, never a transaction or result."""
+        previous = getattr(self._reads, "available", None)
+        with super().session(read_only=True) as session:
+            self._reads.available = session
+            try:
+                yield
+            finally:
+                self._reads.available = previous
+
+    @contextmanager
+    def session(self, *, read_only: bool = False) -> Iterator[RepositorySession]:
+        available = getattr(self._reads, "available", None) if read_only else None
+        if available is None:
+            with super().session(read_only=read_only) as opened:
+                yield opened
+            return
+        # A nested reader may need its own transaction while a cursor is open.
+        self._reads.available = None
+        try:
+            yield available
+        finally:
+            self._reads.available = available
 
     def _open(self, *, read_only: bool) -> sqlite3.Connection:
         connection = super()._open(read_only=read_only)

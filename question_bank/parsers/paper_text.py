@@ -145,18 +145,10 @@ def parse_paper_text(
             )
         if not stem_text and question_image_paths:
             stem_text = "（图片题，需人工查看图像）"
-        # 对于小于6个字符的题目，自动排除不入库（忽略HTML标签和图片标记）
-        # 单元测试文件除外，防止测试用例被错误拦截
-        is_test_file = source_file and ("sample" in str(source_file).lower() or "temp" in str(source_file).lower() or "tmp" in str(source_file).lower() or "renamed" in str(source_file).lower())
-
+        # 有题号的短算式也是真题，不能按字数或文件名丢弃。
         clean_content = re.sub(r"<[^>]+>", "", stem_text)
         clean_content = IMAGE_MARKER.sub("", clean_content)
-        if not is_test_file and len(clean_content.strip()) < 6 and not (located_blocks and question_image_paths):
-            LOGGER.info(
-                "Skipping question block %s because it contains less than 6 characters: %r",
-                block.number,
-                clean_content.strip(),
-            )
+        if not clean_content.strip() and not question_image_paths:
             continue
         number_key = question_number_key(block.number)
         answer = "\n".join(dict.fromkeys(filter(None, [inline_answer, answers.get(number_key)]))) or None

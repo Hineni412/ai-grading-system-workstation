@@ -28,10 +28,10 @@ from backend.files import storage_housekeeping
 from backend.files.data_transfer_service import ensure_controlled_path
 from question_bank.database.schema import connect, initialize_database
 from question_bank.document_pipeline import build_math_expression
+from question_bank.exporters.print_settings import PDF_LOCK as _PDF_FINALIZE_LOCK
 from question_bank.personalized_papers.latex_render import (
     LatexRenderError,
     TectonicCompiler,
-    render_training_tex,
 )
 from question_bank.recommendation.personalized import (
     PersonalizedRecommendationModule,
@@ -62,6 +62,7 @@ from .rendering import (
     pdf_page_count,
     prepare_identity_font,
     render_review_docx,
+    render_training_pdf,
     snapshot_records,
     stamp_frozen_pdf,
 )
@@ -85,7 +86,6 @@ _LOCKS: dict[str, threading.Lock] = {}
 # WPS/Word COM conversion can share an application process. LaTeX runs in
 # separate temporary directories; only the Office fallback must stay serial.
 _PDF_CONVERSION_LOCK = threading.Lock()
-_PDF_FINALIZE_LOCK = threading.Lock()
 _MATH_RUN = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$", re.DOTALL)
 _GOVERNED_IMAGE_REFERENCE = re.compile(r"^sha256:([0-9a-f]{64})$")
 
@@ -468,28 +468,22 @@ class PersonalizedPaperModule:
                     try:
                         if not self.latex_compiler.available:
                             raise LatexRenderError("no tectonic engine is available")
-                        tex_source = render_training_tex(
-                            snapshot,
-                            data_root=self.data_root,
-                        )
-                        self.latex_compiler.compile(tex_source, converted)
+                        render_training_pdf(snapshot, self.data_root, self.latex_compiler, converted)
                         item_count = len(snapshot.get("items") or ())
-                        if lone_tail_question(converted, item_count):
+                        with _PDF_FINALIZE_LOCK:
+                            compact = lone_tail_question(converted, item_count)
+                            original_pages = pdf_page_count(converted) if compact else 0
+                        if compact:
                             # 末页只剩一道题：作答区每题少 1 行、再少 2 行重排，
                             # 取第一份末页不再只有一道题或页数更少的结果。
-                            original_pages = pdf_page_count(converted)
                             for reduction in (1, 2):
                                 retry = temporary_path / f"tail-{reduction}.pdf"
-                                self.latex_compiler.compile(
-                                    render_training_tex(
-                                        snapshot,
-                                        data_root=self.data_root,
-                                        answer_line_reduction=reduction,
-                                    ),
-                                    retry,
-                                )
-                                if (not lone_tail_question(retry, item_count)
-                                        or pdf_page_count(retry) < original_pages):
+                                render_training_pdf(snapshot, self.data_root, self.latex_compiler, retry,
+                                                    reduction=reduction)
+                                with _PDF_FINALIZE_LOCK:
+                                    improved = (not lone_tail_question(retry, item_count)
+                                                or pdf_page_count(retry) < original_pages)
+                                if improved:
                                     converted = retry
                                     render_info["tail_compaction"] = reduction
                                     break

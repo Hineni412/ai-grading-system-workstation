@@ -96,16 +96,33 @@ function similarReasonTitle(reason: SimilarityReason): string | undefined {
       <template v-if="source">
         <SheetHeader class="qb-similar-head">
           <SheetTitle as="h2">相似题推荐</SheetTitle>
-          <p>原题 · {{ source.paper_title || '未命名试卷' }} · 第 {{ source.question_number || source.id }} 题</p>
+          <p v-if="state === 'ready'">共 {{ items.length }} 道相似题</p>
         </SheetHeader>
         <FeedbackBanner v-if="assembly.message" tone="warning" :description="assembly.message" />
-        <p v-else-if="assembly.saveState === 'saving'" role="status" class="qb-help">正在保存试卷篮…</p>
+        <p v-else-if="assembly.saveState === 'saving'" role="status" class="qb-help">正在保存组卷篮…</p>
 
+        <div class="qb-similar-compare">
+        <section class="qb-similar-source question-reading" aria-label="原题">
+          <header class="question-heading">
+            <strong class="question-number">原题 · 第 {{ source.question_number || source.id }} 题</strong>
+            <span class="question-meta">{{ source.question_type }}　难度 {{ source.difficulty ?? '待定' }}</span>
+          </header>
+          <p class="question-meta">{{ source.paper_title || '未命名试卷' }}</p>
+          <QuestionContentRenderer :key="source.id" :blocks="source.rich_content?.question_blocks" :fallback="source.question_text" image-alt="原题配图" />
+          <div class="question-heading">
+            <QuestionAnswerPreview :key="source.id" caption="答案" :title="`原题 · 第 ${source.question_number || source.id} 题`" :load-question="signal => loadAnswer(source!.id, signal)" />
+            <QuestionBasketButton size="small" :caption="isInBasket(source.id) ? '已入篮' : '入篮'" :pressed="isInBasket(source.id)" @click="toggleBasket(source.id)" />
+          </div>
+        </section>
         <StatePanel v-if="state === 'loading'" kind="loading" title="正在查找相似题…" />
         <StatePanel v-else-if="state === 'error'" kind="error" title="相似题暂时无法读取。" retry-label="重新查找" @retry="retry" />
         <StatePanel v-else-if="items.length === 0" kind="empty" title="当前题库中没有找到足够相似的题目。" />
         <div v-else class="qb-similar-list">
-          <article v-for="item in items" :key="item.id" class="qb-similar-card">
+          <article v-for="item in items" :key="item.id" class="qb-similar-card question-surface">
+            <header class="question-heading">
+              <strong class="question-number">第 {{ item.question_number || item.id }} 题</strong>
+              <span class="question-meta">{{ item.question_type }}　难度 {{ item.difficulty ?? '待定' }}</span>
+            </header>
             <div class="qb-similar-card__score">
               <strong title="用于排列当前相似题，不代表题目相同的概率">推荐分 {{ Math.round(item.similarity_score * 100) }}</strong>
               <ul v-if="item.similarity_reasons.length" class="qb-similar-reasons">
@@ -131,11 +148,12 @@ function similarReasonTitle(reason: SimilarityReason): string | undefined {
               image-alt="相似题配图"
             />
             <footer>
-              <span>{{ item.paper_title || '未命名试卷' }} · 第 {{ item.question_number || item.id }} 题</span>
-              <QuestionAnswerPreview :title="`第 ${item.question_number || item.id} 题`" :load-question="signal => loadAnswer(item.id, signal)" />
-              <QuestionBasketButton variant="secondary" size="small" :pressed="isInBasket(item.id)" :disabled="assembly.loadState === 'error' || assembly.loadState === 'loading'" @click="toggleBasket(item.id)" />
+              <span>{{ item.paper_title || '未命名试卷' }}</span>
+              <QuestionAnswerPreview caption="答案" :title="`第 ${item.question_number || item.id} 题`" :load-question="signal => loadAnswer(item.id, signal)" />
+              <QuestionBasketButton variant="secondary" size="small" :caption="isInBasket(item.id) ? '已入篮' : '入篮'" :pressed="isInBasket(item.id)" :disabled="assembly.loadState === 'error' || assembly.loadState === 'loading'" @click="toggleBasket(item.id)" />
             </footer>
           </article>
+        </div>
         </div>
       </template>
     </SheetContent>

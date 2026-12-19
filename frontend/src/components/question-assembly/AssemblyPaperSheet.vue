@@ -1,12 +1,10 @@
 <script setup lang="ts">
 import { vSelectInput } from '../../lib/utils'
-import { RouterLink } from 'vue-router'
 import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import AppSelect from '../design-system/AppSelect.vue'
 import { useAssemblyEdits } from './assembly-edits'
 import { useSheetNavigation } from './sheet-navigation'
 import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
-import QuestionBasketButton from '../question-bank/QuestionBasketButton.vue'
 import { ArrowUp, ArrowDown, Ellipsis, Undo2 } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
@@ -15,28 +13,25 @@ import { computed, nextTick, ref, watch } from 'vue'
 
 import type { AssemblyQuestion } from '../../api/assembly'
 import { useAssemblyStore } from '../../stores/assembly'
-import StatePanel from '../design-system/StatePanel.vue'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
 import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import {
   SHEET_CHUNK_SIZE,
-  answerSpaceLines,
   canonicalTypeGroup,
   extractPrintedAnswer,
   useSheetSections,
   type SheetSection,
 } from './assembly-sheet'
 
-const props = defineProps<{ variant: 'page' | 'drawer'; swap?: boolean; showMeta?: boolean }>()
-const emit = defineEmits<{ replace: [id: number]; pick: [] }>()
+const props = defineProps<{ swap?: boolean }>()
+const emit = defineEmits<{ replace: [id: number] }>()
 const { edit, undoLabel, undo } = useAssemblyEdits()
 
 const assembly = useAssemblyStore()
 const { sheetSections, editableSections } = useSheetSections()
 const wrapRef = ref<HTMLElement | null>(null)
 
-// 显示题目信息：抽屉默认开，整页默认关；由局部勾选切换。
-const metaOn = ref(props.showMeta ?? props.variant === 'drawer')
+const metaOn = ref(true)
 
 function setPreviewMode(mode: 'student' | 'teacher'): void {
   if (assembly.draft.preview_mode !== mode) void assembly.updateSettings({ preview_mode: mode })
@@ -60,7 +55,7 @@ const sectionChoices = computed(() => editableSections.value.map((section, index
 })))
 
 const sources = computed(() => assembly.draft.assembly_context?.sources ?? {})
-const violations = computed(() => assembly.draft.rule_violations ?? [])
+const violations = computed(() => props.swap ? assembly.draft.rule_violations ?? [] : [])
 function violationsFor(questionId: number) {
   return violations.value.filter((violation) => violation.question_id === questionId)
 }
@@ -230,35 +225,10 @@ function dropOnRail(): void {
     : currentSectionId(dragged)
   void moveTo(dragged, sectionId, target.anchorId, target.position, true)
 }
-
-async function reloadQuestions() {
-  const previous = assembly.message
-  await assembly.loadQuestions(true)
-  if (assembly.questionsState !== 'error' && assembly.saveState === 'idle' && assembly.message === previous) {
-    assembly.message = ''
-  }
-}
 </script>
 
 <template>
-  <div ref="wrapRef" class="aps" :class="`aps--${variant}`" :style="{ '--aps-offset': offset + 'px' }">
-    <StatePanel v-if="assembly.loadState === 'error'" kind="error" compact title="试卷篮暂时无法读取"
-      retry-label="重新读取" @retry="assembly.load()" />
-    <StatePanel v-else-if="assembly.questionsState === 'error'" kind="error" compact title="卷面题目暂时无法读取"
-      description="试卷中的题目仍保留。" retry-label="重新读取题目" @retry="reloadQuestions" />
-    <StatePanel v-else-if="assembly.loadState === 'loading' || (assembly.questionsState === 'loading' && !displayQuestions.length)"
-      kind="loading" compact title="正在读取卷面题目…" />
-    <StatePanel v-else-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空" :compact="variant === 'drawer'"
-      :description="variant === 'drawer' ? '关闭试卷篮后，可以继续选题。' : '从班级失分题开始配题，或直接从题库选题。'">
-      <template #actions>
-        <template v-if="variant === 'page'">
-          <AppButton variant="primary" @click="emit('pick')">去班级组卷</AppButton>
-          <AppButton :as="RouterLink" :to="{ path: '/question-bank', query: { tab: 'tag' } }">去题库选题</AppButton>
-        </template>
-        <AppButton v-else-if="undoLabel" variant="secondary" size="small" @click="undo">撤销{{ undoLabel }}</AppButton>
-      </template>
-    </StatePanel>
-    <template v-else>
+  <div ref="wrapRef" class="aps" :style="{ '--aps-offset': offset + 'px' }">
     <div ref="toolbar" class="aps-modes">
       <div class="app-segmented" role="group" aria-label="预览版本">
         <button type="button" :aria-pressed="assembly.draft.preview_mode !== 'teacher'" @click="setPreviewMode('student')">学生版</button>
@@ -276,13 +246,10 @@ async function reloadQuestions() {
       </QuestionAnswerPreview>
       <TCheckbox class="aps-meta-toggle" v-model="metaOn">显示题目信息</TCheckbox>
       <span v-if="assembly.questionsState === 'loading'" role="status">正在读取题目…</span>
-      <template v-if="variant === 'drawer'">
-        <span v-if="assembly.saveState === 'saving'" role="status">正在保存…</span>
-        <AppButton v-else-if="undoLabel" size="small" variant="ghost" @click="undo">
-          <template #leading><Undo2 :size="15" aria-hidden="true" /></template>撤销{{ undoLabel }}
-        </AppButton>
-      </template>
-      <span v-if="variant === 'page' && displayQuestions.length" class="aps-nav-hint">拖动题号调序</span>
+      <span v-if="assembly.saveState === 'saving'" role="status">正在保存…</span>
+      <AppButton v-else-if="undoLabel" size="small" variant="ghost" @click="undo">
+        <template #leading><Undo2 :size="15" aria-hidden="true" /></template>撤销{{ undoLabel }}
+      </AppButton>
       <AppHelpTooltip v-if="displayQuestions.length" label="题号导航与调序">
         <p>点击题号定位。聚焦题号后，用 ↑ ↓ 切题，Home / End 跳至首题或末题，Alt + ↑ ↓ 移动当前题。</p>
         <p v-if="assembly.draft.layout_mode === 'grouped_by_type'">按题型归组时，只能在同一题型内调序。</p>
@@ -294,8 +261,6 @@ async function reloadQuestions() {
       <li v-for="question in missingQuestions" :key="question.id">
         <strong>草稿第 {{ question.position }} 题</strong>
         <span>题目已不可用</span>
-        <QuestionBasketButton v-if="variant === 'page'" size="small" pressed
-          :label="`移出草稿第 ${question.position} 题`" @click="removeQuestion(question.id)" />
       </li>
     </ul>
     <div v-if="displayQuestions.length" class="aps-wrap">
@@ -327,11 +292,7 @@ async function reloadQuestions() {
         >{{ displayIndexById.get(question.id) }}</button>
       </TransitionGroup>
       </nav>
-      <article class="assembly-sheet" :class="`assembly-sheet--${variant}`">
-        <header v-if="variant === 'page'">
-          <h2>{{ assembly.draft.title || '未命名试卷' }}</h2>
-          <p>{{ assembly.draft.header_text || '姓名：__________　班级：__________　日期：__________' }}</p>
-        </header>
+      <article class="assembly-sheet">
         <section
           v-for="section in chunks"
           :key="section.id"
@@ -363,14 +324,14 @@ async function reloadQuestions() {
             @dragover.prevent.stop="dragOverQuestion($event, section, question.id)"
             @drop.prevent.stop="dropOnSheet()"
           >
-            <span class="aps-q__num">{{ displayIndexById.get(question.id) }}.</span>
+            <span class="aps-q__num question-number">{{ displayIndexById.get(question.id) }}.</span>
             <div class="aps-q__stem">
               <QuestionContentRenderer
                 :blocks="question.rich_content?.question_blocks"
                 :fallback="question.question_text"
                 image-alt="试卷题目配图"
                 paper-media-flow
-                :compact-media-with-text="answerSpaceLines(question.question_type) === 0"
+                :compact-media-with-text="canonicalTypeGroup(question.question_type) !== '解答题'"
               />
             </div>
             <details class="aps-tools" @keydown.esc="closeTools">
@@ -398,7 +359,8 @@ async function reloadQuestions() {
                   @click="moveDisplay(question, 1)"
                 ><ArrowDown :size="16" aria-hidden="true" /></AppIconButton>
                 <AppButton v-if="swap && sources[question.id]" type="button" size="small" variant="ghost" @click="emit('replace', question.id)">换一题</AppButton>
-                <AppButton variant="ghost" class="is-danger" size="small" @click="removeQuestion(question.id)">移出试卷篮</AppButton>
+                <AppButton variant="ghost" size="small" :to="{ path: '/question-generation', query: { source: question.id } }">出变式</AppButton>
+                <AppButton variant="ghost" class="is-danger" size="small" @click="removeQuestion(question.id)">移出组卷篮</AppButton>
               </div>
             </details>
             <Transition name="fx-disclosure">
@@ -409,18 +371,13 @@ async function reloadQuestions() {
               :key="violation.code"
               class="aps-violation"
             >超出：{{ violation.message }}</p>
-            <div
-              v-if="variant === 'page' && answerSpaceLines(question.question_type) > 0"
-              class="assembly-sheet__answer-space"
-              aria-hidden="true"
-            ></div>
             <Transition name="fx-disclosure">
               <div v-if="assembly.draft.preview_mode === 'teacher'" class="assembly-sheet__answer aps-answer">
                 <div v-if="printedAnswer(question)" class="aps-answer__short">
                   <strong>答案：</strong>
                   <QuestionHtmlBlock :html="printedAnswer(question)!" typeset-text />
                 </div>
-                <QuestionAnswerPreview :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
+                <QuestionAnswerPreview caption="答案" :title="`试卷第 ${displayIndexById.get(question.id)} 题`" :question="question" />
               </div>
             </Transition>
           </div>
@@ -430,6 +387,5 @@ async function reloadQuestions() {
         </section>
       </article>
     </div>
-    </template>
   </div>
 </template>

@@ -1,5 +1,5 @@
 import { ref, shallowRef, watch } from 'vue'
-import type { Attempt, CauseRow, Cohort, Lens, Overview, Slot } from '../../api/cause-analysis'
+import type { Attempt, CauseRow, Cohort, Detail, Slot } from '../../api/cause-analysis'
 
 export function useCauseRead<T>(request: () => ((signal: AbortSignal) => Promise<T>) | undefined) {
   const value = shallowRef<T>()
@@ -27,7 +27,7 @@ export function useCauseRead<T>(request: () => ((signal: AbortSignal) => Promise
 export const volume = (n: number) => ['', '七上', '七下', '八上', '八下', '九上', '九下'][n] || ''
 export const unique = <T>(items: T[]) => [...new Set(items)]
 export const byQuestion = (a: string, b: string) => a.localeCompare(b, 'zh-CN', { numeric: true })
-export const textQuery = (s: string) => s.replaceAll('（', '(').replaceAll('）', ')').replaceAll(/\s/g, '').toLowerCase()
+export const textQuery = (s: string) => s.replace(/（/g, '(').replace(/）/g, ')').replace(/\s/g, '').toLowerCase()
 export const stateName: Record<string, string> = {
   independent: '独立失分', met: '已独立完成', uncertain: '待确认', conflict: '待核对', carried: '受前错影响',
   blank: '未作答', unknown: '缺少操作证据', absent: '无有效成绩', unseen: '无对应步骤记录',
@@ -41,21 +41,49 @@ const compactNames: Record<string, string> = {
   sk_bnu24_math_g8_upper_5_2_204: '整理二元一次方程',
   sk_bnu24_math_g8_upper_2_3_102: '提取平方因子化简根式',
 }
-export const displayName = (row: CauseRow) => compactNames[row.key] || row.name
+export function readable(text?: string) {
+  return (text || '').replace(/未保存本步作答文字|sk_[a-z0-9_-]+|(?:part[-_]\d+[-_])?step[-_]\d+(?:[-_]\w+)*/gi, '')
+    .replace(/^[\s·，,：:、()（）【】\[\]→-]+|[\s·，,：:、()（）【】\[\]→-]+$/g, '').trim()
+}
+export const displayName = (row: CauseRow) => compactNames[row.key] || readable(row.name) || '关键步骤'
+
+export function causeNote(item: Attempt) {
+  const sentence = [item.note, item.pattern, item.title, item.label].map(readable)
+    .flatMap(text => text.split(/[。；;\n]/)).find(text => /[\u4e00-\u9fff]/.test(text))
+  if (sentence) return sentence.trim()
+  if (item.state === 'met') return '本步已完成'
+  const goal = readable(item.goal)
+  if (/省略|漏写|未作答/.test(item.kind)) return goal ? '漏写了这一步，需' + goal : '作答中缺少这一步的过程'
+  return readable(item.kind) || (goal ? '本步要求' + goal : stateName[item.state])
+}
+
+export function causeBranches(detail: Detail, session: number, events = detail.events) {
+  const groups = new Map<string, Attempt[]>()
+  for (const event of events) {
+    if (event.exam !== session || event.state !== 'independent' || !event.skill) continue
+    const key = event.cause_key || event.skill
+    const group = groups.get(key) ?? []
+    group.push(event)
+    groups.set(key, group)
+  }
+  return [...groups].map(([id, hits]) => {
+    const first = hits[0]!
+    const base = detail.bases.find(b => b.key === id && b.ids.length)
+    return {
+      id, name: readable(first.cause_name || base?.name || first.name) || '本步失分',
+      foundation: !!base || (!!first.performance_name && first.performance_name !== first.name),
+      mechanism: unique(hits.map(e => e.kind).filter(Boolean)).join('、'),
+      count: people(hits).length, repeated: hits.some(e => e.repeated), hits,
+    }
+  })
+}
+export function performanceTitle(row: CauseRow, branches: ReturnType<typeof causeBranches>) {
+  const names = unique(branches.flatMap(branch => branch.hits.map(e => readable(e.performance_name || e.name))))
+  return names.length === 1 && names[0] ? names[0] : displayName(row)
+}
+
 export function unavailable(row: CauseRow, group: Cohort) {
   return !row.counts.observed || (['again', 'better', 'both'].includes(group) && !row.comparable)
-}
-export function scopeLabel(data: Overview, axis: Lens) {
-  const past = data.coverage.slice(1)
-  if (!past.length) return '暂无可比考试'
-  const evidence = (c: Record<string, number>) => axis === 'skill' ? c.lost || c.done : c.known
-  const valid = past.filter(evidence).length
-  const scoreOnly = past.filter(c => c.items && c.import_only === c.items).length
-  const name = axis === 'skill' ? '步骤' : '机制'
-  const hint = !evidence(data.coverage[0]!) ? '本场无' + name + '证据'
-    : !data[axis].some(row => row.comparable) ? '暂无可比记录' : ''
-  return [hint, '此前 ' + past.length + ' 场中 ' + valid + ' 场有' + name + '证据',
-    scoreOnly ? scoreOnly + ' 场仅导入成绩' : ''].filter(Boolean).join(' · ')
 }
 export function trend(slots: Slot[], skill: boolean) {
   const current = slots[0]
@@ -70,7 +98,7 @@ export function trend(slots: Slot[], skill: boolean) {
   return earlier[0]?.status === 'met' && earlier[0].date > last.date ? '改善后再错' : '跨场再错'
 }
 export interface Case {
-  id: string; title: string; skill: string; name: string; kind: string; pattern: string; events: Attempt[]
+  id: string; title: string; skill: string; name: string; kind: string; events: Attempt[]
 }
 export function casesOf(rows: Attempt[]) {
   const result = new Map<string, Case>()
@@ -78,12 +106,11 @@ export function casesOf(rows: Attempt[]) {
     if (!row.case_id) continue
     if (!result.has(row.case_id)) result.set(row.case_id, {
       id: row.case_id, title: row.label || row.kind, name: row.name, skill: row.skill,
-      kind: row.kind, pattern: row.pattern, events: [],
+      kind: row.kind, events: [],
     })
     const group = result.get(row.case_id)!
     group.events.push(row)
-    // A mixed group belongs to the mechanism list. A skill drill-down
-    // contains only the independent losses, so its agenda selection differs.
+    // 同组包含无步骤记录时，不提供会误导的跨维度定位。
     if (!row.skill) { group.skill = ''; group.name = '' }
   }
   for (const group of result.values()) {
@@ -97,29 +124,20 @@ export const questions = (events: Attempt[]) => unique(events.map(e => e.q)).sor
 
 export function compare(records: Attempt[], uid: number, exam: number, across: boolean) {
   const hits = records.filter(e => e.uid === uid && e.state === 'independent')
-  const first = hits.find(e => e.exam === exam)
+  const first = hits.find(e => across && e.exam === exam && e.repeated) ?? hits.find(e => e.exam === exam)
   if (!first) return []
   const others = hits.filter(e => across ? e.exam !== exam : e.exam === exam && e.q !== first.q)
-  const second = others.find(e => e.exam === others[0]?.exam && (e.skill !== first.skill || e.kind !== first.kind)) ?? others[0]
+  const key = first.cause_key || first.skill
+  const sameAction = others.filter(e => key && (e.cause_key || e.skill) === key)
+  const second = sameAction.find(e => first.kind && e.kind === first.kind)
+    ?? (across ? sameAction.find(e => e.action_confirmed || e.kind) : undefined)
+    ?? (across && first.repeated ? undefined : others[0])
   return second ? [first, second] : [first]
 }
 
-export interface Choice { item: Case; selected: string[] }
 export interface CauseWorkspace {
   pastOpen?: boolean
   axis: 'skill' | 'kind'; key: string
   session: number; revision?: number; limit: number; expanded: boolean; question: string; drill: string
-  picks: Record<string, Choice[]>; versions: Map<string, string>
-}
-export function coverage(picks: Choice[]) {
-  const seen = new Set<number>()
-  return picks.map(pick => {
-    const rows = pick.item.events.filter(e => pick.selected.includes(e.q))
-    const ids = people(rows)
-    const shared = ids.find(uid => pick.selected.every(q => rows.some(e => e.q === q && e.uid === uid)))
-    const examples = pick.selected.map(q => rows.find(e => e.q === q && (!shared || e.uid === shared))!)
-    const before = seen.size
-    ids.forEach(uid => seen.add(uid))
-    return { ...pick, total: seen.size, extra: seen.size - before, ids, shared, examples }
-  })
+  versions: Map<string, string>
 }

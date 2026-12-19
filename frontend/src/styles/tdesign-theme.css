@@ -67,6 +67,15 @@
 }
 .t-card { color: var(--color-text-primary); box-shadow: none; }
 .t-tag.status-badge { height: auto; min-height: 24px; padding: 2px 7px; font-size: var(--font-size-caption); line-height: 1.45; }
+.t-tag.status-badge:not([data-tone="neutral"])::before {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 5px;
+  border-radius: 50%;
+  background: var(--status-mark);
+}
 
 /* 文本与数字输入保留原生绑定；选择框统一由 TDesign 绘制。 */
 :where(input, textarea).app-input { border-radius: var(--radius-control); }

@@ -20,7 +20,7 @@
     & .app-button[data-variant=outline]:not(:disabled):hover { color:var(--color-accent-hover);background-color:var(--yz-mist);border-color:var(--yz-edge); }
   }
 
-  /* 考试与试卷。选中行、当前卡片和评分点使用同一条左侧标记。 */
+  /* 考试与试卷。选中行、当前卡片和评分点共用浅底。 */
   & :is(.config-intake-bar,.session-draft-panel,.question-review,.config-generation__plan,.import-panel) {
     border-color:var(--color-border-default);border-radius:var(--radius-panel);box-shadow:var(--yz-panel);
   }
@@ -34,23 +34,21 @@
   & .question-review__row-button:hover { background:var(--yz-mist); }
   & .question-review__row-button[aria-selected=true],
   & .question-review__row:has([aria-pressed=true]) {
-    background:var(--color-accent-subtle);color:var(--color-accent-hover);box-shadow:var(--yz-rail);
+    background:var(--color-bg-selected);color:var(--color-accent-hover);
   }
   & .question-review__type-chip {background:var(--color-bg-subtle);color:var(--color-text-secondary);border-color:transparent}
-  & .question-review__card {border-color:var(--yz-rule);background:var(--color-bg-surface)}
-  & .question-review__card.is-focused {background:var(--yz-wash);box-shadow:var(--yz-rail)}
+  & .question-review__card {border-color:var(--yz-rule)}
   & .question-review__answer-flow {color:var(--color-text-secondary)}
   & .question-review__answer-mini {color:var(--yz-ok);font-weight:var(--font-weight-semibold)}
   & .config-generation__plan {background:var(--yz-wash)}
   & .config-generation__limits strong {color:var(--color-ai);font-variant-numeric:tabular-nums}
   & .config-generation__retry {border-color:var(--yz-edge)}
   & .score-review {
-    & :is(.rubric-ledger__outline,.rubric-part,.journal) {box-shadow:var(--yz-panel);border-color:var(--color-border-default)}
-    & .rubric-part__heading {background:var(--yz-wash);color:var(--yz-head);border-color:var(--yz-rule)}
-    & .rubric-ledger__outline button:is([aria-current=true],.active,.is-active) { background:var(--color-bg-selected);box-shadow:var(--yz-rail); }
+    & :is(.rubric-ledger__outline,.journal) {box-shadow:var(--yz-panel);border-color:var(--color-border-default)}
+    & .rubric-part__heading {color:var(--yz-head);border-color:var(--yz-rule)}
     & .rubric-part__total {color:var(--color-accent-hover)}
     & .rubric-part__col-head {color:var(--color-text-muted)}
-    & .rubric-unit-card:not(:has(.pin.active)):hover {background:var(--yz-mist)}
+    & .rubric-unit-card:not(:has(.pin.active, [aria-expanded=true])):hover {background:var(--yz-mist)}
     & .rubric-unit-card__score:not(:focus,:disabled,[aria-invalid=true]) { background:var(--yz-mist);border-color:var(--yz-edge); }
     & .rubric-ledger__total {background:var(--color-accent);color:white;border-radius:var(--radius-control)}
     & .rubric-ledger__total :is(b,strong) {color:inherit}
@@ -111,7 +109,7 @@
   & :is(.scan-review-filters,.scan-review-detail__toolbar,.scan-review-footer,.grading-plan__header,.run-phase__heading) {
     background:var(--yz-wash);border-color:var(--yz-rule)
   }
-  & .scan-review-item[aria-current=true] {background:var(--color-bg-selected);box-shadow:var(--yz-rail);color:var(--color-accent-hover)}
+  & .scan-review-item[aria-current=true] {background:var(--color-bg-selected);color:var(--color-accent-hover)}
   & .scan-review-item:not([aria-current=true]):hover {background:var(--yz-mist)}
   & .scan-review-item__number {color:var(--color-text-muted);font-variant-numeric:tabular-nums}
   & .scan-review-canvas {background:var(--yz-canvas)}
@@ -119,12 +117,10 @@
   & .scan-start-summary strong {color:var(--yz-ok)}
   & .grading-modes button {border-radius:var(--radius-panel)}
   & .grading-modes button[data-selected=true] {
-    background:var(--yz-wash);border-color:var(--color-accent);
-    box-shadow:var(--yz-rail),var(--shadow-raised);
+    background:var(--color-bg-selected);border-color:var(--yz-edge);
   }
   & .grading-modes [data-grading-mode=manual][data-selected=true] {
-    border-color:var(--yz-ok);box-shadow:inset 3px 0 var(--yz-ok);
-    background:linear-gradient(100deg,var(--color-teacher-subtle),var(--color-bg-surface));color:var(--yz-ok);
+    border-color:var(--yz-ok);background:var(--color-teacher-subtle);color:var(--yz-ok);
   }
   & .grading-plan[data-status=ready] .grading-plan__header {
     background:linear-gradient(108deg,var(--color-teacher-subtle),var(--color-bg-surface));color:var(--yz-ok);
@@ -133,10 +129,10 @@
   & .grading-plan__confirm {border-color:var(--yz-rule)}
   & .run-overview {background:var(--yz-wash)}
   & .run-overview__percent {color:var(--color-accent-hover);font-variant-numeric:tabular-nums}
-  & .run-phase[aria-current=step] {background:var(--yz-mist);box-shadow:var(--yz-rail)}
+  & .run-phase[aria-current=step] {background:var(--color-bg-selected)}
   & .run-meter {accent-color:var(--color-accent)}
   & .review-rate-tile:not(.has-pending,.has-spot) {background:linear-gradient(var(--color-bg-surface),var(--yz-mist));border-color:var(--color-border-default)}
-  & .review-rate-tile.has-pending {background:var(--color-warning-subtle);box-shadow:inset 0 2px #ce7a2b}
+  & .review-rate-tile.has-pending {background:var(--color-warning-subtle);box-shadow:inset 0 2px var(--color-warning-mark)}
   & .review-rate-tile:hover {border-color:var(--color-accent);box-shadow:var(--yz-focus)}
   & .review-rate-tile__rate {color:var(--yz-head);font-variant-numeric:tabular-nums}
   & .review-pending__row {border-color:var(--yz-rule)}

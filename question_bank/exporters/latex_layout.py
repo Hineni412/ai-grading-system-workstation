@@ -16,6 +16,7 @@ from pathlib import Path
 from PIL import Image
 
 from question_bank.personalized_papers import latex_render as lr
+from .figure_sizing import question_figure_scale
 from question_bank.services.asset_path_service import (
     resolve_question_bank_asset_path,
 )
@@ -451,6 +452,12 @@ def _cell_fragments(tc, relationships, data_root):
 class PaperLatexLayout:
     """One paper's table probes and actual page positions."""
 
+    line_width = 174
+    inline_image_limit_mm = 22
+
+    def _prompt_figure(self, info, drawing=None):
+        return prompt_figure_info(info, self.mode)
+
     def __init__(self, table_choices=None, entry_templates=None):
         self.table_choices = table_choices or {}
         self.entry_templates = entry_templates
@@ -515,7 +522,7 @@ class PaperLatexLayout:
         # Include both side padding and vertical rules INSIDE the available width.
         padding = 1.5
         rule = 0.4 * 25.4 / 72.27
-        available = 174 - 2 * padding * count - rule * (count + 1)
+        available = self.line_width - 2 * padding * count - rule * (count + 1)
         if available <= 0:
             raise lr.LatexRenderError("too many table columns")
         widths = [available * w / sum(weights) for w in weights]
@@ -649,7 +656,7 @@ class PaperLatexLayout:
             weights.append(min(candidates)[1] if candidates else b - a)
         padding = 1.5
         rule = 0.4 * 25.4 / 72.27
-        available = 174 - 2 * padding * count - rule * (count + 1)
+        available = self.line_width - 2 * padding * count - rule * (count + 1)
         if available <= 0:
             raise lr.LatexRenderError("too many table columns")
         widths = [available * w / sum(weights) for w in weights]
@@ -892,9 +899,9 @@ class PaperLatexLayout:
                                 (
                                     "image",
                                     "",
-                                    prompt_figure_info(asset_info_path(
+                                    self._prompt_figure(asset_info_path(
                                         marker.group(1), data_root
-                                    ), self.mode),
+                                    )),
                                 )
                             )
                         continue
@@ -921,17 +928,21 @@ class PaperLatexLayout:
                 raise lr.LatexRenderError("unsupported block")
             for pict in [n for n in el.iter() if tag(n) == "pict"]:
                 if lr._vml_line_tex(pict) is None:
-                    entries.append(("image", "", prompt_figure_info(asset_info(pict, rels, data_root), self.mode)))
+                    entries.append(("image", "", self._prompt_figure(asset_info(pict, rels, data_root), pict)))
             visible = "".join(n.text or "" for n in el.iter() if tag(n) == "t").strip()
             drawings = [n for n in el.iter() if tag(n) == "drawing"]
             # Floating figures need a separate layout entry. Treating a source
             # answer's anchor as a tall text glyph also leaves empty line areas.
+            # Oversized inline drawings in imported stems need the same sizing
+            # and placement as standalone diagrams. Keep images with A/B/C/D.
+            limit = 22 if self.mode == "answer" else self.inline_image_limit_mm
             block_drawings = [node for node in drawings if visible and (
                 any(tag(item) == 'anchor' for item in node)
-                or self.mode == 'answer' and any(tag(item) == 'extent'
-                    and float(item.get('cy') or 0) > 22 * 36000 for item in node.iter()))]
+                or (self.mode == 'answer' or not lr._OPTION_LETTER.match(visible))
+                and any(tag(item) == 'extent'
+                    and float(item.get('cy') or 0) > limit * 36000 for item in node.iter()))]
             if block_drawings:
-                infos = [prompt_figure_info(asset_info(node, rels, data_root), self.mode) for node in block_drawings]
+                infos = [self._prompt_figure(asset_info(node, rels, data_root), node) for node in block_drawings]
                 for node in block_drawings:
                     parent = next(parent for parent in el.iter() if node in list(parent))
                     parent.remove(node)
@@ -953,7 +964,7 @@ class PaperLatexLayout:
                     entries[-1] = ("option", entries[-1][1] + graphic, None)
                     continue
                 for drawing in drawings:
-                    entries.append(("image", "", prompt_figure_info(asset_info(drawing, rels, data_root), self.mode)))
+                    entries.append(("image", "", self._prompt_figure(asset_info(drawing, rels, data_root), drawing)))
                 continue
             options = split_options(el, rels, data_root)
             if options:
@@ -984,7 +995,7 @@ class PaperLatexLayout:
             entries.insert(0, ("text", rf"\textbf{{{number}.}}\par" + "\n", None))
         return entries
 
-    def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in='', side_answer_space=True):
+    def flow(self, blocks, *, data_root, number=0, answer_lines=0, lead_in='', side_answer_space=True, question=None):
         self.number = number
         self._lead_in = lead_in
         template = self.entry_templates.get((id(blocks), self.mode)) if self.entry_templates is not None else None
@@ -1065,7 +1076,15 @@ class PaperLatexLayout:
                 continue
             images = []
             while i < len(entries) and entries[i][0] == "image":
-                images.append(entries[i][2])
+                info = entries[i][2]
+                if self.mode == "question" and question is not None:
+                    path, width, _, aspect = info
+                    # TeX respects the original pixels' aspect ratio even when
+                    # the saved drawing extent has been stretched in Word.
+                    height = width / aspect
+                    factor = question_figure_scale(width, height, self.line_width, question)
+                    info = (path, width * factor, height * factor, aspect)
+                images.append(info)
                 i += 1
             keep = (
                 2

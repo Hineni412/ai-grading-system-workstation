@@ -9,7 +9,7 @@ const emit = defineEmits<{ evidence: [citation: TrendCitation] }>()
 const hidden = ref(new Set<number>())
 const hovered = ref<{ year: number | null; row: TrendOccurrence } | null>(null)
 const tableOpen = ref(false)
-const colors = ['var(--color-accent)', 'var(--color-warning)', 'var(--color-info)']
+const colors = ['var(--color-accent)', 'var(--color-warning-mark)', 'var(--color-info)']
 const papers = computed(() => [...props.statistics.papers].sort((a, b) => (a.year ?? 0) - (b.year ?? 0)))
 const positions = computed(() => [...new Set(props.statistics.occurrences.map(r => `${r.form}:${r.position}`))])
 const x = (index: number) => 28 + index * (566 / Math.max(positions.value.length - 1, 1))

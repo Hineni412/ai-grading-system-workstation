@@ -13,32 +13,45 @@ from dataclasses import replace
 from pathlib import Path
 
 from backend.class_analysis import (
-    ClassAnalysisStateStore, apply_answer_distribution, apply_cause_results,
+    ClassAnalysisStateStore,
+    apply_answer_distribution,
+    apply_cause_results,
     build_cause_inputs,
 )
 from backend.config_generation.contract import iter_effective_rubric_item_refs
 from backend.error_patterns import extract_canonical_option, normalize_option_answer
+from backend.question_id_contract import question_id_coordinates
 from backend.reporting.analysis_report_exporter import (
-    _report_inline_math, _report_linear_tex, _report_stem_html,
+    _report_inline_math,
+    _report_linear_tex,
+    _report_stem_html,
     build_class_page_data,
 )
 from backend.score_import.context import is_import_session_data_root
 from backend.session_analysis import (
-    _grading_detail_map, assemble_session_analysis, enrich_personal_questions,
-    parent_question_id, split_session_analysis_by_class,
+    _grading_detail_map,
+    assemble_session_analysis,
+    enrich_personal_questions,
+    parent_question_id,
+    split_session_analysis_by_class,
 )
 from backend.step_diagnosis import build_session_step_diagnosis
 from integration.question_tag_projection_service import QuestionTagProjectionService
 from question_bank.current_knowledge import (
-    CurrentKnowledgeResolver, CurrentKnowledgeUnavailable,
+    CurrentKnowledgeResolver,
+    CurrentKnowledgeUnavailable,
 )
 from question_bank.question_types import is_type_key
 from question_bank.solution_evidence.evidence_snapshot import load_snapshot
-from backend.question_id_contract import question_id_coordinates
 
 from . import solution
 from .classroom_results import opening_results
-from .errors import attach_classroom_evidence, attach_error_cards, classroom_wrong_answers, item_tier
+from .errors import (
+    attach_classroom_evidence,
+    attach_error_cards,
+    classroom_wrong_answers,
+    item_tier,
+)
 from .source import source_version
 from .store import LessonError
 from .variants import attach_variants
@@ -188,6 +201,7 @@ def _records_by_question(db, session_id, students):
             qid = record.question_id
             detail = details.get((student.result_id, qid))
             by_question.setdefault(qid, {})[student.student_id] = {
+                "meta": metadata.get(student.result_id, {}).get(qid, {}),
                 "key": f"{student.result_id}:{detail}" if detail else None,
                 "score": record.score, "max": record.max_score, "lost": record.lost,
                 "lost_points": record.lost_points, "teacher": record.teacher_confirmed,
@@ -224,9 +238,9 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             include_patterns=False, question_bank_path=bank_path)
     pages, state = _result_pages(data, reports_dir, data_root, bank_path, session_id)
     records_by_question = _records_by_question(db, session_id, data.students)
-    results = dict(pages=pages, records_by_question=records_by_question, labels=labels,
-                   diagnosis=diagnosis, option_state=state.get("option_analysis") or {},
-                   answers={q.question_id: q.canonical_answer for q in data.questions})
+    results = {"pages": pages, "records_by_question": records_by_question, "labels": labels,
+                   "diagnosis": diagnosis, "option_state": state.get("option_analysis") or {},
+                   "answers": {q.question_id: q.canonical_answer for q in data.questions}}
     opening = opening_results(db, data, full, data_root, records_by_question)
     meta = {"session_id": session_id, "class_name": class_name, "class_names": class_names,
             "title": data.session_name, "student_count": len(data.students), "source_version": version}
@@ -237,6 +251,11 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
             resolver = CurrentKnowledgeResolver.from_active_database(bank_path)
         except CurrentKnowledgeUnavailable:
             resolver = None
+    from .stage_source import capture
+
+    def snapshot_stage(source, content):
+        capture(source, db, data, results, state, data_root, bank_path, reports_dir, class_name, resolver, content)
+
     if saved_deck is not None:
         saved_deck["classroom"] = opening
         _sync_deck_results(saved_deck, saved_plan, data, results)
@@ -245,6 +264,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
         if not saved_deck.get("has_bank_previews"):
             previews = _stem_previews(saved_deck["cards"], bank_path, data_root)
             saved_deck["has_bank_previews"] = True
+        snapshot_stage(saved_deck, previews)
         return meta, saved_deck, previews
 
     if Path(bank_path).is_file():
@@ -260,7 +280,7 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     try:
         snap_qs = (load_snapshot(data_root / "config" / "uploaded",
                                  session_id) or {}).get("questions") or {}
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
         snap_qs = {}
 
     def _labels_for(parent):
@@ -392,10 +412,11 @@ def build_source_deck(db, *, session_id, class_name, reports_dir, data_root,
     for cid, preview in _stem_previews(cards, bank_path, data_root, bank_cache=bank_cache).items():
         contents[cid]["stem_html"] = preview["stem_html"]
         contents[cid]["assets"].update(preview["assets"])
-    deck = {"view": "chapter", "views": None, "cards": cards,
+    deck = {"view": "themes", "views": None, "cards": cards,
             "card_order": order, "data_level": None, "has_bank_previews": True, "classroom": opening}
     deck["views"] = _views(cards, order, totals)
     deck["data_level"] = _data_level(cards, data, diagnosis, results["option_state"])
+    snapshot_stage(deck, contents)
     return meta, deck, contents
 
 
@@ -437,14 +458,14 @@ def _objective_distribution(item, page, records, canonical, *, choice):
     groups = []
     for group in dist.get("groups", ()):
         answer = str(group.get("answer") or "")
-        groups.append(dict(answer=answer, answer_html=_report_inline_math(answer or "（空白）"),
-                           count=len(group.get("student_ids") or ()), blank=bool(group.get("blank")),
-                           matches_answer=bool(group.get("matches_answer")),
-                           note=({"pattern": "参考诱因", "explanation": group["reference_hint"]}
-                                 if group.get("reference_hint") else old_notes.get(answer))))
+        groups.append({"answer": answer, "answer_html": _report_inline_math(answer or "（空白）"),
+                           "count": len(group.get("student_ids") or ()), "blank": bool(group.get("blank")),
+                           "matches_answer": bool(group.get("matches_answer")),
+                           "note": ({"pattern": "参考诱因", "explanation": group["reference_hint"]}
+                                 if group.get("reference_hint") else old_notes.get(answer))})
     option = (normalize_option_answer(canonical) or extract_canonical_option(canonical)) if choice else ""
-    return dict(correct=correct, total=dist.get("total") or len(records), groups=groups,
-                answer_html=_report_inline_math(option) if option else item["answer_html"])
+    return {"correct": correct, "total": dist.get("total") or len(records), "groups": groups,
+                "answer_html": _report_inline_math(option) if option else item["answer_html"]}
 
 
 def _set_item_results(item, results, *, preferred_keys=None):

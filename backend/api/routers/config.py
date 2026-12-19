@@ -12,6 +12,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from backend.api.app import ApiError, ErrorResponse
+from backend.api.exam_pages import ExamPageRoute
 from backend.api.dependencies import (
     get_config_mapping_output_dir,
     get_config_source_service,
@@ -36,6 +37,7 @@ from backend.api.schemas.config import (
     ConfigSourceDuplicatesResponse,
     ConfigSourceGenerationRequest,
     ConfigSourceResponse,
+    ConfigWorkspaceResponse,
     SessionConfigRequest,
     SessionConfigResponse,
 )
@@ -112,7 +114,7 @@ from path_manager import resolve_stored_file_path
 
 LOGGER = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api", tags=["config"])
+router = APIRouter(prefix="/api", tags=["config"], route_class=ExamPageRoute)
 
 CONFIG_GENERATION_ERROR_RESPONSES = {
     404: {"model": ErrorResponse, "description": "Session not found"},
@@ -685,7 +687,7 @@ def get_config_editor(
         if draft_job_id is not None:
             _, draft = _load_scoring_draft(session, draft_job_id, manager, upload_config_dir)
             return editor_response(draft)
-        current = load_editor_config(db, session_id)
+        current = load_editor_config(db, session_id, session=session)
         body = editor_response(current, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path)
         if evidence_operation_id is not None:
             body["evidence_save"] = evidence_editor_save_status(
@@ -979,6 +981,19 @@ def get_latest_config_generation_job(
     manager: JobManager = Depends(get_job_manager),
 ) -> JobResponse:
     _require_active_session(db, session_id)
+    job = _latest_config_job(session_id, source_id, source_revision, generation_mode, manager)
+    if job is None:
+        raise ApiError(
+            404,
+            "config_generation_job_not_found",
+            "Config generation job not found",
+        )
+    return job
+
+
+def _latest_config_job(
+    session_id: int, source_id: str, source_revision: str, generation_mode: str, manager: JobManager,
+) -> JobResponse | None:
     job = manager.store.find_latest_config_generation_job(
         session_id=session_id,
         source_id=source_id,
@@ -987,14 +1002,44 @@ def get_latest_config_generation_job(
         modes=frozenset({"generate", "retry", "regenerate_questions"}),
     )
     if job is None:
-        raise ApiError(
-            404,
-            "config_generation_job_not_found",
-            "Config generation job not found",
-        )
+        return None
     response = _job_response(job)
     response.result = exam_classification_result(job, manager.store)
     return response
+
+
+@router.get("/sessions/{session_id}/config/workspace", response_model=ConfigWorkspaceResponse,
+            response_model_exclude_unset=True)
+def get_config_workspace(
+    session_id: int,
+    response: Response,
+    db: GradingRepositoryAccess = Depends(get_grading_db),
+    source_service: ConfigSourceService = Depends(get_config_source_service),
+    manager: JobManager = Depends(get_job_manager),
+    upload_config_dir: Path = Depends(get_upload_config_dir),
+    bank_db_path: Path = Depends(get_question_bank_db_path),
+) -> dict[str, Any]:
+    """一次取得当前原卷、对应的生成任务及其发布后的评分依据。"""
+    response.headers["Cache-Control"] = "no-store"
+    _require_active_session(db, session_id)
+    try:
+        source = source_service.load_active_public(session_id=session_id)
+    except (ConfigSourceChangedError, ConfigSourceNotFoundError):
+        # 新建和旧版手工配置的考试可以没有当前原卷。
+        source = None
+    except ConfigSourceError as exc:
+        raise _source_api_error(exc) from None
+    latest = None
+    if source:
+        # 原卷接口会补齐预览默认字段，编辑器则保留未设置与空值的区别。
+        source = ConfigSourceResponse.model_validate(source).model_dump()
+        latest = _latest_config_job(session_id, source["source_id"], source["source_revision"], "batched", manager)
+    # 必须后读配置，避免把任务完成前的版本标为已发布。保存结果待核对时仍走独立接口。
+    editor = get_config_editor(
+        session_id, evidence_operation_id=None, draft_job_id=None, manager=manager,
+        db=db, upload_config_dir=upload_config_dir, bank_db_path=bank_db_path,
+    )
+    return {"source": source, "latest_job": latest, "editor": editor}
 
 
 def _config_generation_draft_has_questions(draft: Any) -> bool:

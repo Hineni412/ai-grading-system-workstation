@@ -240,7 +240,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
       </StatePanel>
       <div v-else class="diagnosis-layout">
         <nav ref="nav" class="diagnosis-nav" aria-label="选择学生与题目">
-          <button v-for="row in rows" :key="`${row.student_id}-${row.question_id}`" type="button"
+          <button class="app-choice-mark" v-for="row in rows" :key="`${row.student_id}-${row.question_id}`" type="button"
             :aria-current="selected === row ? 'true' : undefined" :disabled="busy || savedAwaitingReload" @click="select(row)">
             {{ formatClassName(row.class_name) }} {{ row.student_name }} · 第 {{ row.question_id.replace(/^Q/, '') }} 题
             <small>{{ states[row.state] ?? row.state }}{{ row.usable ? '' : ' · 暂不用于学情' }}<strong v-if="selected === row ? dirty : edits.has(rowKey(row))"> · 未保存</strong></small>
@@ -267,7 +267,7 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
                 <img :key="`${selected.source[imagePage]!.id}-${retryImageKey}`" @error="imageFailed = true"
                   :width="selected.source[imagePage]!.width" :height="selected.source[imagePage]!.height"
                   :src="`/api/sessions/${sessionId}/score-import/cards/${selected.source[imagePage]!.id}/image`" alt="本题学生原卷，可用缩放检查笔迹">
-                <svg v-if="activeBox" :viewBox="`0 0 ${selected.source[imagePage]!.width} ${selected.source[imagePage]!.height}`" aria-hidden="true"><rect :x="activeBox[0]" :y="activeBox[1]" :width="activeBox[2]! - activeBox[0]!" :height="activeBox[3]! - activeBox[1]!" fill="none" stroke="var(--color-warning)" stroke-width="3" /></svg>
+                <svg v-if="activeBox" :viewBox="`0 0 ${selected.source[imagePage]!.width} ${selected.source[imagePage]!.height}`" aria-hidden="true"><rect :x="activeBox[0]" :y="activeBox[1]" :width="activeBox[2]! - activeBox[0]!" :height="activeBox[3]! - activeBox[1]!" fill="none" stroke="var(--color-warning-mark)" stroke-width="3" /></svg>
               </div></div>
             </div>
             <StatePanel v-else role="group" kind="empty" title="本题没有可查看的原卷" description="可到答题卡页面查看上传和关联情况。" compact />
@@ -319,9 +319,9 @@ watch(() => props.sessionId, () => { offset.value = 0; void run(load) }, { immed
 .diagnosis-nav { max-height: max(18rem, 100dvh - 17rem); overflow: auto; }
 .diagnosis-nav button { display: block; width: 100%; padding: var(--space-3); text-align: left; border-bottom: 1px solid var(--color-border-default); }
 .diagnosis-nav button:hover { background: var(--color-bg-subtle); }
-.diagnosis-nav button[aria-current=true] { background: var(--color-bg-surface); font-weight: var(--font-weight-semibold); box-shadow: inset 3px 0 var(--color-accent); }
+.diagnosis-nav button[aria-current=true] { background: var(--color-bg-selected); font-weight: var(--font-weight-semibold); }
 .diagnosis-nav small { display: block; margin-top: var(--space-1); color: var(--color-text-secondary); }
-.diagnosis-nav strong { color: var(--color-warning); }
+.diagnosis-nav strong { color: var(--color-warning-mark); }
 .diagnosis-columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr); gap: var(--space-4); }
 .diagnosis-image-scroll, .diagnosis-editor { overflow: auto; max-height: max(14rem, 100dvh - 24rem); background: var(--color-bg-surface); }
 .diagnosis-editor { max-height: max(17rem, 100dvh - 21rem); padding: 0 var(--space-3); }

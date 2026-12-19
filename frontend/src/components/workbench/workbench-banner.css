@@ -81,11 +81,8 @@ footer .app-button[data-variant=ghost] { color:var(--ink); }
 .plot button:focus-visible { outline-offset:-2px; }
 .histogram b { color:var(--yz-banner-count); font-size:13px; line-height:16px; }
 .histogram .plot span { line-height:17px; }
-.plot [data-band=low] { --bar:#a698df; }
-.plot [data-band=watch] { --bar:#9485ec; }
-.plot [data-band=pass] { --bar:#756bdf; }
-.plot [data-band=good] { --bar:#5147c8; }
-.plot [data-band=excellent] { --bar:#20a799; }
+.histogram .plot [data-band] i { background:var(--yz-band-fill); }
+.histogram .plot [data-band] b { color:var(--yz-band-ink); }
 .rates .plot {
   overflow:auto hidden; padding-bottom:18px;
   background:linear-gradient(#6279a244 1px,transparent 1px) 0 100% / 100% 18px no-repeat;

@@ -26,6 +26,7 @@ import {
 } from '../../api/training'
 import { isEntranceQuestion, questionBankApi, skillLeafLabel, type QuestionBankListItem } from '../../api/question-bank'
 import QuestionContentRenderer from '../question-bank/QuestionContentRenderer.vue'
+import QuestionAnswerPreview from '../question-bank/QuestionAnswerPreview.vue'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { difficultyLevel, vContentChange } from '../../lib/utils'
 import { moveInList } from '../../features/training/list-navigation'
@@ -698,6 +699,7 @@ function stageLabel(stage: TrainingStage): string {
 }
 
 function itemLabel(item: PersonalizedRecommendationItem): string {
+  if (item.match_label === '同小节同知识点') return item.match_label
   if (item.practice_purpose === 'new') return '新练习'
   if (item.practice_purpose === 'consolidation') return '巩固练习'
   if (item.practice_role === 'type_practice') return '同题型练习'
@@ -809,6 +811,7 @@ const previewQuestionId = ref<number | null>(null)
 const previewTitle = ref('')
 
 function reviewReason(item: PersonalizedRecommendationItem, hasEvidence: boolean, keySteps: string): string {
+  if (item.match_label === '同小节同知识点') return '原题型只有一道题，练习共同知识点，作答不计入原题型的掌握度。'
   if (item.practice_purpose === 'new') {
     return item.target.diagnostic_check === true
       ? '用短题确认原卷的失分环节。'
@@ -967,8 +970,8 @@ function instancesForStudent(studentId: string): PersonalizedPaperInstance[] {
     .sort((left, right) => right.series_version - left.series_version)
 }
 
-const handoutFormat = ref<'pdf' | 'docx'>('pdf')
-watch(() => draft.value?.draft_id, () => { handoutFormat.value = 'pdf' })
+const handoutFormat = ref<'pdf' | 'docx'>('docx')
+watch(() => draft.value?.draft_id, () => { handoutFormat.value = 'docx' })
 const handoutCount = computed(() => {
   const students = draft.value?.students ?? []
   return effectivePaperMode.value === 'shared' ? Number(Boolean(students[0]?.items.length))
@@ -1335,7 +1338,7 @@ async function editItem(
             <nav class="personalized-student-list" :aria-label="effectivePaperMode === 'shared' ? '同卷学生列表' : '一人一卷学生列表'">
               <header><strong>{{ effectivePaperMode === 'shared' ? '共同练习学生' : '学生草稿' }}</strong><span>{{ draft.students.length }} 人</span></header>
               <div class="review-scroll" @keydown="moveInList($event, 'button[aria-pressed]')">
-                <button v-for="student in draft.students" :key="student.student_id" type="button"
+                <button class="app-choice-mark" v-for="student in draft.students" :key="student.student_id" type="button"
                   :tabindex="selectedDraftStudent.student_id === student.student_id ? 0 : -1"
                   :aria-pressed="selectedDraftStudent.student_id === student.student_id" @click="selectedDraftStudentId = student.student_id">
                   <strong>{{ student.student_name || student.student_code || student.student_id }}</strong>
@@ -1352,7 +1355,7 @@ async function editItem(
                   <li v-if="item.knowledge_section && (index === 0 || reviewItems[index - 1]?.knowledge_section?.title !== item.knowledge_section.title)"
                     class="review-directory__section">{{ skillLeafLabel(item.knowledge_section.title) }}</li>
                   <li>
-                    <button type="button" :aria-pressed="currentReviewItem?.item_id === item.item_id"
+                    <button class="app-choice-mark" type="button" :aria-pressed="currentReviewItem?.item_id === item.item_id"
                       :tabindex="currentReviewItem?.item_id === item.item_id ? 0 : -1" @click="showReviewItem(item)">
                       <span class="review-directory__number">{{ item.item_order }}</span>
                       <span class="review-directory__label">
@@ -1383,24 +1386,40 @@ async function editItem(
                       class="personalized-section-heading">{{ skillLeafLabel(item.knowledge_section.title) }}</li>
                     <li class="personalized-match" :data-review-item="item.item_id"
                       :class="{ 'entrance-question-card': isEntranceQuestion(item.exam_reference) }">
-                      <div class="personalized-match__material" :tabindex="reviewLayout === 'directory' ? 0 : undefined">
-                        <div class="personalized-match__head">
+                      <header class="personalized-match__head question-heading">
+                          <strong class="question-number">第 {{ item.item_order }} 题</strong>
                           <span v-if="isEntranceQuestion(item.exam_reference)" class="entrance-question-source">中考真题</span>
-                          <strong>第 {{ item.item_order }} 题</strong>
                           <span class="personalized-stage-badge" :class="`is-${item.stage}`">{{ itemLabel(item) }}</span>
                           <StatusBadge v-if="item.locked" tone="success" label="已锁定" />
-                          <span v-if="keySteps" class="key-step-match-tag">对应卡点 · {{ keySteps }}</span>
-                          <StatusBadge v-if="item.repeated_stall" tone="danger" label="反复卡点 · 建议面批" />
-                          <span v-if="item.mastery_level_label" class="review-water-level">{{ item.mastery_level_label }}</span>
-                          <span v-if="estimatedTimeLabel(item.estimated_minutes)">{{ estimatedTimeLabel(item.estimated_minutes) }}</span>
-                          <span class="personalized-match__difficulty">难度 {{ item.difficulty }} · {{ item.criterion_point_count }} 个判定点</span>
-                        </div>
-                        <p class="personalized-skill-note">{{ skillLeafLabel(item.primary_skill_name || item.matched_name) }}</p>
+                          <span class="question-meta">难度 {{ item.difficulty ?? '待定' }} · {{ item.criterion_point_count }} 个判定点</span>
+                          <div class="question-actions">
+                            <QuestionAnswerPreview caption="答案" :title="`第 ${item.item_order} 题`"
+                              :load-question="signal => questionBankApi.getAnswerPreview(item.question_id, signal)" />
+                            <AppButton size="small" aria-haspopup="dialog" variant="preview"
+                              @click="openPreview(item.question_id, `第 ${item.item_order} 题预览`)">预览</AppButton>
+                            <template v-if="effectivePaperMode !== 'shared'">
+                              <AppButton size="small" variant="ghost" :disabled="state === 'editing' || discardingDraft"
+                                @click="editItem(selectedDraftStudent.student_id, item, item.locked ? 'unlock' : 'lock')">{{ item.locked ? '解锁' : '锁定' }}</AppButton>
+                              <AppButton size="small" variant="ghost" aria-haspopup="dialog" :disabled="item.locked || state === 'editing' || discardingDraft"
+                                @click="requestItemEdit(selectedDraftStudent.student_id, item, 'replace', $event)">替换</AppButton>
+                              <AppButton size="small" class="is-danger" variant="ghost" aria-haspopup="dialog" :disabled="item.locked || state === 'editing' || discardingDraft"
+                                @click="requestItemEdit(selectedDraftStudent.student_id, item, 'exclude', $event)">排除</AppButton>
+                            </template>
+                          </div>
+                      </header>
+                      <div class="personalized-match__material question-reading" :tabindex="reviewLayout === 'directory' ? 0 : undefined">
                         <ExamReferenceBadge :assessment="item.exam_reference" />
                         <QuestionContentRenderer class="personalized-match__stem"
                           :blocks="questionSources.get(item.question_id)?.rich_content?.question_blocks"
                           :fallback="questionSources.get(item.question_id)?.question_text || item.question_text"
                           empty-label="草稿中暂无题干，请预览原题。" image-alt="题目配图" fallback-tables />
+                        <div class="question-heading question-meta">
+                          <span class="personalized-stage-badge">{{ skillLeafLabel(item.primary_skill_name || item.matched_name) }}</span>
+                          <span v-if="keySteps" class="key-step-match-tag">对应卡点 · {{ keySteps }}</span>
+                          <StatusBadge v-if="item.repeated_stall" tone="danger" label="反复卡点 · 建议面批" />
+                          <span v-if="item.mastery_level_label" class="review-water-level">{{ item.mastery_level_label }}</span>
+                          <span v-if="estimatedTimeLabel(item.estimated_minutes)">{{ estimatedTimeLabel(item.estimated_minutes) }}</span>
+                        </div>
                         <details class="personalized-match__evidence">
                           <summary>推荐理由</summary>
                           <div class="personalized-evidence-body">
@@ -1441,18 +1460,8 @@ async function editItem(
                           </div>
                         </details>
                       </div>
-                      <footer class="personalized-item-actions">
-                        <AppButton size="small" aria-haspopup="dialog" variant="preview"
-                          @click="openPreview(item.question_id, `第 ${item.item_order} 题预览`)">预览</AppButton>
-                        <template v-if="effectivePaperMode !== 'shared'">
-                          <AppButton size="small" variant="ghost" :disabled="state === 'editing' || discardingDraft"
-                            @click="editItem(selectedDraftStudent.student_id, item, item.locked ? 'unlock' : 'lock')">{{ item.locked ? '解锁' : '锁定' }}</AppButton>
-                          <AppButton size="small" variant="ghost" aria-haspopup="dialog" :disabled="item.locked || state === 'editing' || discardingDraft"
-                            @click="requestItemEdit(selectedDraftStudent.student_id, item, 'replace', $event)">替换</AppButton>
-                          <AppButton size="small" class="is-danger" variant="ghost" aria-haspopup="dialog" :disabled="item.locked || state === 'editing' || discardingDraft"
-                            @click="requestItemEdit(selectedDraftStudent.student_id, item, 'exclude', $event)">排除</AppButton>
-                        </template>
-                        <div v-if="reviewLayout === 'directory'" class="review-reader__steps">
+                      <footer v-if="reviewLayout === 'directory'" class="personalized-item-actions">
+                        <div class="review-reader__steps">
                           <AppButton size="small" variant="secondary" :disabled="reviewPosition <= 0" @click="moveReview(-1)">上一题</AppButton>
                           <AppButton size="small" variant="secondary" :disabled="reviewPosition >= reviewItems.length - 1" @click="moveReview(1)">下一题</AppButton>
                         </div>
@@ -1518,10 +1527,10 @@ async function editItem(
             <div class="print-format">
               <span>文件格式</span>
               <div class="app-segmented" role="group" aria-label="讲义格式">
-                <button type="button" :disabled="handoutActive || Boolean(paperBusy)" :aria-pressed="handoutFormat === 'pdf'"
-                  @click="handoutFormat = 'pdf'">PDF · 直接打印</button>
                 <button type="button" :disabled="handoutActive || Boolean(paperBusy)" :aria-pressed="handoutFormat === 'docx'"
                   @click="handoutFormat = 'docx'">Word · 可编辑</button>
+                <button type="button" :disabled="handoutActive || Boolean(paperBusy)" :aria-pressed="handoutFormat === 'pdf'"
+                  @click="handoutFormat = 'pdf'">PDF · 直接打印</button>
               </div>
               <p>题目在前，答案和解析在后。</p>
             </div>
@@ -1755,7 +1764,7 @@ async function editItem(
 }
 .personalized-student-list button:hover, .review-directory button:hover { background: var(--color-bg-subtle); }
 .personalized-student-list button[aria-pressed="true"], .review-directory button[aria-pressed="true"] {
-  box-shadow: inset 3px 0 var(--color-accent);
+  color: var(--color-accent-hover);
   background: var(--color-bg-selected);
 }
 .personalized-student-list button:focus-visible, .review-directory button:focus-visible, .review-reader__body:focus-visible,
@@ -1778,11 +1787,9 @@ async function editItem(
 .is-directory .personalized-match-list, .is-directory .personalized-match { display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .is-directory .personalized-match__material { flex: 1; min-height: 0; overflow: auto; }
 .is-continuous .personalized-match { border-bottom: 1px solid var(--color-border-subtle); }
-.personalized-match__material { padding: var(--space-3) var(--space-4); min-width: 0; }
-.personalized-match__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); font-size: var(--font-size-dense); }
-.personalized-match__head > strong { font-size: var(--font-size-h3); }
-.personalized-match__head > span:not(.personalized-stage-badge, .entrance-question-source, .key-step-match-tag) { color: var(--color-text-secondary); }
-.personalized-match__difficulty { margin-left: auto; font-size: var(--font-size-caption); }
+.personalized-match__material { padding: 0 var(--space-4) var(--space-3); min-width: 0; }
+.personalized-match__head { flex: none; padding: var(--space-3) var(--space-4) var(--space-1); }
+.is-continuous .personalized-match__head .question-number { color: var(--color-accent); }
 .key-step-match-tag {
   min-width: 0;
   padding: 2px var(--space-2);
@@ -1814,6 +1821,7 @@ async function editItem(
 }
 .personalized-match__evidence summary {
   width: fit-content;
+  margin-inline-start: auto;
   padding-block: var(--space-2);
   color: var(--color-accent);
   cursor: pointer;

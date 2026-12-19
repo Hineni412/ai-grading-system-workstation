@@ -63,13 +63,13 @@ function color(row: Row, key: 'midterm'|'final') {
     </div>
     <div class="ce-atlas-grid">
       <div v-for="(part,i) in halves" :key="i">
-        <div class="ce-heat-row ce-labels">
+        <div class="ce-heat-row ce-labels app-choice-heading">
           <button type="button" @click="sort('book')">小节</button>
           <button type="button" @click="sort('midterm')">期中</button><button type="button" @click="sort('final')">期末</button>
           <button type="button" @click="sort('delta')">变化</button><span>主考题</span>
           <button type="button" @click="sort('priority')">优先讲</button>
         </div>
-        <button v-for="(row,j) in part" :key="row.s.id" type="button" class="ce-row ce-heat-row"
+        <button v-for="(row,j) in part" :key="row.s.id" type="button" class="ce-row ce-heat-row app-choice-mark"
           :class="{selected:row.s.id===selected?.id, split:order==='book' && j && part[j-1]?.chapter!==row.chapter}"
           :title="row.chapter.label+' · '+row.s.label+'\n'+(row.s.main_count ? coverageHint(row.s) : '暂无主考题')"
           @click="$emit('select',row.s)">

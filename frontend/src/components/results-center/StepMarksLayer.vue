@@ -175,10 +175,10 @@ const detail = computed(() => {
 <style scoped>
 .smp-layer { position: absolute; inset: 0; pointer-events: none; }
 .smp-labels { position: absolute; top: 50%; left: 50%; pointer-events: none; }
-.smp-box, .smp-tag { --mark-ink: #b63323; pointer-events: auto; cursor: pointer; }
-[data-tone="success"] { --mark-ink: #18744e; }
-[data-tone="warning"] { --mark-ink: #905400; }
-[data-tone="blank"] { --mark-ink: #576377; }
+.smp-box, .smp-tag { --mark-ink: var(--color-danger-ink); pointer-events: auto; cursor: pointer; }
+[data-tone="success"] { --mark-ink: var(--color-success-ink); }
+[data-tone="warning"] { --mark-ink: var(--color-warning-active); }
+[data-tone="blank"] { --mark-ink: var(--color-text-secondary); }
 .smp-box[data-tone="blank"] { border-style: dashed; }
 .smp-box.is-dim { opacity: .45; }
 .smp-box.is-active { outline: 1px solid var(--mark-ink); background: color-mix(in srgb, var(--mark-ink) 4%, transparent); }
@@ -198,6 +198,7 @@ const detail = computed(() => {
   text-align: left;
   white-space: nowrap;
 }
+.smp-tag[data-tone="warning"] { color: var(--color-warning); background: var(--color-warning-subtle); }
 .smp-tag span { display: block; text-overflow: ellipsis; overflow: hidden; }
 .smp-tag.is-inline { position: absolute; }
 .smp-tag.is-active { border-color: currentColor; box-shadow: 0 0 0 1px currentColor; }

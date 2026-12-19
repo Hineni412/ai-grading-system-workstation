@@ -102,6 +102,8 @@ export interface QuestionRepairPreview {
   junior_type_candidate_count?: number
   pool_review_job_id?: number | null
   classification_review_count?: number
+  classification_review_jobs?: import('./question-bank-classification').ClassificationReviewJob[]
+  type_review_jobs?: import('./question-bank-classification').TypeReviewJob[]
   pool_fingerprint?: string
   todo_counts?: Record<'ai' | 'criteria' | 'source' | 'no_link' | 'pool', number>
   repair_step_counts?: Record<'analysis' | 'types' | 'types_junior' | 'knowledge_points' | 'skills' | 'attributes', number>
@@ -140,7 +142,14 @@ export function repairRequestPlan(items: QuestionRepairPreview['items']): Analys
   return analysisRequestPlan(analysis.size, links.size, linkRequests)
 }
 export function analysisIntakeCostNote(plan: AnalysisRequestPlan): string {
-  return `本次最多发送 ${plan.request_limit} 次请求：题目分析不超过 ${plan.analysis_requests} 次，定向修复不超过 ${plan.repair_requests} 次，补关联不超过 ${plan.link_requests} 次，六册缺项补打不超过 ${plan.classification_requests ?? 0} 次。六册仅补缺失字段，明确无匹配才进入分类储备。按服务商计费，结果未知时不会自动重发。`
+  const limits = [
+    plan.analysis_requests && `题目分析 ${plan.analysis_requests} 次`,
+    plan.repair_requests && `定向修复 ${plan.repair_requests} 次`,
+    plan.link_requests && `关联知识点 ${plan.link_requests} 次`,
+    plan.classification_requests && `六册核对 ${plan.classification_requests} 次`,
+  ].filter(Boolean)
+  if (!limits.length) return '本次无需发送模型请求。'
+  return `本次最多发送 ${plan.request_limit} 次请求（${limits.join('，')}）。六册核对后仍未匹配的题型会自动归入词表。按服务商计费，结果未知时不会自动重发。`
 }
 
 function decodeRepairPreview(value: unknown): QuestionRepairPreview {
@@ -173,6 +182,11 @@ function decodeRepairPreview(value: unknown): QuestionRepairPreview {
       || (value.model_name !== undefined && value.model_name !== null && typeof value.model_name !== 'string')
       || (value.pool_review_job_id !== undefined && value.pool_review_job_id !== null
         && !isPositiveInteger(value.pool_review_job_id))
+      || (value.classification_review_jobs !== undefined && (!Array.isArray(value.classification_review_jobs)
+        || !value.classification_review_jobs.every(row => isRecord(row) && isPositiveInteger(row.job_id)
+          && typeof row.label === 'string' && typeof row.field === 'string')))
+      || (value.type_review_jobs !== undefined && (!Array.isArray(value.type_review_jobs)
+        || !value.type_review_jobs.every(row => isRecord(row) && isPositiveInteger(row.job_id))))
       || (value.pool_fingerprint !== undefined && typeof value.pool_fingerprint !== 'string')) {
     throw new Error('Invalid repair preview')
   }
@@ -248,6 +262,7 @@ export type QuestionTeachingProgressChange =
   | { mode: 'release' | 'auto' }
 
 export interface QuestionBankListItem {
+  origin_type?: string
   essay_summary?: { title: string; matches: Record<string, string[]> }
   exam_reference?: ExamAssessment
   id: number
@@ -304,7 +319,7 @@ export interface QuestionBankListResponse {
 
 export interface QuestionBankQuestionRef {
   id: number
-  paper_id: number
+  paper_id: number | null
   question_number: string
 }
 
@@ -335,6 +350,7 @@ export interface QuestionBankPaper {
   textbook_version: string | null
   curriculum_volume_id: string | null
   import_status: string | null
+  import_issue_count?: number
   created_at: string
   updated_at: string
   question_count: number
@@ -640,7 +656,14 @@ export interface QuestionJobFailure {
   message: string
 }
 
+export interface GenerationTraining {
+  training_goal: string
+  distractors: { label: string; reason: string }[]
+  mastery_criteria: string[]
+}
+
 export interface QuestionBankDetail extends QuestionBankListItem {
+  generation_training?: GenerationTraining | null
   essay_parts?: EssayPart[]
   page_range: string | null
   assets: QuestionBankAssetLink[]
@@ -841,6 +864,7 @@ const QUESTION_LIST_KEYS = [
 ] as const
 
 function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  if (value.origin_type !== undefined && typeof value.origin_type !== 'string') return false
   const summary = value.essay_summary
   if (summary !== undefined && (!isRecord(summary) || typeof summary.title !== 'string'
     || !isRecord(summary.matches) || !Object.values(summary.matches).every(isStringArray))) return false
@@ -849,7 +873,7 @@ function hasExactQuestionKeys(value: Record<string, unknown>, keys: readonly str
     Array.isArray(part.tasks) && part.tasks.every(task => isRecord(task) &&
       ['kind', 'tool', 'object', 'basis'].every(key => typeof task[key] === 'string') && typeof task.grid === 'boolean' && typeof task.application === 'boolean')))) return false
   const base = Object.fromEntries(Object.entries(value).filter(([key]) =>
-    !['essay_summary', 'essay_parts', 'duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference', 'teaching_progress'].includes(key)))
+    !['origin_type', 'essay_summary', 'essay_parts', 'duplicate_of_question_id', 'duplicate_labels_reused', 'labels', 'skills', 'diagnostic_skills', 'skill_hits', 'evidence_point_count', 'duplicate_members', 'exam_frequency', 'exam_reference', 'teaching_progress'].includes(key)))
   return hasExactKeys(base, keys)
 }
 
@@ -1111,7 +1135,7 @@ function isQuestionBankQuestionRef(value: unknown): value is QuestionBankQuestio
   return isRecord(value)
     && hasExactKeys(value, QUESTION_REF_KEYS)
     && isPositiveInteger(value.id)
-    && isPositiveInteger(value.paper_id)
+    && (value.paper_id === null || isPositiveInteger(value.paper_id))
     && typeof value.question_number === 'string'
 }
 
@@ -1154,7 +1178,8 @@ export function decodeQuestionListResponse(value: unknown): QuestionBankListResp
 function isQuestionBankPaper(value: unknown): value is QuestionBankPaper {
   return (
     isRecord(value) &&
-    hasExactKeys(Object.fromEntries(Object.entries(value).filter(([key]) => !['analysis_loaded', 'skill_unlinked_question_count', 'is_exam_reference', 'can_be_exam_reference', 'is_entrance_exam', 'exam_year'].includes(key))), [
+    (value.import_issue_count === undefined || Number.isSafeInteger(value.import_issue_count)) &&
+    hasExactKeys(Object.fromEntries(Object.entries(value).filter(([key]) => !['analysis_loaded', 'import_issue_count', 'skill_unlinked_question_count', 'is_exam_reference', 'can_be_exam_reference', 'is_entrance_exam', 'exam_year'].includes(key))), [
       'id',
       'title',
       'year',
@@ -1601,17 +1626,28 @@ export function decodeQuestionSolutionEvidenceResponse(
   return value as unknown as QuestionSolutionEvidenceResponse
 }
 
+function isGenerationTraining(value: unknown): value is GenerationTraining {
+  return isRecord(value) && hasExactKeys(value, ['training_goal', 'distractors', 'mastery_criteria'])
+    && typeof value.training_goal === 'string' && !!value.training_goal.trim()
+    && Array.isArray(value.distractors) && value.distractors.every(item =>
+      isRecord(item) && hasExactKeys(item, ['label', 'reason'])
+      && typeof item.label === 'string' && /^[A-F]$/.test(item.label) && typeof item.reason === 'string')
+    && isStringArray(value.mastery_criteria) && value.mastery_criteria.length > 0
+}
+
 export function decodeQuestionDetailResponse(value: unknown): QuestionBankDetail {
   const detailKeys = [
     ...QUESTION_LIST_KEYS,
     'page_range',
     'assets',
     'previews',
+    ...(isRecord(value) && value.generation_training !== undefined ? ['generation_training'] : []),
   ]
   if (
     !isRecord(value) ||
     !(hasExactQuestionKeys(value, detailKeys)
       || hasExactQuestionKeys(value, [...detailKeys, 'error_patterns', 'wrong_option_letters', 'selectable_skills'])) ||
+    (value.generation_training != null && !isGenerationTraining(value.generation_training)) ||
     !hasQuestionBankListFields(value) ||
     !isNullableString(value.page_range) ||
     !Array.isArray(value.assets) ||
@@ -3067,6 +3103,7 @@ export const questionBankApi = {
     requestId: string,
     curriculumVolumeId?: string,
     signal?: AbortSignal,
+    options?: { answer_request_id?: string; as_paper?: boolean },
   ): Promise<JobResponse> {
     if (!isHex(requestId, 32)) throw new Error('Invalid question import request id')
     const volumeId = curriculumVolumeId?.trim()
@@ -3074,7 +3111,7 @@ export const questionBankApi = {
       `/api/question-bank/import-requests/${requestId}/jobs`,
       {
         method: 'POST',
-        body: volumeId ? { curriculum_volume_id: volumeId } : {},
+        body: { ...(volumeId ? { curriculum_volume_id: volumeId } : {}), ...options },
         decode: decodeJobResponse,
         signal,
       },

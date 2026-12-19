@@ -58,7 +58,7 @@ function closeDetails() {
       <span v-if="state === 'loading' && overview" role="status">更新中</span>
       <span v-if="compact && summary" class="workbench-meta">{{ summary }}</span>
       <div class="workbench-heading-actions">
-        <AppButton id="workbench-insight" variant="ghost" size="small" @click="$emit('open', '/knowledge-overview')">查看学情</AppButton>
+        <AppButton id="workbench-insight" variant="ghost" size="small" @click="$emit('open', '/knowledge-overview')">查看学情<ChevronRight :size="14" aria-hidden="true" /></AppButton>
         <AppButton v-if="compact && allDone" ref="toolsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'tools'"
           aria-controls="workbench-tools" @keydown.esc="closeDetails" @click="expanded = expanded === 'tools' ? null : 'tools'">更多考试工具</AppButton>
         <AppButton v-if="allDone || compact" ref="stepsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'steps'"
@@ -84,14 +84,14 @@ function closeDetails() {
           <span v-else>{{ overview.progress?.graded_papers }} 份已匹配答卷完成批改与复核</span>
         </div>
         <div v-if="!compact" class="workbench-card-acts">
-          <AppButton id="workbench-results" variant="primary" @click="$emit('open', '/results')">成绩中心</AppButton>
+          <AppButton id="workbench-results" variant="primary" @click="$emit('open', '/results')">成绩中心<ChevronRight :size="14" aria-hidden="true" /></AppButton>
           <AppButton ref="toolsToggle" variant="disclosure" size="small" :aria-expanded="expanded === 'tools'"
             aria-controls="workbench-tools" @keydown.esc="closeDetails" @click="expanded = expanded === 'tools' ? null : 'tools'">更多考试工具</AppButton>
         </div>
         <div v-if="expanded === 'tools'" id="workbench-tools" class="workbench-tools" @keydown.esc="closeDetails">
-          <AppButton id="workbench-chapters" variant="ghost" size="small" @click="$emit('open', '/question-bank?tab=exam')">章节考情</AppButton>
-          <AppButton id="workbench-evaluation" variant="ghost" size="small" @click="$emit('open', `/results?tab=paper&session=${sessionId}`)">试卷评价</AppButton>
-          <AppButton v-if="assembly" id="workbench-assembly" variant="ghost" size="small" @click="$emit('open', assembly.path)">{{ assembly.title }}</AppButton>
+          <AppButton id="workbench-chapters" variant="ghost" size="small" @click="$emit('open', '/question-bank?tab=exam')">章节考情<ChevronRight :size="14" aria-hidden="true" /></AppButton>
+          <AppButton id="workbench-evaluation" variant="ghost" size="small" @click="$emit('open', `/results?tab=paper&session=${sessionId}`)">试卷评价<ChevronRight :size="14" aria-hidden="true" /></AppButton>
+          <AppButton v-if="assembly" id="workbench-assembly" variant="ghost" size="small" @click="$emit('open', assembly.path)">{{ assembly.title }}<ChevronRight :size="14" aria-hidden="true" /></AppButton>
         </div>
       </template>
       <StatePanel v-if="readinessLoading && !allDone" kind="loading" title="正在读取考试配置" compact />
@@ -106,7 +106,7 @@ function closeDetails() {
           <p>不计入缺考或无有效成绩的学生。</p>
         </AppHelpTooltip>
         <AppButton id="workbench-reports" variant="ghost" size="small"
-          @click="$emit('open', reports.path)">{{ reports.action }}</AppButton>
+          @click="$emit('open', reports.path)">{{ reports.action }}<ChevronRight :size="14" aria-hidden="true" /></AppButton>
       </div>
       <WorkbenchReadIssue v-else-if="!imported && overview.personal_reports === null && state === 'ready'"
         message="个人报告状态暂时无法读取" retry-label="重试读取个人报告状态" @retry="$emit('retry')" />

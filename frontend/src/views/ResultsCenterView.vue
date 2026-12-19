@@ -30,6 +30,8 @@ import { causeLocation, sharesClass, type CauseLink } from '../components/result
 import StudentPaperPanel from '../components/results-center/StudentPaperPanel.vue'
 import { invalidateStudentPaperData, scoreStatusLabel } from '../components/results-center/student-paper'
 import {
+  bandOfRate,
+  OVERVIEW_BANDS,
   combinedMemberMap,
   formatScore,
   groupScoreOf,
@@ -195,6 +197,10 @@ const analysisInitialClass = computed(() => (
 const lessonClassName = computed(() => stringQuery(route.query.class) ?? '')
 const lessonClassNames = computed(() => classOptions.value.filter((name) => name !== ''))
 const lessonFocusQuestion = computed(() => stringQuery(route.query.question))
+const lessonPriorities = computed(() => {
+  const ids = route.query.priority
+  return (Array.isArray(ids) ? ids : [ids]).filter((id): id is string => typeof id === 'string' && !!id)
+})
 // 总览范围与诊断页共用 class 参数：从诊断返回时总览保持同一班级。
 const overviewScope = computed(() => stringQuery(route.query.class))
 const causeLink = computed(() => causeLocation(route.query))
@@ -232,7 +238,14 @@ const studentsInClass = computed(() => (results.value?.students ?? []).filter(
   (student) => selectedClass.value === null || (student.class_name ?? '') === selectedClass.value,
 ))
 
-const searchableStudents = computed(() => studentsInClass.value.filter(student => matchesFilter(student, activeFilter.value)))
+const totalBand = computed(() => activeTab.value === 'details'
+  ? OVERVIEW_BANDS.find(band => band.id === route.query.band) : undefined)
+const searchableStudents = computed(() => studentsInClass.value.filter(student => {
+  if (!matchesFilter(student, activeFilter.value)) return false
+  if (!totalBand.value) return true
+  const rate = studentRate(student)
+  return isCompleteStudent(student) && rate !== null && bandOfRate(rate) === totalBand.value.id
+}))
 const inspection = reactive(initialInspection())
 const inspectionQuestions = computed(() => (results.value?.questions ?? []).filter(q => !combinedMemberOf.value.has(q.question_id)))
 const inspectedQuestion = computed(() => inspectionQuestions.value.find(q => q.question_id === inspection.question)
@@ -316,7 +329,7 @@ const inspectedItem = computed(() => {
   return inspectedStats.value?.entries.get(student.student_id)?.item ?? itemFor(student, question.question_id)
     ?? student.items.find(i => combinedGroups.value.get(question.question_id)?.has(i.question_id))
 })
-const inspectionLabel = computed(() => hasSearch.value || activeFilter.value !== 'all'
+const inspectionLabel = computed(() => hasSearch.value || totalBand.value || activeFilter.value !== 'all'
   ? '筛选范围' : selectedClass.value === null ? '全部班级' : formatClassName(selectedClass.value))
 const pointer = ref<{ student?: number; question?: string }>({})
 const markedQuestion = computed(() => pointer.value.question ?? (inspection.open ? inspectedQuestion.value?.question_id : undefined))
@@ -392,7 +405,7 @@ function inspectPaper(event: MouseEvent) {
 function inspectReport(event: MouseEvent) {
   if (inspectedStudent.value) openStudentDrawer(inspectedStudent.value, event, inspectedItem.value?.review_item_id, 'report')
 }
-watch([selectedClass, search, activeFilter], () => {
+watch([selectedClass, search, activeFilter, totalBand], () => {
   if (pendingRestoration) return
   inspection.band = null
   inspection.student = null
@@ -630,12 +643,14 @@ watch(
     }
     finishViewRestoration()
     const saved = resultsStore.viewState
-    pendingRestoration = saved?.sessionId === sessionId && saved.fullPath === route.fullPath ? saved : null
+    pendingRestoration = saved?.sessionId === sessionId && saved.fullPath === route.fullPath
+      && (router.options.history.state.back !== '/workbench' || router.options.history.state.forward) ? saved : null
     Object.assign(inspection, pendingRestoration?.inspection ?? initialInspection())
     search.value = { text: pendingRestoration?.searchQuery ?? '', studentId: pendingRestoration?.searchStudentId ?? null }
     selectedClass.value = pendingRestoration?.selectedClass ?? null
     matrixSort.value = pendingRestoration
       ? { ...pendingRestoration.matrixSort }
+      : totalBand.value ? { key: 'total', direction: 'descending', questionId: null }
       : { key: 'student', direction: 'ascending', questionId: null }
     if (sessionId === null) {
       resultsStore.reset()
@@ -718,6 +733,13 @@ onBeforeRouteLeave((to) => {
 onMounted(() => { void restoreViewPosition() })
 onBeforeUnmount(finishViewRestoration)
 watch(results, () => { void restoreViewPosition() }, { flush: 'post' })
+
+// 合并给分没有独立的小问诊断，打开明细里对应的合并列。
+watch([matrixScroller, () => route.query.question], ([el, question]) => {
+  if (!el || pendingRestoration || typeof question !== 'string' || !combinedGroups.value.has(question)) return
+  inspection.open = true
+  inspectQuestion(question)
+}, { flush: 'post' })
 
 // 总览「看名单」直达：按总分升序排，覆盖默认排序但不覆盖视图恢复。
 watch(
@@ -813,6 +835,7 @@ function selectDetailFilter(filter: DetailFilter): void {
     query: {
       tab: 'details',
       ...selectedSessionQuery(),
+      band: totalBand.value?.id,
       ...(next === 'all' ? {} : { filter: next }),
     },
   })
@@ -821,7 +844,9 @@ function selectDetailFilter(filter: DetailFilter): void {
 function resetDetailFilters() {
   inspection.band = null
   search.value = emptyStudentSearch
-  if (activeFilter.value !== 'all') selectDetailFilter('all')
+  if (activeFilter.value !== 'all' || totalBand.value) {
+    void router.replace({ query: { ...route.query, filter: undefined, band: undefined } })
+  }
   void nextTick(() => resultsPage.value?.querySelector<HTMLInputElement>('.results-filter-bar__search input')?.focus())
 }
 
@@ -1282,6 +1307,7 @@ function restoreDrawerFocus(event: Event) {
         :class-name="lessonClassName"
         :class-names="lessonClassNames"
         :focus-question="lessonFocusQuestion"
+        :focus-questions="lessonPriorities"
         @change-class="changeSharedClass"
       />
     </template>
@@ -1408,6 +1434,10 @@ function restoreDrawerFocus(event: Event) {
             </Transition>
 
             <div class="results-filter-bar" aria-label="学生成绩筛选">
+              <button v-if="totalBand" type="button" class="is-active"
+                :aria-label="'取消分数段筛选：' + totalBand.label" @click="router.replace({ query: { ...route.query, band: undefined } })">
+                {{ totalBand.label }} {{ totalBand.range }} ×
+              </button>
               <AppClassFilter v-model="selectedClass" :classes="classOptions" aria-label="成绩明细班级" />
               <StudentSearchInput
                 v-model="search"
@@ -1579,7 +1609,7 @@ function restoreDrawerFocus(event: Event) {
             :title="activeFilter === 'reports' && personalStateError ? '暂时无法按报告状态筛选' : '没有符合当前筛选条件的学生'"
             :description="selectedClass !== null ? `当前范围为${formatClassName(selectedClass)}` : undefined">
             <template #actions>
-              <AppButton v-if="hasSearch || activeFilter !== 'all'" size="small" @click="resetDetailFilters">清除搜索和状态筛选</AppButton>
+              <AppButton v-if="hasSearch || totalBand || activeFilter !== 'all'" size="small" @click="resetDetailFilters">清除搜索和筛选</AppButton>
               <AppButton v-if="selectedClass !== null" size="small" @click="selectedClass = null">查看全部班级</AppButton>
             </template>
           </StatePanel>

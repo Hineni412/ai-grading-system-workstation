@@ -14,6 +14,7 @@ from typing import Any
 
 from backend.config_generation.contract import iter_effective_rubric_item_refs
 from backend.config_generation.score_policy import OBJECTIVE_TYPES
+from backend.scan_grading.operation_evidence import operation_supported
 from integration.data_generation import (
     file_state,
     grading_read_token,
@@ -31,6 +32,9 @@ from question_bank.solution_evidence.evidence_snapshot import (
     snapshot_path,
 )
 from question_bank.stored_json import load_stored_json
+from question_bank.taxonomy.linked_operations import (
+    FORMULA, RATIONALIZE, SPECIFIC_FORMULAS, TOTAL, observed_work,
+)
 
 STEP_STATE_LABELS = {
     "independent": "独立失分", "carried": "受前一步影响", "met": "已完成",
@@ -120,9 +124,34 @@ def _resolved_skill_keys(links, active_sk: set[str], replacements: dict[str, str
     return []
 
 
+def _observed_targets(targets, anchored, record, status):
+    """合问中的参考方法和汇总分不能单独证明学生用了该方法或在此失误。"""
+    ink = str(record.get("student_evidence") or "")
+    checks = {c.get("stable_key"): c.get("state") for c in record.get("operation_checks") or ()
+              if isinstance(c, Mapping)}
+    keep = []
+    for target in targets:
+        key = target["key"]
+        if key == FORMULA and SPECIFIC_FORMULAS.intersection(checks):
+            continue
+        if not operation_supported(key, status, ink):
+            continue
+        if key in anchored:
+            if not observed_work(key, ink):
+                continue
+            if key in {RATIONALIZE, TOTAL} and checks.get(key) != status:
+                continue
+            if status == "independent" and checks.get(key) != status and (
+                    "independent" in checks.values() or record.get("learning_impact") == "local"):
+                continue
+        keep.append(target)
+    return keep
+
+
 def _key_step_name(key: str, knowledge) -> str:
+    from question_bank.taxonomy.key_step_prerequisites import describe
     node = knowledge.node(key) if knowledge else None
-    name = node.display_name if node else key
+    name = node.display_name if node else describe(key)[0] if key.startswith("sk_") else "历史知识点"
     return str(name).split("｜")[-1].removeprefix("技能·")
 
 
@@ -627,11 +656,16 @@ def _build_session_step_diagnosis_uncached(
             return resolved
 
         info = {}
+        anchored = {}
         for item in items.values():
             frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
+            moves = getattr(item, "operation_moves", {})
             for step in item.steps:
                 sid = str(step["step_id"])
                 keys, type_keys = [], []
+                points = set(step.get("evidence_point_ids") or ())
+                anchored[item.item_ref, sid] = {key for token in getattr(item, "operation_anchors", ())
+                                                for key, _, p in [token.partition(":")] if p in points}
                 for pid in step.get("evidence_point_ids") or []:
                     links = (frozen.get("links") or {}).get(str(pid), ())
                     direct = [link for link in links if link.get("role") == "direct"]
@@ -646,6 +680,8 @@ def _build_session_step_diagnosis_uncached(
                         [link for link in links if link.get("role") == "supporting_prerequisite"],
                         active_sk, replacements)
                     for key in targets:
+                        if key == RATIONALIZE and pid in moves:
+                            continue
                         if key not in keys:
                             keys.append(key)
                         if parents:
@@ -653,6 +689,8 @@ def _build_session_step_diagnosis_uncached(
                             result.supporting[ref] = tuple(dict.fromkeys((
                                 *result.supporting.get(ref, ()),
                                 *((parent, _key_step_name(parent, knowledge)) for parent in parents))))
+                if points.intersection(moves.values()) and RATIONALIZE not in keys:
+                    keys.append(RATIONALIZE)
                 result.type_steps[item.item_ref, sid] = [
                     {"key": key, "name": _key_step_name(key, knowledge)} for key in type_keys]
                 names = [{"key": key, "name": _key_step_name(key, knowledge)} for key in keys]
@@ -786,6 +824,9 @@ def _build_session_step_diagnosis_uncached(
                 if source in {"ai", "teacher_confirmed_ai"} and ai_record is not None:
                     brief = str(ai_record.get("brief") or "").strip()
                 record = by_step.get(sid) or {}
+                targets = step_info["key_steps"]
+                if source != "teacher" and status in {"met", "independent"}:
+                    targets = _observed_targets(targets, anchored[qid, display_id], record, status)
                 if cause_sources is not None:
                     frozen = (snapshot.get("questions") or {}).get(item.parent_ref) or {}
                     current = next(s for s in item.steps if str(s["step_id"]) == display_id)
@@ -797,6 +838,10 @@ def _build_session_step_diagnosis_uncached(
                     direct = {link.get("stable_key") or link.get("term_id") for p in points
                               for link in (frozen.get("links") or {}).get(str(p), ())
                               if link.get("role") == "direct" and link.get("resolution_status") == "resolved"}
+                    if step_info["key_steps"] and not targets:
+                        direct = set()
+                    if set(points).intersection(getattr(item, "operation_moves", {})):
+                        direct.discard(RATIONALIZE)
                     cause_sources["records"][student_id, qid, display_id] = dict(
                         record=record, original=sid, valid=valid, single=item.is_single_result, direct=direct,
                         points=points, version=version, part=step_parts.get(sid, ""),
@@ -804,7 +849,7 @@ def _build_session_step_diagnosis_uncached(
                         refs=[item.evidence_points[p].get("answer_anchor") for p in points
                               if valid and item.evidence_points[p].get("answer_anchor")])
                 entries.append({"step_id": display_id, "goal": step_info["goal"], "state": status,
-                    "key_steps": step_info["key_steps"],
+                    "key_steps": targets,
                     "mechanism": record.get("mechanism"),
                     "reason": "" if status == "blank" else _step_reason(record, source),
                     "box": _step_evidence_box(ai_record),
@@ -820,10 +865,18 @@ def _build_session_step_diagnosis_uncached(
                             "answer_discarded_by_smudge", "prompt_injection_detected")))):
                     entries[-1]["process_unconfirmed"] = True
                 if not entries[-1].get("process_unconfirmed") and status in {"independent", "met"}:
-                    entries[-1]["operation_checks"] = record.get("operation_checks") or []
+                    entries[-1]["operation_checks"] = [
+                        c for c in record.get("operation_checks") or ()
+                        if isinstance(c, Mapping) and operation_supported(
+                            c.get("stable_key"), c.get("state"), str(record.get("student_evidence") or ""))]
                     entries[-1]["teacher_step"] = source == "teacher"
+                    if (source != "teacher" and record.get("aspect_checks")
+                            and str(record.get("student_evidence") or "").strip()
+                            and not (record.get("need_review") or record.get("needs_human_review"))
+                            and (status == "met" or record.get("missing_or_error"))):
+                        entries[-1]["aspect_checks"] = record["aspect_checks"]
                     entries[-1]["explicit_step"] = (
-                        not item.is_single_result and len(step_info["key_steps"]) == 1
+                        not item.is_single_result and len(targets) == 1 and len(step_info["key_steps"]) == 1
                         and record.get("achievement") in {"full", "none"}
                         and (source == "teacher" or bool(str(record.get("student_evidence") or "").strip())))
                     if entries[-1]["explicit_step"] and status == "met" and source != "teacher":
@@ -832,7 +885,10 @@ def _build_session_step_diagnosis_uncached(
                         entries[-1]["explicit_step"] = shows_action(
                             release_step_index(knowledge), key, record["student_evidence"])
                     entries[-1]["learning_impact"] = record.get("learning_impact")
-                for target in step_info["key_steps"]:
+                    if status == "independent" and source != "teacher":
+                        from backend.step_trace import record_pattern
+                        record_pattern(entries[-1], record.get("student_evidence"))
+                for target in targets:
                     bucket = buckets[target["key"]]
                     bucket[status].add(student_id)
                     if status in {"met", "independent"}:
@@ -927,7 +983,8 @@ def collect_student_key_step_repeats(
     diagnoses: Sequence[SessionStepDiagnosis], student_id: int,
 ) -> dict[str, list[dict[str, Any]]]:
     """Aggregate one student's repeated key-step losses without changing scoring state."""
-    from backend.step_trace import trace_outcomes
+    from backend.action_repeats import aspect_parent, describe_action, repeat_key
+    from backend.step_trace import confirmed_errors, diagnostic_outcomes
 
     stats: dict[str, dict[str, Any]] = {}
     for diagnosis in diagnoses:
@@ -936,10 +993,14 @@ def collect_student_key_step_repeats(
                 state = str(step.get("state") or "")
                 if state not in {"independent", "met", "carried", "blank", "uncertain"}:
                     continue
-                for target, state in trace_outcomes(step):
+                for target, state in diagnostic_outcomes(step):
                     key = str(target.get("key") or "")
-                    if not key.startswith("sk_"):
+                    if not (key.startswith("sk_") or aspect_parent(key)):
                         continue
+                    observed = repeat_key(key, step.get("mechanism"), aspect_parent(key) or key in confirmed_errors(step))
+                    if observed != key or not target.get("name") or str(target["name"]).startswith("sk_"):
+                        target = {**target, "name": describe_action(observed)[0]}
+                        key = observed
                     entry = stats.setdefault(key, {
                         "key": key, "name": str(target.get("name") or key),
                         "fails": 0, "mets": 0, "carried": 0, "blank": 0,
@@ -984,9 +1045,9 @@ def collect_student_key_step_repeats(
         )
         for private in ("_met_items", "_carried_items", "_blank_items"):
             entry.pop(private)
-        if entry["fails"] >= 2:
+        if len({item["session_id"] for item in entry["items"]}) >= 2:
             repeated.append(entry)
-        elif entry["fails"] == 1:
+        elif entry["fails"]:
             singles.append(entry)
     repeated.sort(key=lambda item: (-item["fails"], -item["mets"], item["name"]))
     singles.sort(key=lambda item: (item["name"], item["key"]))
@@ -1105,13 +1166,14 @@ def collect_student_stuck_chains(
     *, repeats=None,
 ) -> dict[str, Any]:
     """保留旧版重复卡点目录。新版图使用独立的先修边，不再生成知识点共现边。"""
+    from backend.action_repeats import aspect_parent
     from backend.step_trace import observations, trace
     from question_bank.taxonomy.curriculum_catalog import stable_key_teaching_position
 
     repeated = (repeats or collect_student_key_step_repeats(diagnoses, student_id))["repeated"]
     nodes = []
     for index, entry in enumerate(repeated):
-        position = stable_key_teaching_position(entry["key"])
+        position = stable_key_teaching_position(aspect_parent(entry["key"]) or entry["key"])
         earlier = bool(current_volume_order and position and position[0] < current_volume_order)
         nodes.append({**entry, "id": index, "parent": None, "n": None,
                       "col": 0, "row": index, "earlier": earlier})

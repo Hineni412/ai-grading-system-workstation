@@ -39,7 +39,7 @@ from question_bank.knowledge_graph_release.loader import (
     load_release_for_taxonomy_revision,
     load_taxonomy_catalog_for_release,
 )
-from question_bank.knowledge_graph_release.repository import load_active_release
+from question_bank.knowledge_graph_release.repository import load_active_release, load_installed_release
 from question_bank.taxonomy.curriculum_catalog import (
     curriculum_knowledge_node,
     curriculum_volume_contract,
@@ -1269,6 +1269,7 @@ def _knowledge_release_prompt_contract(
         "type_terms": {str(node["stable_key"]): {
             "id": str(node["stable_key"]), "name": str(node["display_name"]), "usage": "mapped",
             "parent_id": parent_of.get(str(node["stable_key"]), ""),
+            **({"aliases": list(node["aliases"])} if node.get("aliases") else {}),
             **{key: str(node.get(key) or "") for key in ("definition", "include_scope", "exclude_scope", "observable_evidence")},
         } for node in payload.get("core_nodes", []) if re.fullmatch(r"kp_[a-z0-9_]+_t\d{2}", str(node.get("stable_key") or ""))
             and node.get("status") == "active"},
@@ -1444,11 +1445,11 @@ class TaxonomyGovernance:
         if cached is not None:
             return cached
         try:
-            active = load_active_release(self.knowledge_graph_db_path) if self.knowledge_graph_db_path.is_file() else None
-            release = active if active is not None and active.taxonomy_revision == revision else load_release_for_taxonomy_revision(revision)
+            installed = load_installed_release(self.knowledge_graph_db_path, taxonomy_revision=revision)
+            release = installed or load_release_for_taxonomy_revision(revision)
             catalog = _validate_catalog(
                 load_taxonomy_catalog_for_release(release),
-                source=Path(f"bundled-taxonomy-revision-{revision}"),
+                source=Path(f"taxonomy-revision-{revision}"),
             )
         except (
             OSError,
@@ -2235,7 +2236,7 @@ class TaxonomyGovernance:
                             item["usage"] = "mapped"
                         item["allowed_roles"] = (
                             ["direct", "supporting_prerequisite"]
-                            if entrance or str(metadata.get("volume_id") or "") == volume_id
+                            if entrance or metadata.get("level") == 3 or str(metadata.get("volume_id") or "") == volume_id
                             else ["supporting_prerequisite"]
                         )
                     knowledge_candidates.append(item)

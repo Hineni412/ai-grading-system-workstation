@@ -349,7 +349,7 @@ function selectStage(id: ScanStageId): void {
             <template v-for="(entry, index) in reviewListItems" :key="entry.key">
               <div v-if="entry.type === 'subheader'" class="scan-review-subheader">{{ entry.text }}</div>
               <button
-                v-else-if="entry.row" type="button" class="scan-review-item"
+                v-else-if="entry.row" type="button" class="scan-review-item app-choice-mark"
                 :data-row-key="entry.row.key"
                 :tabindex="selectedRow?.key === entry.row.key ? 0 : -1"
                 :title="`${rowDisplayName(entry.row)} · ${itemSourceLabel(entry.row.item)}`"

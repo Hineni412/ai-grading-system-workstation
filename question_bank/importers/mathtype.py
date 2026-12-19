@@ -1,4 +1,4 @@
-"""Convert embedded MathType equations using the installed, offline SDK.
+"""Read embedded MathType equations via the installed SDK or offline MTEF.
 
 Only the importer's in-memory Word tree changes. The source document and OLE
 objects remain intact. A separate process contains native SDK failures; failed
@@ -25,7 +25,6 @@ from lxml import etree
 _OLE = "{urn:schemas-microsoft-com:office:office}OLEObject"
 _MATH_NS = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 _PROGRAMS = {"Equation.DSMT4", "Equation.3"}
-_WARNING = "旧式公式未能转换为可编辑公式，已保留原图，请核对。"
 
 
 def _sdk_path() -> Path | None:
@@ -99,12 +98,9 @@ def read_equations(document) -> dict[str, str]:
             pass
     translated = _translate_batch(encoded)
     result = dict.fromkeys(ids, "")
-    if not translated:
-        return result
-    import mathml2omml
-
     for relationship_id, mathml in translated.items():
         try:
+            import mathml2omml
             # The installed translator emits numeric character references.
             # mathml2omml retains fractions, roots, scripts and matrix rows.
             converted = mathml2omml.convert(mathml)
@@ -112,8 +108,12 @@ def read_equations(document) -> dict[str, str]:
             if len(wrapper) != 1 or wrapper[0].tag != qn("m:oMath"):
                 continue
             result[relationship_id] = etree.tostring(wrapper[0], encoding="unicode")
-        except (ValueError, TypeError, KeyError, NotImplementedError, SAXException, etree.XMLSyntaxError):
+        except (ImportError, ValueError, TypeError, KeyError, NotImplementedError, SAXException, etree.XMLSyntaxError):
             pass
+    from .mtef import editable_equation
+    for key, payload in encoded.items():
+        if not result[key]:
+            result[key] = editable_equation(payload)
     # Reuse only within this document, including failures. Each original OLE
     # relationship keeps its own position and original-picture fallback.
     return {key: result[aliases.get(key, key)] for key in ids}
@@ -147,8 +147,11 @@ def replace_equations(paragraph, equations: dict[str, str]) -> list[str]:
                 replacements.append(parse_xml(xml))
                 fragment = deepcopy(empty_run)
             else:
-                if ole is not None:
-                    warnings.append(_WARNING)
+                if ole is not None and not any(
+                    node.tag in (qn("a:blip"), "{urn:schemas-microsoft-com:vml}imagedata")
+                    for node in child.iter()
+                ):
+                    warnings.append("旧式公式未能转换且缺少预览图，请对照原卷。")
                 fragment.append(deepcopy(child))
         if not replacements:
             continue

@@ -25,6 +25,24 @@ from question_bank.taxonomy.curriculum_catalog import curriculum_volume
 class DraftPool:
     metrics: dict = field(default_factory=dict)
     by_target: dict[str, dict[int, tuple[Coverage, str]]] = field(default_factory=dict)
+    # Kept only in the in-process metrics cache. Never serialize pupil masks to the client.
+    fit_by_question: dict[int, int] = field(default_factory=dict, repr=False)
+
+    def preview(self, basket, replacements):
+        """Count distinct remediation fits, including the loss of a replaced question."""
+        def covered(except_id=None):
+            mask = 0
+            for qid in basket:
+                if qid != except_id:
+                    mask |= self.fit_by_question.get(qid, 0)
+            return mask
+
+        bases = {qid: covered(qid) for qid in {None, *replacements.values()}}
+        return {
+            "current": bases[None].bit_count(),
+            "after": {qid: (bases[removed] | self.fit_by_question.get(qid, 0)).bit_count()
+                      for qid, removed in replacements.items()},
+        }
 
     def select(self, ordered_keys, basket):
         """Apply left-pane filters to additions, without losing the existing basket's coverage."""
@@ -189,6 +207,9 @@ def build_draft_pool(module, diagnosis, published, recent, questions, losses, *,
     pool = DraftPool()
     for key, target in targets.items():
         matching = fits[key]
+        if metrics_only:
+            for qid, mask in matching.items():
+                pool.fit_by_question[qid] = pool.fit_by_question.get(qid, 0) | mask
         max_fit = max((mask.bit_count() for i, mask in matching.items()
                        if rules["max_written_questions"] or not _is_written_question(descriptors[i])), default=0)
         pool.metrics[key] = {**target.loss_counts(), "max_fit_count": max_fit}

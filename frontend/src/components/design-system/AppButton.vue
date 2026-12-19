@@ -4,7 +4,7 @@ import { BookOpen, ChevronDown, LoaderCircle } from '@lucide/vue'
 
 import Button from 'tdesign-vue-next/es/button'
 import { Button as LinkButton } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+import { clsx } from 'clsx'
 
 defineOptions({ inheritAttrs: false })
 const emit = defineEmits<{ click: [event: MouseEvent] }>()
@@ -54,7 +54,7 @@ defineExpose({
 })
 
 const buttonClass = computed(() =>
-  cn(
+  clsx(
     'app-button',
     props.variant === 'secondary' && 'bg-card',
     props.variant === 'ghost' && 'text-primary',

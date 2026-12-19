@@ -26,6 +26,7 @@ import FeedbackBanner from '../design-system/FeedbackBanner.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
 import AppButton from '../design-system/AppButton.vue'
 import QuestionTeachingProgress from './QuestionTeachingProgress.vue'
+import GenerationTraining from './GenerationTraining.vue'
 import QuestionContentRenderer from './QuestionContentRenderer.vue'
 import QuestionHtmlBlock from './QuestionHtmlBlock.vue'
 import QuestionInsights from './QuestionInsights.vue'
@@ -74,10 +75,6 @@ const historicalEvidenceNote = computed(() => {
     default: return ''
   }
 })
-function mappedPatterns(pointId: string) {
-  if (points.value.filter(point => point.evidence_point_id === pointId).length !== 1) return []
-  return (store.detail?.error_patterns ?? []).filter(item => item.trigger_kind === 'step' && item.trigger_value === pointId)
-}
 function attributeTags(type: string) { return (store.detail?.tags ?? []).filter(tag => tag.tag_type === type).map(tag => tag.tag_value) }
 function essayTaskLabel(task: EssayTask): string {
   const basis = task.basis.trim()
@@ -180,7 +177,7 @@ async function openPointsEditor() {
   pointsSection.value?.querySelector('header')?.scrollIntoView({ block: 'center' })
 }
 const showPatterns = computed(() => Boolean(
-  wrongOptionRows.value.length || otherPatterns.value.length || patternEdit.value || patternError.value || patternMessage.value,
+  wrongOptionRows.value.length || store.detail?.error_patterns?.length || patternEdit.value || patternError.value || patternMessage.value,
 ))
 const taskReason = computed(() => (
   props.task?.kind === 'criteria'
@@ -247,9 +244,33 @@ const wrongOptionRows = computed(() => {
     patterns: patterns.filter((item) => item.trigger_kind === 'option' && item.trigger_value === letter),
   }))
 })
-const otherPatterns = computed(() => (
-  (store.detail?.error_patterns ?? []).filter((item) => item.trigger_kind !== 'option' && !points.value.some(point => mappedPatterns(point.evidence_point_id).some(mapped => mapped.id === item.id)))
-))
+const pointPatterns = computed(() => {
+  // 题内编号重复时保留在其他错法里，避免把同一条错法归到多个小问。
+  const locations = new Map<string, string | null>()
+  if (evidence.value?.available) {
+    for (const part of evidence.value.evidence?.parts ?? []) {
+      part.evidence_points.forEach((point, index) => {
+        const id = point.evidence_point_id
+        locations.set(id, locations.has(id) ? null : `${part.label || part.part_id} · 判定点 ${index + 1}`)
+      })
+    }
+  }
+  const mapped = new Map<string, QuestionErrorPattern[]>()
+  const other: QuestionErrorPattern[] = []
+  for (const item of store.detail?.error_patterns ?? []) {
+    if (item.trigger_kind === 'option') continue
+    if (item.trigger_kind !== 'step' || !locations.get(item.trigger_value)) {
+      other.push(item)
+      continue
+    }
+    const group = mapped.get(item.trigger_value) ?? []
+    group.push(item)
+    mapped.set(item.trigger_value, group)
+  }
+  const rows = Array.from(locations).flatMap(([id, label]) =>
+    (mapped.get(id) ?? []).map(item => ({ item, label })))
+  return { rows, other }
+})
 
 function patternSource(source: string): string {
   if (source === 'teacher_edit' || source === 'teacher_confirm') return '教师调整'
@@ -392,6 +413,7 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
         <QuestionInsights :question="question" :mode="inlineDetails ? 'detail' : 'full'" />
         <div class="qb-expanded-columns">
           <div class="qb-expanded-main">
+            <GenerationTraining v-if="store.detail.generation_training" :notes="store.detail.generation_training" />
             <section ref="pointsSection" class="qb-evidence-summary">
               <header class="qb-section-heading">
                 <h3>判定点 <small v-if="points.length">{{ points.length }} 个</small></h3>
@@ -410,9 +432,6 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                   <div class="qb-point-title">
                     <strong><QuestionHtmlBlock :text="point.target" inline wrap typeset-text /></strong>
                     <span v-if="store.detail.criteria_needs_review" class="qb-review-badge">待审核</span>
-                    <span v-for="value in pointLabels[point.evidence_point_id]?.knowledge" :key="value" class="qb-dim-tag is-kp">
-                      <span class="sr-only">知识点：</span>{{ value }}
-                    </span>
                   </div>
                   <p v-if="point.observable_evidence !== point.target"><QuestionHtmlBlock :text="point.observable_evidence" inline wrap typeset-text /></p>
                   <p v-if="point.answer_kind === 'conditions'" class="qb-help">按条件判对，参考答案只是示例。</p>
@@ -425,13 +444,14 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                       :loading="savingSkill === point.evidence_point_id" loading-label="正在保存"
                       @click="saveSkill(gapAt(part.part_id, point.evidence_point_id))">保存关联</AppButton>
                   </div>
-                  <div v-if="pointLabels[point.evidence_point_id]?.skills.length" class="qb-tagpanel__row qb-point-links">
-                    <span class="qb-tagpanel__label">关键步骤</span>
-                    <div class="qb-tagpanel__values">
-                      <span v-for="value in pointLabels[point.evidence_point_id]?.skills" :key="value" class="qb-dim-tag is-key-step">{{ value }}</span>
-                    </div>
+                  <div v-if="pointLabels[point.evidence_point_id]?.skills.length || pointLabels[point.evidence_point_id]?.knowledge.length"
+                    class="qb-tagpanel__values qb-point-links">
+                    <span v-if="pointLabels[point.evidence_point_id]?.skills.length" class="qb-tagpanel__label">关键步骤</span>
+                    <span v-for="value in pointLabels[point.evidence_point_id]?.skills" :key="value" class="qb-dim-tag is-key-step">{{ value }}</span>
+                    <span v-for="value in pointLabels[point.evidence_point_id]?.knowledge" :key="value" class="qb-dim-tag is-kp">
+                      <span class="sr-only">知识点：</span>{{ value }}
+                    </span>
                   </div>
-                  <div v-for="item in mappedPatterns(point.evidence_point_id)" :key="item.id" class="qb-point-error"><strong>↳ {{ item.pattern }}</strong><p>{{ item.explanation }}</p><AppButton variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton> <AppButton class="is-danger" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton></div>
                 </div>
               </div>
               </template>
@@ -475,12 +495,27 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
             <section v-if="showPatterns" class="qb-paper-section qb-patterns" aria-labelledby="qb-patterns-title">
               <header class="qb-section-heading">
                 <div>
-                  <h3 id="qb-patterns-title">本题典型错法</h3>
+                  <h3 id="qb-patterns-title">本题典型错法 <small v-if="store.detail.error_patterns?.length">{{ store.detail.error_patterns.length }} 条</small></h3>
                 </div>
                 <FeedbackBanner v-if="patternError" role="alert" tone="error" :description="patternError" />
                 <FeedbackBanner v-if="patternMessage" role="status" tone="info" :description="patternMessage" />
               </header>
               <p v-if="patternEdit" class="qb-help">修改不会改写已有考试成绩与报告。</p>
+              <div v-for="{ item, label } in pointPatterns.rows" :key="item.id" class="qb-patterns__item qb-point-error">
+                <div class="qb-patterns__location">
+                  <span>{{ label }}</span>
+                  <span v-if="item.skill_source === 'teacher'">{{ patternSkillHint(item) }}</span>
+                  <span v-else>{{ pointLabels[item.trigger_value]?.skills.join('、') || patternSkillHint(item) }}</span>
+                </div>
+                <div class="qb-patterns__actions">
+                  <AppButton type="button" variant="ghost" size="small" @click="beginPatternEdit(item)">调整</AppButton>
+                  <AppButton class="is-danger" type="button" :disabled="patternSaving" variant="ghost" size="small" @click="changePattern(item, 'reject')">驳回</AppButton>
+                </div>
+                <div class="qb-patterns__text">
+                  <strong>{{ item.pattern }}</strong>
+                  <p v-if="item.explanation">{{ item.explanation }}</p>
+                </div>
+              </div>
               <div v-if="wrongOptionRows.length" class="qb-patterns__group">
                 <h4>错误选项</h4>
                 <div v-for="row in wrongOptionRows" :key="row.letter" class="qb-patterns__option">
@@ -502,9 +537,9 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                   </div>
                 </div>
               </div>
-              <div v-if="otherPatterns.length" class="qb-patterns__group">
+              <div v-if="pointPatterns.other.length" class="qb-patterns__group">
                 <h4>其他典型错法</h4>
-                <div v-for="item in otherPatterns" :key="item.id" class="qb-patterns__item">
+                <div v-for="item in pointPatterns.other" :key="item.id" class="qb-patterns__item">
                   <div class="qb-patterns__text">
                     <strong>{{ item.pattern }}</strong>
                     <p v-if="item.explanation">{{ item.explanation }}</p>
@@ -517,7 +552,7 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
                   </div>
                 </div>
               </div>
-              <p v-if="!wrongOptionRows.length && !otherPatterns.length" class="qb-help">本题暂无典型错法。</p>
+              <p v-if="!wrongOptionRows.length && !store.detail.error_patterns?.length" class="qb-help">本题暂无典型错法。</p>
               <div v-if="patternEdit" class="qb-patterns__editor">
                 <h4>调整典型错法</h4>
                 <label>错法名称<input ref="patternInput" class="app-input" v-model="patternName" maxlength="80"></label>
@@ -541,9 +576,17 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
 </template>
 
 <style scoped>
-.qb-part-heading { margin: 6px 0 2px; padding: 4px 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); }
+.qb-part-heading {
+  margin: var(--space-2) 0 2px;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-bg-subtle);
+  border-radius: var(--radius-tag);
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+}
 .qb-task-bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; padding: 14px 16px; border: 1px solid var(--color-border-default); border-radius: var(--radius-control); background: var(--color-bg-subtle); }
-.qb-task-bar[data-kind="criteria"], .qb-task-bar[data-kind="source"], .qb-task-bar[data-kind="no_link"] { border-color: var(--color-warning); }
+.qb-task-bar[data-kind="criteria"], .qb-task-bar[data-kind="source"], .qb-task-bar[data-kind="no_link"] { border-color: var(--color-warning-mark); }
 .qb-task-bar[data-kind="pool"] { border-color: var(--color-info); background: var(--color-info-subtle); }
 .qb-task-bar__copy { min-width: 0; }
 .qb-task-bar__copy strong { font-size: var(--font-size-dense); font-weight: var(--font-weight-semibold); }
@@ -552,7 +595,7 @@ const pointLabels = computed(() => evidence.value?.point_labels ?? {})
 .qb-task-bar__actions { display: flex; flex: none; gap: 8px; }
 .qb-skill-task { align-items: center; padding: 10px 14px; box-shadow: 0 0 0 12px var(--card); }
 .qb-skill-task [role="alert"] { color: var(--color-warning); }
-.qb-evidence-row.qb-skill-gap { border-inline-start: 3px solid var(--color-warning); padding: 10px; background: var(--color-warning-subtle); }
+.qb-evidence-row.qb-skill-gap { border-inline-start: 3px solid var(--color-warning-mark); padding: 10px; background: var(--color-warning-subtle); }
 .qb-skill-fill { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: var(--space-2); align-items: center; margin-top: var(--space-2); }
 .qb-skill-fill > span { color: var(--color-warning); font-weight: var(--font-weight-semibold); }
 .qb-skill-fill .app-select { min-width: 0; width: 100%; }

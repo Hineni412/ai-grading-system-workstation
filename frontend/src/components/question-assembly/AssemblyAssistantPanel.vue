@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { discussionPriority } from '../knowledge-overview/model'
-import type { AssemblyLossCounts, AssemblySelection } from '../../api/assembly'
+import type { AssemblyLossCounts, AssemblyQuickResult, AssemblySelection } from '../../api/assembly'
 import { draftLimit, draftSummary, peerPriority, targetCounts } from './assembly-coverage'
 import AssemblyDraftMenu from './AssemblyDraftMenu.vue'
 import AssemblyNeedTools from './AssemblyNeedTools.vue'
@@ -35,7 +35,7 @@ import {assemblyBasketOpen} from '../../composables/workspace-dock'
 import { useAssemblyEdits } from './assembly-edits'
 import { useSheetSections } from './assembly-sheet'
 import '../../styles/class-assembly.css'
-const props=defineProps<{initialSkill?:string; active?: boolean}>(), emit=defineEmits<{edit:[]}>()
+const props=defineProps<{initialSkill?:string; active?: boolean}>(), emit=defineEmits<{edit:[]; rules:[]}>()
 const { edit } = useAssemblyEdits()
 const assembly=useAssemblyStore(), assistant=useAssemblyAssistantStore(), curriculum=useCurriculumScopeStore()
 const { sheetSections } = useSheetSections()
@@ -151,6 +151,8 @@ const semesterScope = computed(() => !assistant.filters.session_ids?.length && !
   && !assistant.filters.teaching_progress_chapter_id)
 const weaknesses = computed(() => (semesterScope.value ? assistant.examResult?.weaknesses : undefined)
   ?? assistant.classWeaknesses ?? [])
+const noClassEvidence = computed(() => assistant.examState === 'ready' && !assistant.publicationPending
+  && semesterScope.value && !exams.value.length && !weaknesses.value.length && !assistant.filters.target_keys?.length)
 const weaknessMap=computed(()=>new Map(weaknesses.value.map(w=>[w.knowledge_key,w])))
 const coveredCounts = computed(() => {
   const counts = new Map<string, number>()
@@ -524,7 +526,7 @@ const quickDraftHint = computed(() => {
   if (assistant.publicationPending) return '请先更新考试依据'
   if (replacingId.value) return '请先完成或取消换题'
   if (!failingQs.value.length) return '当前得分率区间内没有失分题'
-  if (assembly.selectedQuestionCount >= rules.value.question_count) return '试卷已满，可在整理与出卷调整题数'
+  if (assembly.selectedQuestionCount >= rules.value.question_count) return '已达到班级组卷题数，可在班级出卷设置中调整'
   if (!visibleInSkills.value.length) return '当前章节没有可配题的失分目标'
   return `按所选章节和得分率范围起草，新增题不超过 ${draftCeiling.value} 级，已有题目保留`
 })
@@ -558,7 +560,7 @@ function examTitle(id:number){return exams.value.find(e=>e.session_id===id)?.tit
 function chapterOf(point:string){const parts=point.split('｜').map(p=>p.trim()).filter(Boolean);return parts.find(p=>/^第[一二三四五六七八九十百\d]+章/.test(p))??parts[1]??parts[0]??'其他'}
 function leaf(s:string){return knowledgeLeafLabel(s).replace(/^(技能|题型)[·：:]\s*/,'')}
 function causeTop(q:AssemblyExamQuestion){return [...(q.cause_category_counts??[])].filter(c=>c.count).sort((a,b)=>b.count-a.count).slice(0,2)}
-const COLORS=['var(--color-accent)','var(--color-info)','var(--color-warning)','var(--color-ai)','var(--color-text-muted)','var(--color-teacher)','var(--color-danger)']
+const COLORS=['var(--color-accent)','var(--color-info)','var(--color-warning-mark)','var(--color-chart-soft)','var(--color-text-muted)','var(--color-teacher)','var(--color-danger)']
 const causeHint=computed(()=>{const c=currentOriginal.value&&causeTop(currentOriginal.value)[0]?.category;return !c?'':c==='未作答'?'未作答人数较多，可先找一道基础题确认作答起点':c==='计算与化简'?'可优先练这小问的计算步骤':'以「'+c+'」为主，可先练这小问的对应步骤'})
 const nzCauses=computed(()=>(currentOriginal.value?.cause_category_counts??[]).map((c,i)=>({category:c.category,count:c.count,color:i})).filter(c=>c.count))
 function context():AssemblyContext{return {class_ids:[...selectedClasses.value],session_ids:[...(assistant.filters.session_ids??[])],curriculum_volume_id:assistant.filters.curriculum_volume_id,title_generated:!assembly.draft.title||assembly.draft.assembly_context?.title_generated,target_kind:targetKind.value,sources:{...sources.value}}}
@@ -580,7 +582,7 @@ async function add(id:number,source=skillSource()){
  const replaced = replacingId.value
  const preview = questionMap.value.get(id) ?? (original.value?.id === id ? original.value : undefined)
    ?? [...similar.value.values()].flat().find(question => question.id === id)
- const ok = await edit(replaced ? '换题' : '加入', () => assembly.save({
+ const ok = await edit(replaced ? '换题' : '加入', () => assembly.saveClassDraft({
    ...assembly.draft, practice_rules: { ...rules.value }, assembly_context: next, title: title.value,
    basket_ids: [...ids, id],
    order_ids: replaced ? assembly.draft.order_ids.map(q => q === replaced ? id : q) : [...ids, id],
@@ -655,6 +657,39 @@ const candidates = computed(() => representatives.value.flatMap(({ head, next, a
   return [{ ...item, question, similar_question_ids: ids, hint }]
 }))
 watch(() => candidates.value.map(c => c.question_id).join(','), clearSimilar)
+const basketCoverage = shallowRef<AssemblyQuickResult['basket_coverage']>()
+const coverageRetry = ref(0)
+const coverageFailed = ref(false)
+const previewChanges = computed(() => Object.fromEntries(candidates.value.flatMap(({ question_id: id }) => {
+  const verdict = addabilityOf(id)
+  if (isInBasket(id) || (verdict?.code && !verdict.replace_question_id)) return []
+  return [[id, verdict?.replace_question_id ?? replacingId.value ?? null] as const]
+})))
+// Reuse one read-only matching pass for the whole visible list. A late response
+// must never describe a different basket, class selection or replacement.
+watch([metricScope, addabilityBasis, () => JSON.stringify(previewChanges.value), busy,
+  () => assistant.examResult, () => props.active, showCandidates, coverageRetry], (_, __, onCleanup) => {
+  basketCoverage.value = undefined
+  coverageFailed.value = false
+  if (props.active === false || busy.value || !showCandidates.value || assistant.examState !== 'ready'
+    || assistant.publicationPending || !selectedClasses.value.length || !inSkills.value.length) return
+  const controller = new AbortController()
+  const timer = setTimeout(async () => {
+    try {
+      const result = await fetchAssemblyQuickDraft({
+        ...assistant.filters, target_keys: null, source_exam_item: null, publication: assistant.publication,
+        roster_class_ids: [...classes.value], score_rate_range: [...assistant.scoreRange], sort: assistant.sort,
+        question_ids: [...assembly.draft.order_ids], rules: { ...rules.value },
+        coverage_only: true, use_global_limit: true, preview_changes: previewChanges.value,
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      basketCoverage.value = result.basket_coverage
+    } catch {
+      if (!controller.signal.aborted) coverageFailed.value = true
+    }
+  }, 250)
+  onCleanup(() => { clearTimeout(timer); controller.abort() })
+}, { immediate: true })
 function addabilityStale(id:number){return addabilityVerdictBasis.value!==addabilityBasis.value&&addability.value.has(id)}
 function addShortLabel(v:AssemblyAddabilityVerdict){return {count:`已满 ${addabilityBase.value.length}/${rules.value.question_count}`,written:'解答题已满',skill:`同${targetLabel.value}已满`,similar:'与已选题相似',task:'与已选题重复',difficulty:'难度超限',recent:'近期原题',unavailable:'缺训练资料',paper:'试卷需先处理'}[v.code??'']??v.message??'不可加入'}
 function isInBasket(id: number) {
@@ -724,7 +759,7 @@ watch([selectedClasses,()=>assistant.filters.curriculum_volume_id],()=>{
  needGroup.value='exam';resetNeedScroll()
 })
 watch([rosterReady,()=>assistant.examState,()=>assistant.examResult],([roster,state,evidence])=>{
- if(!roster||state!=='ready'||!evidence)return
+ if(!roster||state!=='ready'||!evidence||noClassEvidence.value)return
  const first=needFlat.value[0]
  const stillSelected=selectedNoSkillKey.value?selectedNoSkill.value:activeItem.value
  if(first&&!stillSelected){void selectItem(first);return}
@@ -809,7 +844,7 @@ async function quickDraft(){
   const next=context()
   for(const a of r.additions)next.sources[a.question_id]={key:a.source.key,label:examTitle(a.source.session_id)+'·'+a.source.question_id,skill_keys:a.source.skill_keys}
   const ids=[...assembly.draft.order_ids,...r.question_ids]
-  const ok=!r.question_ids.length||await edit('起草', () => assembly.save({...assembly.draft,practice_rules:{...rules.value},assembly_context:next,title:title.value,basket_ids:ids,order_ids:ids}))
+  const ok=!r.question_ids.length||await edit('起草', () => assembly.saveClassDraft({...assembly.draft,practice_rules:{...rules.value},assembly_context:next,title:title.value,basket_ids:ids,order_ids:ids}))
   const labels:Record<string,string>={skill:`同${targetLabel.value}已配`,written:'解答题已满',difficulty:'难度超限',similar:'相似',unavailable:'无可配题'}
   const skipped = Object.entries(r.skipped).filter(([,n])=>n>0).map(([k,n])=>(labels[k] ?? '其他原因')+' '+n).join('、')
   const summary = r.question_ids.length ? `已起草 ${r.question_ids.length} 题，试卷共 ${ids.length} / ${rules.value.question_count} 题。` : '没有可补充的题目，试卷未变。'
@@ -829,12 +864,7 @@ async function quickDraft(){
 }
 async function proceed() {
   actionMessage.value = ''
-  if (!rosterReady.value || !selectedClasses.value.length || !curriculum.selectedVolumeId) {
-    emit('edit')
-    return
-  }
-  const ok = await assembly.save({ ...assembly.draft, practice_rules: { ...rules.value }, assembly_context: context(), title: title.value })
-  if (ok && await assembly.whenSaved()) emit('edit')
+  if (await assembly.whenSaved()) emit('edit')
 }
 function switchSource(id:number){const source=sources.value[id]
  if(!source){actionMessage.value=`来源不在本学期依据中，请核对教学学期或${targetLabel.value}。`;return}
@@ -953,7 +983,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
        <p>其他需关注列出本学期在所选得分率范围内没有失分原题的{{ targetLabel }}。新题可补是当前起草难度下单道同型新题最多能补到的人数，包含边界缓冲。</p>
        <p>各项按所选学生去重。会做失分指作答失分且同场全年级至少 12 名同水平同学中满分比例达 60%。8–11 人的低置信提示单列。</p>
        <p>全班巩固兼顾覆盖和步骤。减少不必要失分优先照顾可能会做却失分的学生。分层提升优先为中上和培优层选 4.5 级及以上的题。</p>
-       <p>W / S 切换目标，B 开合试卷篮。聚焦目标后用 ↑ / ↓ 移动，Home / End 跳到首项或末项。</p>
+       <p>W / S 切换目标，B 开合组卷篮。聚焦目标后用 ↑ / ↓ 移动，Home / End 跳到首项或末项。</p>
      </AppHelpTooltip>
      <AssemblyDraftMenu v-model="activePopover" :busy="quickBusy" :can-draft="canQuickDraft" :hint="quickDraftHint"
        :ceiling="rules.difficulty_max" :remaining="rules.question_count - assembly.selectedQuestionCount"
@@ -974,7 +1004,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         v-memo="[item, rowKey(item) === selectedId, coveredCounts, sourceCounts, assistant.sort,
           assistant.state, targetLabel, priorities, metricState, targetMetrics]"
         :class="item.kind === 'fold' ? ['ca-group-fold app-disclosure app-disclosure--row', { open: item.open }]
-          : ['ca-need', { 'is-selected': itemId(item) === selectedId }]"
+          : ['ca-need', 'app-choice-mark', { 'is-selected': itemId(item) === selectedId }]"
         :data-target="item.kind === 'skill' ? item.item.key : undefined"
         :aria-expanded="item.kind === 'fold' ? item.open : undefined"
         :aria-pressed="item.kind === 'fold' ? undefined : itemId(item) === selectedId"
@@ -1030,12 +1060,19 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
         <span role="status">{{ replacementLabel(replacingId) }}，请选择新题</span>
         <AppButton variant="ghost" size="small" @click="replacingId = null">取消换题</AppButton>
       </template>
-      <span v-else-if="showCandidates && paperFull" class="ca-muted" role="status">
-        试卷已满 {{ addabilityBase.length }}/{{ rules.question_count }} 题，可换题或调整题数
+      <span v-else-if="showCandidates && paperFull && !noClassEvidence" class="ca-muted" role="status">
+        篮中已有 {{ addabilityBase.length }} 题，班级组卷目标为 {{ rules.question_count }} 题，可换题或调整题数
       </span>
     </header>
     <div ref="matchingBody" class="ca-body">
-    <StatePanel v-if="noMatchingNeed" kind="empty" title="当前清单没有匹配目标"
+    <StatePanel v-if="noClassEvidence" kind="empty" title="所选班级本学期还没有可用于配题的考试记录"
+      description="可以换一个班级，也可以直接从题库选题。组卷篮里的题目会保留。">
+      <template #actions>
+        <AppButton size="small" :as="RouterLink" to="/question-bank?tab=tag">去题库选题</AppButton>
+        <AppButton v-if="assembly.selectedQuestionCount" size="small" variant="secondary" @click="proceed">回组卷篮排版</AppButton>
+      </template>
+    </StatePanel>
+    <StatePanel v-else-if="noMatchingNeed" kind="empty" title="当前清单没有匹配目标"
       :description="hasNeedFilters ? '可以重置章节、得分率和配题筛选，已选试题会保留。' : '可切换目标分组或展开清单内的折叠项。'">
       <template #actions>
         <AppButton v-if="hasNeedFilters" size="small" @click="resetNeeds">重置筛选</AppButton>
@@ -1169,7 +1206,7 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
             {{ replacementLabel(addabilityOf(currentOriginal.bank_question_id)!.replace_question_id!) }}
           </AppButton>
           <QuestionBasketButton v-else size="small" :title="basketTitle(currentOriginal.bank_question_id)"
-            :label="assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) ? '原题已加入试卷篮' : '加入原题'"
+            :label="assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) ? '原题已加入组卷篮' : '加入原题'"
             :pressed="assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) || null"
             :aria-busy="isCheckingAdd(currentOriginal.bank_question_id) || undefined"
             :disabled="!canAct || assembly.draft.basket_ids.includes(currentOriginal.bank_question_id) || Boolean(addabilityOf(currentOriginal.bank_question_id)?.code) || addabilityStale(currentOriginal.bank_question_id)"
@@ -1225,6 +1262,15 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       </template>
     </div>
     <template v-if="showCandidates">
+    <div v-if="basketCoverage && assistant.examResult?.student_count" class="ca-coverage-line">
+      <span>组卷篮 {{ assembly.draft.order_ids.length }} 题</span>
+      <progress :value="basketCoverage.current" :max="assistant.examResult.student_count" aria-label="补弱覆盖人数" />
+      <span>补弱覆盖 <b>{{ basketCoverage.current }}</b> / {{ assistant.examResult.student_count }} 人</span>
+      <AppHelpTooltip label="补弱覆盖说明">按当前班级、原题得分率范围和整卷难度上限，统计有作答失分且直接匹配补弱题的学生。每人只计一次。单题适合人数还包括巩固、新练习等情况。</AppHelpTooltip>
+    </div>
+    <div v-else-if="coverageFailed" class="ca-coverage-line">补弱覆盖暂时无法读取
+      <AppButton variant="ghost" size="small" @click="coverageRetry++">重试</AppButton>
+    </div>
     <p v-if="busy && assistant.examState === 'ready' && assistant.state !== 'error'" role="status" class="ca-muted">正在按新的选择更新候选题…</p>
     <StatePanel v-if="assistant.state === 'error' && assistant.examState === 'ready'" kind="error" compact
       title="候选题暂时无法读取" :description="assistant.message" retry-label="重新匹配" @retry="assistant.search()" />
@@ -1240,43 +1286,52 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
       </template>
     </StatePanel>
     <!-- Reuse the card shell by position. Dialogs and media belong to a specific question. -->
-    <article v-for="(c,index) in candidates" :key="index" class="ca-candidate assistant-question" :class="{ 'is-in-basket': isInBasket(c.question_id), 'entrance-question-card': isEntranceQuestion(c.question.exam_reference) }">
-      <header class="ca-cand-head">
+    <article v-for="(c,index) in candidates" :key="index" class="ca-candidate assistant-question question-surface" :class="{ 'is-in-basket': isInBasket(c.question_id), 'entrance-question-card': isEntranceQuestion(c.question.exam_reference) }">
+      <div class="ca-candidate-main">
+      <header class="ca-cand-head question-heading">
         <div class="ca-cand-title">
+          <strong class="question-number">候选 {{ index + 1 }}</strong>
           <span v-if="isEntranceQuestion(c.question.exam_reference)" class="entrance-question-source">中考真题</span>
-          <strong>候选 {{index+1}} · {{c.question.question_type}} · 难度 {{c.difficulty??c.question.difficulty??'待定'}}<template v-if="originalDifficulty"> · {{difficultyRelation(c.difficulty)}}</template></strong>
-        </div>
-        <div class="ca-cand-actions" :class="{ 'has-similar': c.similar_question_ids?.length }">
+          <span class="question-meta">{{ c.question.question_type }}　难度 {{ c.difficulty ?? c.question.difficulty ?? '待定' }}<template v-if="originalDifficulty"> · {{ difficultyRelation(c.difficulty) }}</template></span>
           <span v-if="!isInBasket(c.question_id) && addabilityOf(c.question_id)?.code && !addabilityOf(c.question_id)?.replace_question_id"
             class="ca-block-note" :title="basketTitle(c.question_id)">{{addShortLabel(addabilityOf(c.question_id)!)}}</span>
           <span v-else-if="c.match_label || c.match_level" class="ca-badge" :title="c.match_label">{{ c.match_tier ? '第' + c.match_tier + '档 · ' : c.match_level ? c.match_level+'级 · ' : '' }}{{ c.match_label }}</span>
-          <QuestionAnswerPreview :key="c.question_id" :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
+        </div>
+        <div class="question-actions">
+          <QuestionAnswerPreview :key="c.question_id" caption="答案" :question="c.question" :title="`候选 ${index + 1} · ${c.question.question_type || '题目'}`" />
           <AppIconButton v-if="c.similar_question_ids?.length" :icon="Files" size="small"
+            :caption="similar.has(c.question_id) || similarErrors.has(c.question_id) ? '收起' : '相似题'" variant="secondary"
             :label="similar.has(c.question_id) || similarErrors.has(c.question_id) ? '收起相似题' : '查看相似题'"
             :title="'相似题 · ' + c.similar_question_ids.length + ' 题'"
             :aria-expanded="similar.has(c.question_id) || similarErrors.has(c.question_id) || similarPending.has(c.question_id)"
             :disabled="similarPending.has(c.question_id)" @click="toggleSimilarQuestions(c.question_id, c.similar_question_ids)" />
+        </div>
+      </header>
+      <ExamReferenceBadge :assessment="c.question.exam_reference" />
+      <QuestionContentRenderer :key="c.question.asset_urls.length || c.question.rich_content?.question_blocks.length ? c.question_id : 0"
+        :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
+      <div v-if="c.match_reason || c.task_labels?.length" class="ca-cand-context">
+        <p v-if="c.match_reason" class="ca-candidate-task">{{ c.match_reason }}</p>
+        <p v-if="c.task_labels?.length" class="ca-candidate-task">练习重点　{{ c.task_labels.join('、') }}</p>
+      </div>
+      </div>
+      <AssemblyCandidateSummary v-model="activePopover" :candidate="c"
+        :covered="basketCoverage?.current" :after="basketCoverage?.after[c.question_id]"
+        :replacing="Boolean(previewChanges[c.question_id])">
+        <span v-if="c.similar_question_ids?.length" class="ca-figure">相似 {{ c.similar_question_ids.length }} 题</span>
+        <template #actions>
           <AppButton v-if="!isInBasket(c.question_id) && addabilityOf(c.question_id)?.replace_question_id"
             size="small" variant="secondary" :disabled="!canAct" :title="basketTitle(c.question_id)"
             @click="addByReplacing(c.question_id,addabilityOf(c.question_id)!.replace_question_id!)">
             {{ replacementLabel(addabilityOf(c.question_id)!.replace_question_id!) }}
           </AppButton>
           <QuestionBasketButton v-else size="small" :pressed="isInBasket(c.question_id)"
-            :label="isInBasket(c.question_id) ? '移出试卷篮' : replacingId ? '用这道题替换' : '加入试卷篮'"
+            :caption="isInBasket(c.question_id) ? '已入篮' : replacingId ? '替换' : '入篮'"
+            :label="isInBasket(c.question_id) ? '移出组卷篮' : replacingId ? '用这道题替换' : '加入组卷篮'"
             :aria-busy="isCheckingAdd(c.question_id) || undefined"
             :disabled="!isInBasket(c.question_id) && (!canAct || addabilityStale(c.question_id) || Boolean(addabilityOf(c.question_id)?.code))"
             :title="basketTitle(c.question_id)" @click="toggleCandidate(c.question_id)" />
-        </div>
-      </header>
-      <div v-if="c.match_reason || c.task_labels?.length" class="ca-cand-context">
-        <p v-if="c.match_reason" class="ca-candidate-task">{{ c.match_reason }}</p>
-        <p v-if="c.task_labels?.length" class="ca-candidate-task">练习 {{ c.task_labels.join('、') }}</p>
-      </div>
-      <ExamReferenceBadge :assessment="c.question.exam_reference" />
-      <QuestionContentRenderer :key="c.question.asset_urls.length || c.question.rich_content?.question_blocks.length ? c.question_id : 0"
-        :blocks="c.question.rich_content?.question_blocks" :fallback="c.question.question_text" />
-      <AssemblyCandidateSummary v-model="activePopover" :candidate="c">
-        <span v-if="c.similar_question_ids?.length" class="ca-figure">相似 {{ c.similar_question_ids.length }} 题</span>
+        </template>
       </AssemblyCandidateSummary>
       <Transition name="fx-disclosure">
         <StatePanel v-if="similarPending.has(c.question_id)" kind="loading" compact title="正在读取相似题…" />
@@ -1284,16 +1339,17 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
           retry-label="重新读取" @retry="loadSimilar(c.question_id, c.similar_question_ids ?? [])" />
         <div v-else-if="similar.has(c.question_id)" class="ca-similar">
           <StatePanel v-if="!similar.get(c.question_id)?.length" kind="empty" compact title="这些相似题已不可用" />
-          <article v-for="(q, i) in similar.get(c.question_id)" :key="q.id">
-            <header>
-              <strong>相似题 {{ i + 1 }} · {{ q.question_type }} · 难度 {{ q.difficulty ?? '待定' }}</strong>
-              <QuestionAnswerPreview :question="q" :title="`相似题 ${i + 1}`" />
+          <article v-for="(q, i) in similar.get(c.question_id)" :key="q.id" class="question-reading">
+            <header class="question-heading">
+              <strong class="question-number">相似题 {{ i + 1 }}</strong>
+              <span class="question-meta">{{ q.question_type }}　难度 {{ q.difficulty ?? '待定' }}</span>
+              <QuestionAnswerPreview caption="答案" :question="q" :title="`相似题 ${i + 1}`" />
             </header>
             <span v-if="groupDetails.get(q.id)?.recent_student_count" class="ca-recent">近期有 {{ groupDetails.get(q.id)?.recent_student_count }} 人练过</span>
             <QuestionContentRenderer :blocks="q.rich_content?.question_blocks" :fallback="q.question_text" />
-            <QuestionBasketButton v-if="assembly.draft.basket_ids.includes(q.id)" label="已加入试卷篮" size="small" disabled variant="secondary" pressed />
+            <QuestionBasketButton v-if="assembly.draft.basket_ids.includes(q.id)" label="已加入组卷篮" caption="已入篮" size="small" disabled variant="secondary" pressed />
             <AppButton v-else-if="addabilityOf(q.id)?.replace_question_id" variant="secondary" size="small" :disabled="!canAct" :title="addabilityOf(q.id)!.message??''" @click="addByReplacing(q.id,addabilityOf(q.id)!.replace_question_id!)">{{ replacementLabel(addabilityOf(q.id)!.replace_question_id!) }}</AppButton>
-            <QuestionBasketButton v-else size="small" variant="secondary"
+            <QuestionBasketButton v-else size="small" variant="secondary" caption="入篮"
               :disabled="!canAct || Boolean(addabilityOf(q.id)?.code) || addabilityStale(q.id)"
               :title="addabilityOf(q.id)?.message ?? ''" @click="add(q.id)" />
           </article>
@@ -1309,6 +1365,6 @@ onBeforeUnmount(()=>{pageController.abort();assistant.stopReading();clearTimeout
  </template>
   <TypeMasteryDrawer v-if="typeDrawerKey" v-model:open="typeDrawerOpen" :target-key="typeDrawerKey"
     :volume-id="curriculum.selectedVolumeId" :scope-class-ids="allClassesSelected ? null : selectedClasses" origin="assembly" :show-typical="false" />
- <QuestionBasketDrawer v-if="active !== false" v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" />
+ <QuestionBasketDrawer v-if="active !== false" v-model:open="basketOpen" context="class" :covered="coveredCount" :total="failingQs.length" @replace="switchSource" @proceed="proceed" @rules="emit('rules')" />
 </section>
 </template>

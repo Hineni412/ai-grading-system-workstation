@@ -13,6 +13,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '../ui/sheet'
 import OverviewTierBar from './OverviewTierBar.vue'
 import StudentTierChips from './StudentTierChips.vue'
 import TypeStuckChainDialog from './TypeStuckChainDialog.vue'
+import { typeBranches } from './step-trace'
 import { formatPercent, nodeMastery, shortNodeName, studentWeakShares } from './model'
 import { nodeLocation, rateBand, relatedNodes, volumeItems } from './metrics'
 import { useTypeMasterySource, type MasteryOrigin } from './type-mastery-source'
@@ -29,6 +30,7 @@ const props = withDefaults(defineProps<{
 const open = defineModel<boolean>('open', { required: true })
 const route = useRoute(), router = useRouter()
 const QuestionContentRenderer = defineAsyncComponent(() => import('../question-bank/QuestionContentRenderer.vue'))
+const QuestionAnswerPreview = defineAsyncComponent(() => import('../question-bank/QuestionAnswerPreview.vue'))
 const { classes, scope, overview, loadState, keyStepStats, keyStepState, publicationPending, refresh } =
   useTypeMasterySource(props, () => open.value)
 const showExample = computed(() => props.showTypical ?? (props.origin === 'overview'))
@@ -68,8 +70,8 @@ const observedSteps = computed(() => {
   return [...names]
 })
 const chainOpen = ref(false)
-const typeChains = computed(() => selected.value?.kind === 'type'
-  ? keyStepStats.value?.chains[selected.value.knowledge_key] ?? null : null)
+const hasChain = computed(() => selected.value?.kind === 'type' && keyStepStats.value
+  && typeBranches(keyStepStats.value, selected.value.knowledge_key).length > 0)
 const studentNames = computed(() => new Map(
   (overview.value?.students ?? []).map(s => [s.student_id, s.student_name])))
 
@@ -112,7 +114,7 @@ const otherQuestionGroups = computed(() => {
       parent: group.parent,
       items: group.items,
       min: group.min ?? 0,
-      range: low === undefined ? '暂无' : low === high ? formatPercent(low) : `${formatPercent(low)}–${formatPercent(high)}`,
+      range: low === undefined ? '' : low === high ? formatPercent(low) : `${formatPercent(low)}–${formatPercent(high)}`,
     }
   }).sort((a, b) => a.min - b.min)
 })
@@ -214,8 +216,8 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
                   :to="{ name: 'knowledge-overview', query: { view: 'steps', step: key, type: selectedKey } }">{{ name }}</RouterLink>
               </div>
             </section>
-            <section v-if="selected.kind === 'type' && typeKeySteps.length" class="drawer-key-steps" data-testid="drawer-key-steps">
-              <h3>卡在哪一步<button v-if="typeChains" type="button" class="drawer-inline-toggle app-text-action" data-testid="type-chain-open" @click="chainOpen = true">看链路图</button></h3>
+            <section v-if="selected.kind === 'type' && (typeKeySteps.length || hasChain)" class="drawer-key-steps" data-testid="drawer-key-steps">
+              <h3>卡在哪一步<button v-if="hasChain" type="button" class="drawer-inline-toggle app-text-action" data-testid="type-chain-open" @click="chainOpen = true">看失分根因</button></h3>
               <TransitionGroup name="fx-disclosure">
                 <div v-for="step in visibleTypeKeySteps" :key="step.key" class="drawer-key-step">
                   <button type="button" class="drawer-key-step__head app-disclosure app-disclosure--row" :aria-expanded="openKeyStep === step.key" :title="`独立失分 ${step.independent} 人 · 有记录 ${step.observed} 人，点击展开反复卡住的学生与出现位置`" @click="openKeyStep = openKeyStep === step.key ? '' : step.key">
@@ -232,7 +234,6 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
                           <button v-for="student in step.repeated_students" :key="student.student_id" type="button" class="student-tier-chip" :title="`打开 ${student.student_name} 的卡点链路并定位到此关键步骤`" @click="openStudentStuckChain(student.student_id, step.key)">{{ student.student_name }}</button>
                         </div>
                       </template>
-                      <p v-else class="drawer-key-step__label drawer-key-step__label--muted">本关键步骤暂无反复卡住的学生（需同一学生 ≥2 道小问独立失分）。</p>
                       <template v-if="step.questions.length">
                         <p class="drawer-key-step__label">出现在</p>
                         <ul class="drawer-key-step__questions"><li v-for="question in step.questions" :key="`${question.session_id}|${question.parent_label}`">{{ sessionShortName(question.session_name) }} 第{{ questionParent(question.parent_label) }}题 · {{ question.sub_count }} 个小问</li></ul>
@@ -247,8 +248,16 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
             <StatePanel v-else-if="selected.kind === 'type' && keyStepState === 'error'" kind="error" compact title="关键步骤暂时无法读取" retry-label="重新读取" @retry="refresh" />
             <p v-if="selected.kind === 'type'" class="drawer-section-label">优先补弱和明显薄弱学生（姓名旁为考试得分率）</p>
             <StudentTierChips :origin="origin" :return-to="route.fullPath" @open-student="saveScope" :node="selected" :students="overview.students" :weak-shares="weakShares" :focus-only="selected.kind === 'type'" />
-            <section v-if="showExample && selected.typical_question" class="mastery-map-typical">
-              <p class="mastery-map-typical-lead">典型题：本班考过的这类题中得分率最低的一道 · {{ sessionShortName(selected.typical_question.session_name) }} 第{{ questionParent(selected.typical_question.question_label) }}题 · 本班得分率 {{ formatPercent(selected.typical_question.class_rate) }}</p>
+            <section v-if="showExample && selected.typical_question" class="mastery-map-typical question-surface">
+              <header class="question-heading">
+                <strong class="question-number">典型题 · 第 {{ questionParent(selected.typical_question.question_label) }} 题</strong>
+                <span class="question-meta">本班得分率 <b>{{ formatPercent(selected.typical_question.class_rate) }}</b></span>
+                <div v-if="typicalQuestion" class="question-actions">
+                  <QuestionAnswerPreview :key="typicalQuestion.id" caption="答案" :question="typicalQuestion"
+                    :title="`典型题 · ${sessionShortName(selected.typical_question.session_name)}`" />
+                </div>
+              </header>
+              <p class="mastery-map-typical-lead">{{ sessionShortName(selected.typical_question.session_name) }} · 本班考过的这类题中得分率最低的一道</p>
               <StatePanel v-if="!selected.typical_question.bank_question_id" kind="empty" compact title="典型题未关联题库原题" />
               <StatePanel v-else-if="typicalState === 'loading'" kind="loading" compact title="正在读取典型题…" />
               <StatePanel v-else-if="typicalState === 'error'" kind="error" compact title="典型题读取失败" retry-label="重新读取" @retry="typicalRetry++" />
@@ -260,7 +269,7 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
               <template v-if="otherQuestionGroups.length"><p class="mastery-map-typical-lead">本班还考过这类题：</p>
                 <div v-for="group in otherQuestionGroups" :key="group.key" class="drawer-other-group">
                   <button type="button" class="drawer-other-group__head" :aria-expanded="openOtherGroups.has(group.key)" @click="toggleOtherGroup(group.key)">
-                    {{ group.session }} 第{{ group.parent }}题 · {{ group.items.length }} 个小问 · 得分率 {{ group.range }}
+                    {{ group.session }} 第{{ group.parent }}题 · {{ group.items.length }} 个小问<span v-if="group.range"> · 得分率 {{ group.range }}</span>
                   </button>
                   <Transition name="fx-disclosure">
                     <ul v-if="openOtherGroups.has(group.key)" class="drawer-other-group__items"><li v-for="item in group.items" :key="`${item.session_name}|${item.question_label}`">{{ item.session_name }} 第{{ item.question_label }}题 · 得分率 {{ formatPercent(item.class_rate) }}</li></ul>
@@ -277,8 +286,8 @@ watch([() => showExample.value ? selected.value?.typical_question?.bank_question
           </template>
         </template>
       </div>
-      <TypeStuckChainDialog v-if="selected && typeChains" v-model:open="chainOpen" :type-name="shortNodeName(selected)"
-        :chains="typeChains" :student-names="studentNames" @student="openStudentStuckChain" />
+      <TypeStuckChainDialog v-if="selected && keyStepStats && hasChain" v-model:open="chainOpen" :type-name="shortNodeName(selected)"
+        :stats="keyStepStats" :type-key="selected.knowledge_key" :student-names="studentNames" @student="openStudentStuckChain" />
     </SheetContent>
   </Sheet>
 </template>

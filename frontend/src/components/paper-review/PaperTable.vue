@@ -131,7 +131,19 @@ defineExpose({go})
           <td :title="row.kind==='item' ? row.value.predicted_source : '整题难度'"><div class="fx-disclosure-cell"><span v-if="row.value.pred_flag==='harder'" class="red">↑ 比预估难</span><span v-else-if="row.value.pred_flag==='easier'" class="amber">↓ 比预估容易</span><small v-else>{{ row.value.predicted_difficulty?.toFixed(1) ?? '暂无' }}</small></div></td>
           <td class="pr-err-cell"><div class="fx-disclosure-cell"><span v-if="errorFor(row)" class="red pr-err-text" :title="`⚠ ${errorFor(row)?.count}人 ${errorText(row)}`">⚠ {{ errorFor(row)?.count }}人 <QuestionHtmlBlock :text="errorText(row)" inline wrap /></span><span v-else class="pr-hint">—</span></div></td>
         </tr>
-        <tr v-if="row.kind==='item' && expanded===row.value.id" class="pr-detail-row fx-disclosure-row"><td colspan="7"><div class="fx-disclosure-cell"><div class="pr-item-detail"><div><h3>{{ row.value.id }} · 题干</h3><QuestionContentRenderer :fallback="row.value.stem" typeset-text /><QuestionAnswerPreview v-if="row.value.answer" :title="`${row.value.id} · 逐题评价`" :question="{ question_text: row.value.stem, answer_text: row.value.answer }" /><p class="pr-hint">预估难度 {{ row.value.predicted_difficulty?.toFixed(1) ?? '暂无' }} · {{ row.value.predicted_source }}</p></div><div class="pr-detail-errors"><h3>已保存错法（前 5 条）</h3><template v-if="row.value.errors.length"><section class="pr-err-group" v-for="group in errorGroups(row.value.errors)" :key="group.name"><h4><span class="pr-chip pr-cat">{{ group.name }}</span><span class="pr-err-total">共 {{ group.total }} 人次</span></h4><ol><li v-for="(error,i) in group.errors" :key="i"><b>{{ error.count }}人</b> <QuestionHtmlBlock :text="error.reason" inline wrap /></li></ol></section></template><p v-else class="pr-hint">本项没有已保存的错法。</p><template v-if="row.value.distractors"><h3>选项分布</h3><p v-for="(n,key) in row.value.distractors.counts" :key="key">{{ key }}：{{ n }}人</p><p>{{ row.value.distractors.note }}</p></template></div></div></div></td></tr>
+        <tr v-if="row.kind==='item' && expanded===row.value.id" class="pr-detail-row fx-disclosure-row"><td colspan="7"><div class="fx-disclosure-cell"><div class="pr-item-detail question-surface">
+          <div>
+            <header class="question-heading">
+              <h3 class="question-number">{{ row.value.id }} · 题干</h3>
+              <span class="question-meta">得分率 {{ pct(displayRate(row.value, cls)) }}</span>
+              <div v-if="row.value.answer" class="question-actions">
+                <QuestionAnswerPreview caption="答案" :title="`${row.value.id} · 逐题评价`" :question="{ question_text: row.value.stem, answer_text: row.value.answer }" />
+              </div>
+            </header>
+            <QuestionContentRenderer :fallback="row.value.stem" typeset-text />
+            <p class="pr-hint">预估难度 {{ row.value.predicted_difficulty?.toFixed(1) ?? '暂无' }} · {{ row.value.predicted_source }}</p>
+          </div>
+          <div class="pr-detail-errors"><h3>已保存错法（前 5 条）</h3><template v-if="row.value.errors.length"><section class="pr-err-group" v-for="group in errorGroups(row.value.errors)" :key="group.name"><h4><span class="pr-chip pr-cat">{{ group.name }}</span><span class="pr-err-total">共 {{ group.total }} 人次</span></h4><ol><li v-for="(error,i) in group.errors" :key="i"><b>{{ error.count }}人</b> <QuestionHtmlBlock :text="error.reason" inline wrap /></li></ol></section></template><p v-else class="pr-hint">本项没有已保存的错法。</p><template v-if="row.value.distractors"><h3>选项分布</h3><p v-for="(n,key) in row.value.distractors.counts" :key="key">{{ key }}：{{ n }}人</p><p>{{ row.value.distractors.note }}</p></template></div></div></div></td></tr>
       </template><tr key="empty" v-if="!rows.length"><td colspan="7" class="pr-empty">
         没有符合条件的评分项。
         <AppButton v-if="filter !== 'all'" size="small" @click="selectFilter('all')">查看全部题目</AppButton>

@@ -121,7 +121,7 @@ onBeforeUnmount(() => controller?.abort())
     <SheetContent class="question-panel bank-question-sheet" overlay-class="bank-question-sheet-overlay" :aria-describedby="undefined">
       <SheetHeader class="question-panel__heading">
         <SheetTitle as="h2">{{ detail ? `第 ${detail.question_number || detail.id} 题` : '题库原题' }}</SheetTitle>
-        <QuestionAnswerPreview v-if="detail" :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
+        <QuestionAnswerPreview v-if="detail" caption="答案" :question="detail" :title="`第 ${detail.question_number || detail.id} 题`" />
       </SheetHeader>
       <StatePanel
         v-if="state === 'loading'"
@@ -145,7 +145,7 @@ onBeforeUnmount(() => controller?.abort())
           <div><dt>图片</dt><dd>{{ detail.has_images ? '包含' : '无' }}</dd></div>
         </dl>
 
-        <section class="question-panel__section">
+        <section class="question-panel__section question-reading">
           <h3>题干</h3>
           <QuestionContentRenderer
             :blocks="detail.rich_content.question_blocks"

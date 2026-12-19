@@ -117,7 +117,8 @@
 }
 
 .overview-tier-bar .is-unsteady {
-  background: var(--color-warning);
+  background: var(--color-warning-mark);
+  color: var(--color-warning);
 }
 
 .overview-tier-bar .is-stable {
@@ -126,6 +127,7 @@
 
 .overview-tier-bar .is-insufficient {
   background: var(--color-border-default);
+  color: var(--color-text-secondary);
 }
 
 .knowledge-overview-error {
@@ -144,13 +146,18 @@
 
 
 :is(.knowledge-overview-view, .type-mastery-sheet) .rate-low { --rate-color:var(--color-danger); }
-:is(.knowledge-overview-view, .type-mastery-sheet) .rate-mid { --rate-color:var(--color-warning); }
 :is(.knowledge-overview-view, .type-mastery-sheet) .rate-good { --rate-color:var(--color-accent); }
 :is(.knowledge-overview-view, .type-mastery-sheet) .rate-high { --rate-color:var(--color-success); }
 :is(.knowledge-overview-view, .type-mastery-sheet) .rate-none { --rate-color:var(--color-text-muted); }
 :is(.knowledge-overview-view, .type-mastery-sheet) :is(.rate-low, .rate-mid, .rate-good, .rate-high, .rate-none) {
   --rate-fill:color-mix(in srgb,var(--rate-color) 9%,var(--color-bg-surface));
   --rate-border:color-mix(in srgb,var(--rate-color) 22%,var(--color-border-default));
+}
+:is(.knowledge-overview-view, .type-mastery-sheet) .rate-mid {
+  --rate-color: var(--color-warning);
+  --rate-mark: var(--color-warning-mark);
+  --rate-fill: var(--color-warning-subtle);
+  --rate-border: var(--color-warning-line);
 }
 .knowledge-overview-view .mastery-map-legend i, :is(.knowledge-overview-view, .type-mastery-sheet) .mastery-map-related i { background:var(--rate-fill); border-color:var(--rate-border); }
 .mastery-map-legend .rate-none, .mastery-map-node.rate-none { background:repeating-linear-gradient(135deg,var(--color-bg-subtle),var(--color-bg-subtle) 4px,var(--color-border-subtle) 4px,var(--color-border-subtle) 6px); }
@@ -276,7 +283,6 @@
 .standing-row:hover td { background: var(--color-bg-subtle); }
 .standing-row.is-open td { background: var(--color-accent-subtle); }
 .standing-row.is-checked td { background: var(--color-accent-subtle); }
-.standing-row.is-open td:first-child { box-shadow: inset 3px 0 var(--color-accent); }
 .standing-divider td {
   padding: calc(var(--space-1) / 2) var(--space-2); font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold);
   color: var(--color-text-muted); background: var(--color-bg-subtle);
@@ -287,16 +293,16 @@
   display: inline-block; padding: 2px 6px; border-radius: 999px;
   font-size: var(--font-size-caption); font-weight: var(--font-weight-semibold); white-space: nowrap;
 }
-.standing-tier.is-top { background: var(--color-success-subtle); color: var(--color-success); }
-.standing-tier.is-upper { background: var(--color-info-subtle); color: var(--color-info); }
+.standing-tier.is-top { background: var(--color-success-subtle); color: var(--color-success-ink); }
+.standing-tier.is-upper { background: var(--color-info-subtle); color: var(--color-info-ink); }
 .standing-tier.is-lower { background: var(--color-warning-subtle); color: var(--color-warning); }
-.standing-tier.is-support { background: var(--color-danger-subtle); color: var(--color-danger); }
+.standing-tier.is-support { background: var(--color-danger-subtle); color: var(--color-danger-ink); }
 .standing-tier.is-none { background: var(--color-bg-subtle); color: var(--color-text-muted); }
 .standing-muted { color: var(--color-text-muted); }
 .standing-pos { white-space: nowrap; }
 .pos-rank { font-size: var(--font-size-caption); color: var(--color-text-primary); font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
-.trend-up { color: var(--color-success); font-weight: var(--font-weight-semibold); }
-.trend-down { color: var(--color-danger); font-weight: var(--font-weight-semibold); }
+.trend-up { color: var(--color-success-ink); font-weight: var(--font-weight-semibold); }
+.trend-down { color: var(--color-danger-ink); font-weight: var(--font-weight-semibold); }
 .standing-trend { display: grid; justify-items: start; gap: 2px; white-space: nowrap; line-height: var(--line-height-tight); }
 .warn-badge {
   display: inline-block; padding: 1px 5px; border-radius: 999px;
@@ -442,9 +448,9 @@
 }
 .standing-roster-legend strong { color: var(--color-text-primary); font-variant-numeric: tabular-nums; }
 .standing-roster-legend i { display: inline-block; width: 8px; height: 8px; margin-inline-end: 2px; border-radius: 2px; }
-:is(.standing-roster-meter, .standing-roster-legend) .is-weak { background: color-mix(in srgb, var(--color-danger) 62%, var(--color-bg-surface)); }
-:is(.standing-roster-meter, .standing-roster-legend) .is-unsteady { background: color-mix(in srgb, var(--color-warning) 55%, var(--color-bg-surface)); }
-:is(.standing-roster-meter, .standing-roster-legend) .is-stable { background: color-mix(in srgb, var(--color-success) 54%, var(--color-bg-surface)); }
+:is(.standing-roster-meter, .standing-roster-legend) .is-weak { background: var(--color-danger); }
+:is(.standing-roster-meter, .standing-roster-legend) .is-unsteady { background: var(--color-warning-mark); }
+:is(.standing-roster-meter, .standing-roster-legend) .is-stable { background: var(--color-success); }
 :is(.standing-roster-meter, .standing-roster-legend) .is-insufficient { background: var(--color-border-strong); }
 :is(.standing-roster-meter, .standing-roster-legend) .is-unobserved { background: var(--color-bg-subtle); box-shadow: inset 0 0 0 1px var(--color-border-default); }
 .standing-roster-targets { list-style: none; margin: 0; padding: 0; }
@@ -485,9 +491,9 @@
 .standing-roster-movement small { font-weight: var(--font-weight-regular); }
 .standing-roster-movement dd span { flex: 1; height: 6px; background: var(--color-bg-subtle); border-radius: var(--radius-tag); }
 .standing-roster-movement i { display: block; height: 100%; border-radius: inherit; background: currentColor; opacity: .7; }
-.standing-roster-movement .is-up { color: var(--color-success); }
+.standing-roster-movement .is-up { color: var(--color-success-ink); }
 .standing-roster-movement .is-flat i { color: var(--color-accent); }
-.standing-roster-movement .is-down { color: var(--color-danger); }
+.standing-roster-movement .is-down { color: var(--color-danger-ink); }
 @container (max-width: 1080px) {
   .standing-workspace {
     grid-template-columns: minmax(0, 1fr); grid-template-rows: none; align-content: start;

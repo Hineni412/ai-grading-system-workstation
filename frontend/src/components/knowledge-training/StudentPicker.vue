@@ -192,7 +192,7 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
             <AppButton variant="ghost" size="small" @click="toggleClass(group)">{{ groupSelected(group) === group.list.length ? '取消本班' : '全选本班' }}</AppButton>
           </div>
           <div class="picker-grid">
-            <div v-for="student in group.list" :key="student.student_id" class="picker-row" :class="{ 'is-selected': selected.includes(student.student_id) }" role="group" :aria-label="'学生' + student.student_name" :title="student.student_name + ' ' + student.student_code" tabindex="0" @click="toggle(student.student_id, $event)" @keydown.space.prevent="toggle(student.student_id, $event)" @keydown.enter.prevent="toggle(student.student_id, $event)">
+            <div v-for="student in group.list" :key="student.student_id" class="picker-row app-student-option" :class="{ 'is-selected': selected.includes(student.student_id) }" role="group" :aria-label="'学生' + student.student_name" :title="student.student_name + ' ' + student.student_code" tabindex="0" @click="toggle(student.student_id, $event)" @keydown.space.prevent="toggle(student.student_id, $event)" @keydown.enter.prevent="toggle(student.student_id, $event)">
               <TCheckbox :aria-label="'选择' + student.student_name" :checked="selected.includes(student.student_id)" @click.stop @keydown.stop @change="(_, { e }) => toggle(student.student_id, e as MouseEvent | KeyboardEvent)" />
               <span class="picker-id"><strong class="picker-name">{{ student.student_name }}</strong><small v-if="codeText(student, group.showClass)" class="picker-code">{{ codeText(student, group.showClass) }}</small></span>
               <span class="picker-tail"><span class="student-picker-score" :class="scoreClass(student)">{{ score(student) }}</span><span v-if="counts.get(student.student_id)" class="picker-weak">薄弱 {{ counts.get(student.student_id) }}</span>
@@ -233,9 +233,9 @@ function codeText(student: TrainingReadStudent, showClass: boolean) {
 .picker-group{position:sticky;top:0;z-index:2;background:var(--color-bg-app);height:32px;display:flex;align-items:center;gap:var(--space-2);padding:0 var(--space-2);font-size:var(--font-size-caption);font-weight:var(--font-weight-semibold)}
 .picker-group .app-button{margin-left:auto}
 .picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
-.picker-row{display:flex;align-items:center;gap:var(--space-2);height:36px;padding:0 var(--space-2);border-radius:var(--radius-control);cursor:pointer;min-width:0}
-.picker-row:hover{background:var(--color-bg-subtle)}
-.picker-row.is-selected{background:var(--color-accent-subtle)}
+.picker-row{display:flex;align-items:center;gap:var(--space-2);height:36px;cursor:pointer;min-width:0}
+.picker-row.is-selected .picker-name{color:var(--color-accent-hover)}
+.picker-row:focus-visible{outline-offset:-2px}
 .picker-id{display:flex;align-items:baseline;gap:var(--space-2);min-width:0}
 .picker-name,.picker-code{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .picker-name{font-size:var(--font-size-dense);font-weight:var(--font-weight-medium)}

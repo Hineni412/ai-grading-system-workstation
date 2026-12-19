@@ -49,15 +49,20 @@ def corrected_scan_decisions(
     if not assignments:
         return list(decisions)
     root = data_root.resolve()
+    normalized: dict[str, str] = {}
 
     def key(path: object) -> str:
         if not path:
             return ""
+        raw = str(path)
+        if raw in normalized:
+            return normalized[raw]
         try:
             path = stored_file_location(path, root=root, data_root=root)
         except ControlledFileForbidden:
             pass
-        return os.path.normcase(os.path.normpath(str(path)))
+        normalized[raw] = os.path.normcase(os.path.normpath(str(path)))
+        return normalized[raw]
 
     # Imported scores have no paper images; an empty path is not a paper identity.
     by_front = {key(row["front_image"]): row for row in assignments

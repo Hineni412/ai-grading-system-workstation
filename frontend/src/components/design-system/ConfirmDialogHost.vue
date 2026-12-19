@@ -16,8 +16,10 @@ const cancelButton = ref<{ focus?: () => void } | null>(null)
 const confirmButton = ref<{ focus?: () => void } | null>(null)
 
 const isAlert = computed(() => confirmRequest.value?.kind === 'alert')
+const activated = ref(!!confirmRequest.value)
 let opener: HTMLElement | null = null
 watch(confirmRequest, request => {
+  if (request) activated.value = true
   const active = document.activeElement
   if (request && active instanceof HTMLElement && !active.closest('.app-confirm')) {
     opener = active === document.body ? null : active
@@ -44,7 +46,7 @@ function onCancel() {
 </script>
 
 <template>
-  <AlertDialogRoot :open="!!confirmRequest" @update:open="onOpenChange">
+  <AlertDialogRoot v-if="activated" :open="!!confirmRequest" @update:open="onOpenChange">
     <AlertDialogPortal>
       <AlertDialogOverlay class="app-confirm-overlay fx-overlay" />
       <AlertDialogContent

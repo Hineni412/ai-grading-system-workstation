@@ -99,16 +99,16 @@ p { margin:var(--space-2) 0 }
 .qi-numbers small { display:block }
 strong { font-size:var(--font-size-h2); font-variant-numeric:tabular-nums }
 .qi-meter { display:flex; gap:3px; height:9px; border-radius:4px; overflow:hidden; margin:var(--space-3) 0 var(--space-2) }
-.full { background:#78c6a4 }
-.partial { background:#e2bc65 }
-.zero { background:#eba59e }
+.full { background:var(--yz-series-good) }
+.partial { background:var(--yz-series-partial) }
+.zero { background:var(--yz-series-zero) }
 .qi-band { width:100%; padding:var(--space-2); border:0; background:transparent; border-radius:var(--radius-control); gap:var(--space-2) }
 .qi-band i { width:10px; height:10px; border-radius:2px }
 .qi-band span { margin-left:auto }
 .qi-band small { min-width:36px; text-align:right }
 .qi-band:disabled { opacity:.55 }
-.qi-band:hover:not(:disabled), .qi-band[aria-pressed=true] { background:var(--color-accent-subtle); color:var(--color-accent) }
-.qi-band[aria-pressed=true] { box-shadow:inset 3px 0 var(--color-accent) }
+.qi-band:hover:not(:disabled, [aria-pressed=true]) { background:var(--color-bg-subtle) }
+.qi-band[aria-pressed=true] { background:var(--color-bg-selected); color:var(--color-accent) }
 .qi-person { border-top:1px solid var(--border); margin-top:var(--space-4); padding-top:var(--space-3) }
 .qi-person .qi-row small { margin-right:auto }
 .qi-person .qi-row:last-child > * { flex:1 }

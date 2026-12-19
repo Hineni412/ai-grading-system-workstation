@@ -1,10 +1,14 @@
 <script lang="ts">
 // 只保留本次页面跳转的位置，不保存考试资料或在其他学期复用。
 type ExamDetails = 'steps' | 'tools' | null
-let lastVisit: {
+interface WorkbenchVisit {
   sessionId: number | null; volumeId: string | null; expanded: ExamDetails; showWaiting: boolean
   scrollTop: number; buttonId: string; step?: string
-} | undefined
+  banner?: BannerPosition; evidence: EvidencePosition; chosen: string[] | null
+  previousSelection?: number | null
+  viewedSession?: number
+}
+let lastVisit: WorkbenchVisit | undefined
 </script>
 
 <script setup lang="ts">
@@ -20,9 +24,9 @@ import WorkbenchCurrentExam from '../components/workbench/WorkbenchCurrentExam.v
 import WorkbenchBanner from '../components/workbench/WorkbenchBanner.vue'
 import { useWorkbenchReport } from '../components/workbench/useWorkbenchReport'
 import { initialWorkbenchKey } from '../components/workbench/initial-workbench'
-import type { Cause } from '../components/workbench/workbench-report'
+import { causeKey, type BannerPosition, type EvidencePosition, type Cause } from '../components/workbench/workbench-report'
 import WorkbenchRecentExams from '../components/workbench/WorkbenchRecentExams.vue'
-import { activeJobs, buildTodoRows, buildExamSteps, overviewReadIssue, setupPath, type TodoReadIssue } from '../components/workbench/workbench-home'
+import { activeJobs, buildTodoRows, buildExamSteps, overviewReadIssue, setupPath, workbenchGreeting, type TodoReadIssue } from '../components/workbench/workbench-home'
 import { taskSessionId } from '../components/shell/task-center-format'
 import { TERMINAL_JOB_STATUSES } from '../api/jobs'
 import { fetchRegionReadiness, type RegionReadiness } from '../api/template-regions'
@@ -31,10 +35,12 @@ import { listTrainingPapers } from '../api/training-paper-list'
 import type { TrainingPaperListResponse } from '../api/training'
 import { examPickerKey, useSessionSwitch } from '../composables/useSessionSwitch'
 import { useCurriculumScopeStore } from '../stores/curriculum-scope'
+import { useConfigWorkspaceStore } from '../stores/config-workspace'
 import { useSessionStore } from '../stores/session'
 import { useWorkbenchStore } from '../stores/workbench'
 import { useResultsCenterStore } from '../stores/results-center'
 import { useJobStore } from '../stores/jobs'
+import { prepareDestination } from '../router/warmup'
 import '../styles/workbench.css'
 
 const WorkbenchFollowUp = defineAsyncComponent(() => import('../components/workbench/WorkbenchFollowUp.vue'))
@@ -45,6 +51,15 @@ const curriculumScope = useCurriculumScopeStore()
 const workbenchStore = useWorkbenchStore()
 const jobStore = useJobStore()
 const { switchSession, startNewSession } = useSessionSwitch()
+const returning = lastVisit
+lastVisit = undefined
+// 最近考试的“看成绩”临时打开另一场，点考试名称才切换首页。保留之后主动更换的考试和未保存的配置。
+if (returning?.viewedSession && returning.viewedSession === sessionStore.selectedSessionId
+  && returning.volumeId === curriculumScope.selectedVolumeId && returning.sessionId !== null
+  && sessionStore.sessions.some(s => s.id === returning.sessionId)
+  && useConfigWorkspaceStore().selectSession(returning.sessionId)) {
+  sessionStore.selectSession(returning.sessionId)
+}
 const examPicker = inject(examPickerKey, ref(false))
 const jobs = computed(() => activeJobs(Object.values(jobStore.jobs)))
 const initial = inject(initialWorkbenchKey, undefined)?.()
@@ -80,10 +95,7 @@ let readinessController: AbortController | null = null
 let analysisController: AbortController | null = null
 let trainingController: AbortController | null = null
 
-const today = new Date()
-const todayLabel = `${today.getMonth() + 1}月${today.getDate()}日星期${'日一二三四五六'[today.getDay()]}`
-const hour = today.getHours()
-const greeting = hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
+const greeting = workbenchGreeting()
 const inputs = computed(() => ({ sessionId: sessionStore.selectedSessionId, overview: workbenchStore.overview,
   readiness: readiness.value, analysis: analysis.value, jobs: jobs.value, training: training.value }))
 const todo = computed(() => buildTodoRows(inputs.value))
@@ -108,19 +120,34 @@ const bannerSession = computed(() => hero.value?.current_session
 const mainTask = computed(() => hero.value && !finished.value
   ? need.value.find(row => row.group === 'exam' && row.id !== 'bank' && !(busy.value && row.id === 'review')) : undefined)
 const remaining = computed(() => need.value.filter(row => row !== mainTask.value))
-const chosen = shallowRef<Cause[]>([])
-const dialog = ref<'people' | 'spread' | 'lesson' | 'rules' | null>(null)
-const followOpen = ref(false)
+const banner = ref<InstanceType<typeof WorkbenchBanner>>()
+const causePanel = ref<InstanceType<typeof WorkbenchCauses>>()
+const followPanel = ref<InstanceType<typeof WorkbenchFollowUp>>()
+const bannerPosition = ref<BannerPosition>()
+const evidence = ref<EvidencePosition>({})
+const chosenKeys = ref<string[] | null>(null)
+const chosen = computed({
+  get(): Cause[] {
+    const data = currentCauses.value
+    if (!data) return []
+    if (!chosenKeys.value) return data.picks
+    const available = [...data.suggested, ...(data.small ? [data.small] : [])]
+    return chosenKeys.value.flatMap(key => available.filter(c => causeKey(c) === key))
+  },
+  set(items: Cause[]) { chosenKeys.value = items.map(causeKey) },
+})
 const lessonTarget = ref<HTMLElement>()
 const showFollow = computed(() => previous.value && causes.value?.follow)
-watch(causes, data => {
-  chosen.value = data?.picks ?? []
-  dialog.value = null
-  followOpen.value = false
-}, { immediate: true })
+watch([() => sessionStore.selectedSessionId, () => curriculumScope.selectedVolumeId], () => {
+  chosenKeys.value = null
+  evidence.value = {}
+  bannerPosition.value = undefined
+})
 function openLesson() {
-  if (chosen.value.length) dialog.value = 'lesson'
-  else openPath('/results?tab=lesson')
+  const questions = [...new Set(chosen.value.flatMap(c => c.questions))]
+  void router.push({ path: '/results', query: {
+    tab: 'lesson', session: sessionStore.selectedSessionId, question: questions[0], priority: questions,
+  } })
 }
 const failures = computed(() => {
   const issues: TodoReadIssue[] = []
@@ -137,7 +164,8 @@ const todoLoading = computed(() => workbenchStore.overviewState === 'loading'
   || trainingState.value === 'loading' || readinessState.value === 'loading' || analysisState.value === 'loading')
 const emptyExamScope = computed(() => sessionStore.loadState === 'ready' && sessionStore.selectedSessionId === null
   && workbenchStore.overviewState === 'empty' && workbenchStore.overview?.recent_sessions.length === 0)
-const showAgenda = computed(() => todoLoading.value || failures.value.length > 0
+// 已有本场进度时，单独读取训练卷不应插入空待办卡，再把当前考试推回原位。
+const showAgenda = computed(() => (!hero.value && todoLoading.value) || failures.value.length > 0
   || jobs.value.length > 0 || remaining.value.length > 0 || waiting.value.length > 0)
 
 async function loadTraining() {
@@ -276,14 +304,22 @@ watch([() => sessionStore.loadState === 'ready' ? sessionStore.selectedSessionId
 }, { immediate: true })
 onBeforeUnmount(() => { readinessController?.abort(); analysisController?.abort(); trainingController?.abort() })
 
-onBeforeRouteLeave(() => {
+let recentVisit: WorkbenchVisit | undefined
+function captureVisit(): WorkbenchVisit | undefined {
   const button = document.activeElement
   const workspace = page.value?.closest('.main-workspace')
-  lastVisit = button instanceof HTMLButtonElement && (button.id || button.dataset.stepId) && page.value?.contains(button) && workspace ? {
+  const trigger = button instanceof HTMLButtonElement && page.value?.contains(button) ? button : undefined
+  return workspace ? {
     sessionId: sessionStore.selectedSessionId, volumeId: curriculumScope.selectedVolumeId,
     expanded: expanded.value, showWaiting: showWaiting.value, scrollTop: workspace.scrollTop,
-    buttonId: button.id, step: button.dataset.stepId,
+    buttonId: trigger?.id ?? '', step: trigger?.dataset.stepId,
+    banner: banner.value?.position(), evidence: { ...evidence.value }, chosen: chosenKeys.value,
+    previousSelection: previousSelection.value,
   } : undefined
+}
+onBeforeRouteLeave(to => {
+  lastVisit = to.path === '/results' && recentVisit?.viewedSession === sessionStore.selectedSessionId
+    ? recentVisit : captureVisit()
 })
 // 切换考试后上方内容可能增减，只在考试名称被挤出可见区域时跟随焦点滚动。
 watch(todoLoading, loading => {
@@ -292,26 +328,33 @@ watch(todoLoading, loading => {
     active.scrollIntoView({ block: 'nearest' })
   }
 }, { flush: 'post' })
-const returning = lastVisit
-lastVisit = undefined
 if (returning && returning.sessionId === sessionStore.selectedSessionId && returning.volumeId === curriculumScope.selectedVolumeId) {
   expanded.value = returning.expanded
   showWaiting.value = returning.showWaiting
-  const stop = watch(() => !todoLoading.value, async ready => {
+  previousSelection.value = returning.previousSelection
+  bannerPosition.value = returning.banner
+  evidence.value = returning.evidence
+  chosenKeys.value = returning.chosen
+  const stop = watch(() => !todoLoading.value && !reportLoading.value && (!currentCauses.value || !!causePanel.value)
+    && (!showFollow.value || !!followPanel.value), async (ready, _, onCleanup) => {
     if (!ready) return
-    stop()
+    let cancelled = false
+    onCleanup(() => { cancelled = true })
     await nextTick()
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    if (cancelled) return
+    stop()
     const workspace = page.value?.closest('.main-workspace')
     if (!workspace || sessionStore.selectedSessionId !== returning.sessionId || curriculumScope.selectedVolumeId !== returning.volumeId) return
-    if (document.activeElement !== document.body && document.activeElement?.id !== 'workbench-title') return
+    const active = document.activeElement
+    if (active !== document.body && active?.id !== 'workbench-title' && !active?.closest('a[href="/workbench"]')) return
     const button = returning.step ? page.value?.querySelector<HTMLElement>(`[data-step-id="${returning.step}"]`)
       : document.getElementById(returning.buttonId)
     workspace.scrollTop = returning.scrollTop
     if (button && page.value?.contains(button) && button.getClientRects().length) {
       button.focus({ preventScroll: true })
-      button.scrollIntoView({ block: 'nearest' })
     }
-  }, { flush: 'post' })
+  }, { flush: 'post', immediate: true })
 }
 
 function openPath(path: string) { void router.push(path) }
@@ -337,8 +380,13 @@ async function selectExam(id: number | null, path?: string, undo = false) {
     selectionError.value = '考试列表已变化，请重新读取后选择。'
     return
   }
+  const visit = path === '/results' && id !== null && before !== null && before !== id ? captureVisit() : undefined
   if (!await switchSession(id) || sessionStore.selectedSessionId !== id) return
-  if (path) openPath(path)
+  if (visit && id !== null) {
+    recentVisit = { ...visit, viewedSession: id }
+    try { await router.push({ path: '/results', query: { session: id } }) }
+    finally { recentVisit = undefined }
+  } else if (path) openPath(path)
   else if (undo) {
     await nextTick()
     const target = document.getElementById(`workbench-exam-${id ?? before}`)
@@ -357,20 +405,21 @@ async function retryRecent() {
 <template>
   <section ref="page" class="workbench-view" aria-labelledby="workbench-title">
     <PageHeader title="工作台" title-id="workbench-title">
-      <template #meta>{{ greeting }}，{{ todayLabel }}</template>
+      <template #meta>{{ greeting }}</template>
       <template v-if="!emptyExamScope" #actions>
-        <AppButton size="small" @click="startNewSession('zhixue_import')"><template #leading><FileInput :size="15" aria-hidden="true" /></template>导入已有考试</AppButton>
-        <AppButton size="small" :variant="sessionStore.selectedSessionId === null && !need.length ? 'primary' : 'secondary'" @click="startNewSession()"><template #leading><Plus :size="15" aria-hidden="true" /></template>新建考试</AppButton>
+        <AppButton id="workbench-import" size="small" @click="startNewSession('zhixue_import')"><template #leading><FileInput :size="15" aria-hidden="true" /></template>导入已有考试</AppButton>
+        <AppButton id="workbench-new" size="small" :variant="sessionStore.selectedSessionId === null && !need.length ? 'primary' : 'secondary'" @click="startNewSession()"><template #leading><Plus :size="15" aria-hidden="true" /></template>新建考试</AppButton>
       </template>
     </PageHeader>
     <div class="workbench-content">
       <div class="workbench-grid">
         <div class="workbench-primary">
-          <WorkbenchBanner v-if="bannerSession" :key="bannerSession.id" :session="bannerSession" :overview="hero" :action="mainTask"
+          <WorkbenchBanner v-if="bannerSession" ref="banner" :restore="bannerPosition" :key="bannerSession.id" :session="bannerSession" :overview="hero" :action="mainTask"
+            @prepare-results="prepareDestination(router, '/results')"
             :step="steps.find(step => step.id === currentStep)" :busy="busy" :finished="finished" :pending="pending"
             :report="currentReport" :picks="finished ? chosen : []" :candidate="currentCauses?.candidate"
             :small-group="currentCauses?.small"
-            :blocked="examPicker || !!dialog || followOpen"
+            :blocked="examPicker"
             :issue="reportIssue" @choose="examPicker = true" @select="selectStep" @open="openPath"
             @lesson="openLesson" @retry="loadOverview" />
           <div ref="lessonTarget" class="workbench-lesson-slot" />
@@ -386,15 +435,16 @@ async function retryRecent() {
             </template>
           </StatePanel>
           <WorkbenchRecentExams v-else :items="recent" :session-id="sessionStore.selectedSessionId"
+            @prepare-results="prepareDestination(router, '/results')"
             :state="recentState" :selection-error="selectionError" :current-action="currentAction"
             :undo-label="previousSelection === undefined ? '' : previousSelection === null ? '取消选择' : '切回上一场'"
             @select="selectExam" @retry="retryRecent" @choose="examPicker = true"
             @undo="previousSelection !== undefined && selectExam(previousSelection, undefined, true)" />
         </div>
         <div class="workbench-secondary">
-          <WorkbenchCauses v-if="currentCauses && hero" v-model:chosen="chosen" v-model:dialog="dialog"
+          <WorkbenchCauses v-if="currentCauses && hero" ref="causePanel" v-model:chosen="chosen" v-model:position="evidence"
             :lesson-target="lessonTarget" :data="currentCauses" :session="hero.current_session!.id" @open="openPath" />
-          <WorkbenchFollowUp v-else-if="showFollow && previous && causes" v-model:open="followOpen"
+          <WorkbenchFollowUp v-else-if="showFollow && previous && causes" ref="followPanel" :session="previous.id"
             :name="previous.name" :data="causes" :checks="follow" @open="openPath" />
           <aside v-else-if="hero && finished" class="workbench-panel workbench-side">
             <header class="workbench-panel-heading"><h2>{{ hero.current_session?.kind === 'zhixue_import' ? '本场学情' : '本场错因' }}</h2></header>

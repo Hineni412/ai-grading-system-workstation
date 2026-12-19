@@ -92,7 +92,7 @@ watch(() => props.rows, () => {
   for (const rowId of Object.keys(goalDrafts.value)) {
     if (!scoreErrors.value[`${rowId}:goal`]) delete goalDrafts.value[rowId]
   }
-}, { deep: true })
+})
 const choiceScore = ref<number | null>(null)
 const fillQuestionScore = ref<number | null>(null)
 const lastBulkEdit = ref<{ label: string; before: ConfigEditorEdit[] } | null>(null)
@@ -914,6 +914,7 @@ function focusSelectedWarning(): void {
           v-for="group in scoringGroups"
           :key="group.key"
           type="button"
+          class="app-choice-mark"
           :class="{ 'is-active': activePartKey === group.key }"
           :aria-current="activePartKey === group.key ? 'location' : undefined"
           :title="group.title"
@@ -1087,8 +1088,8 @@ function focusSelectedWarning(): void {
           </div>
         </template>
         <template v-else>
-        <header class="rubric-part__heading">
-          <h3>{{ group.title }}</h3>
+        <header class="rubric-part__heading question-heading">
+          <h3 class="question-number">{{ group.title }}</h3>
           <span class="rubric-part__total">{{ groupHeaderMeta(group) }}</span>
           <slot name="groupAction" :row="group.reference" :objective="group.objective" />
           <span v-if="!group.objective && !groupLocked(group) && (group.reference.equation_policy || !requiresProcess(group.reference))" class="rubric-part__mode">
@@ -1223,7 +1224,7 @@ function focusSelectedWarning(): void {
       @keydown.esc.stop="closeDetail(true)"
     >
       <header class="rubric-detail__header">
-        <h3 id="rubric-detail-title" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
+        <h3 id="rubric-detail-title" class="question-number" ref="detailHeading" tabindex="-1">{{ detailTitle }}</h3>
         <AppButton v-if="detailQuestionId && canPreview" size="small" variant="ghost"
           @click="emit('preview', detailQuestionId)"><FileText :size="14" aria-hidden="true" />题面</AppButton>
         <AppButton

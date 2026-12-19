@@ -2,7 +2,7 @@
 import { computed, ref, useTemplateRef, watch, watchEffect } from 'vue'
 import { loadRouteLocation, useRouter } from 'vue-router'
 import { openReviewEntry } from '../../api/review-entry'
-import { Check, ChevronRight, CircleAlert, Columns2, Search } from '@lucide/vue'
+import { Check, ChevronRight, CircleAlert, Search } from '@lucide/vue'
 
 import type { ResultsCenterQuestion } from '../../api/results-center'
 import type { ReviewQuestionSummary } from '../../api/review'
@@ -13,7 +13,6 @@ import { useResultsCenterStore } from '../../stores/results-center'
 import { formatScore, isCompleteStudent, studentRate } from '../results-center/results-overview'
 import { isSpotCheckScope, reviewSpotChecks, type SpotCheck, type SpotCheckScope } from '../review/spot-check'
 import { pendingCount as questionPending } from '../review/review-status'
-import ScanAnswerComparison from './ScanAnswerComparison.vue'
 import type { InterventionState, InterventionSummary, OverviewFilter, ReviewOverviewPosition, ScanStageId } from './scan-stage'
 
 const props = defineProps<{
@@ -45,6 +44,7 @@ const firstPendingQuestionId = computed(() => (
 ))
 
 const OBJECTIVE_QUESTION_TYPES = new Set(['choice', 'single_choice', 'multi_choice', 'fill_blank'])
+const LOW_RATE_THRESHOLD = 40
 const examResults = computed(() => resultsStore.results?.session_id === props.sessionId ? resultsStore.results : null)
 const resultsQuestions = computed(() => new Map<string, ResultsCenterQuestion>(
   (examResults.value?.questions ?? []).map((question) => [question.question_id, question]),
@@ -64,7 +64,7 @@ watchEffect(() => {
   const entry = position.questionId === null
     ? '[data-pending-review]'
     : `[data-question-tile="${CSS.escape(position.questionId)}"]`
-  const spotCheck = position.spotCheck && !position.comparing && position.questionId !== null
+  const spotCheck = position.spotCheck && position.questionId !== null
     ? element.querySelector<HTMLElement>(`[data-spot-check="${CSS.escape(position.questionId)}"]`)
     : null
   const target = spotCheck ?? element.querySelector<HTMLElement>(entry)
@@ -80,13 +80,20 @@ interface ReviewTile {
   pending: number
   status: string
   rate: number | null
+  rateText: string
+  low: boolean
   average: number | null
 }
 function reviewTile(question: ReviewQuestionSummary): ReviewTile {
   const results = resultsQuestions.value.get(question.question_id)
   const rate = results?.average_score != null && question.max_score > 0
-    ? Math.min(100, Math.round((results.average_score / question.max_score) * 100))
+    ? Math.min(100, results.average_score * 100 / question.max_score)
     : null
+  const low = rate !== null && rate < LOW_RATE_THRESHOLD
+  const rounded = rate === null ? null : Math.round(rate)
+  // 临界值按实际得分率着色，避免把略低于 40% 的题显示成暖色的 40%。
+  const rateText = rounded === null ? '—'
+    : low && rounded === LOW_RATE_THRESHOLD ? `<${LOW_RATE_THRESHOLD}%` : `${rounded}%`
   const pending = questionPending(question)
   const confirmed = question.teacher_confirmed_count ?? 0
   const spot = pending && activeFilter.value !== 'spot' ? undefined
@@ -98,22 +105,15 @@ function reviewTile(question: ReviewQuestionSummary): ReviewTile {
     status: spot ? `建议抽查 ${spot.sampleCount} 份` : pending > 0 ? `待处理 ${pending} 份`
       : confirmed > 0 ? `已确认 ${confirmed} 份` : question.ai_ready_count ? 'AI 已完成' : '',
     rate,
+    rateText,
+    low,
     average: results?.average_score ?? null,
   }
 }
 const filter = ref<OverviewFilter>('all')
-const comparing = ref(false)
-const selectedQuestion = ref<string | null>(null)
-watch(() => props.sessionId, () => {
-  comparing.value = false
-  filter.value = 'all'
-  selectedQuestion.value = null
-})
+watch(() => props.sessionId, () => { filter.value = 'all' })
 watch(() => props.returnPosition, position => {
-  if (!position) return
-  filter.value = position.filter
-  comparing.value = position.comparing
-  selectedQuestion.value = position.questionId
+  if (position) filter.value = position.filter
 }, { immediate: true })
 const visibleFilters = computed(() => ([
   { key: 'all', label: '全部', count: props.questions.length },
@@ -130,24 +130,14 @@ const reviewRateGroups = computed(() => [
   { label: '客观题', tiles: visibleTiles.value.filter(tile => OBJECTIVE_QUESTION_TYPES.has(tile.question.question_type ?? '')) },
   { label: '解答题', tiles: visibleTiles.value.filter(tile => !OBJECTIVE_QUESTION_TYPES.has(tile.question.question_type ?? '')) },
 ].filter(group => group.tiles.length))
-const comparison = computed(() => {
-  if (!comparing.value) return null
-  const tiles = visibleTiles.value
-  return tiles.find(tile => tile.question.question_id === selectedQuestion.value)
-    ?? tiles.find(tile => tile.pending) ?? tiles.find(tile => tile.spot) ?? tiles[0]
-})
 function scopeFor(tile: ReviewTile): 'all' | 'teacher_pending' | SpotCheckScope {
   if (activeFilter.value === 'spot' && tile.spot) return tile.spot.scope
   if (activeFilter.value === 'pending') return 'teacher_pending'
   return 'all'
 }
 function tileAriaLabel(tile: ReviewTile): string {
-  const rateText = tile.rate === null ? '暂无得分率' : `得分率 ${tile.rate}%`
-  return [tile.question.question_id, rateText, tile.status, comparing.value ? '并排看卷' : '查看本题答卷'].filter(Boolean).join('，')
-}
-function selectTile(tile: ReviewTile) {
-  selectedQuestion.value = tile.question.question_id
-  if (!comparing.value) openReview(scopeFor(tile), selectedQuestion.value)
+  const rateText = tile.rate === null ? '暂无得分率' : `得分率 ${tile.rateText}`
+  return [tile.question.question_id, rateText, tile.status, '查看本题答卷'].filter(Boolean).join('，')
 }
 
 const scoreDistribution = computed(() => {
@@ -188,7 +178,6 @@ function openReview(scope: 'all' | 'teacher_pending' | SpotCheckScope, questionI
     scanReviewQuestion: fromSummary ? null : questionId,
     scanReviewSpotCheck: isSpotCheckScope(scope),
     scanReviewFilter: activeFilter.value,
-    scanReviewComparing: comparing.value && !fromSummary,
   })
   const cancel = questionId ? openReviewEntry(props.sessionId, questionId) : undefined
   void router.push({
@@ -254,19 +243,15 @@ function selectStage(id: ScanStageId): void {
           去处理 {{ interventionPending }} 项 <ChevronRight :size="16" aria-hidden="true" />
         </AppButton>
       </div>
-      <div class="review-main" :class="{ 'is-comparing': comparison }">
+      <div class="review-main">
         <section class="review-rates" aria-label="各题得分率">
           <div class="review-rates__head">
             <h2>各题得分率</h2>
-            <small v-if="visibleFilters.length < 2" class="review-rates__count">共 {{ questions.length }} 题</small>
+            <small v-if="visibleFilters.length < 2">共 {{ questions.length }} 题</small>
             <div v-else class="app-segmented" role="group" aria-label="按题筛选">
               <button v-for="option in visibleFilters" :key="option.key" type="button" :aria-pressed="activeFilter === option.key"
                 @click="filter = option.key">{{ option.label }} {{ option.count }} 题</button>
             </div>
-            <AppButton size="small" :variant="comparing ? 'primary' : 'secondary'" :aria-pressed="comparing"
-              @click="comparing = !comparing">
-              <Columns2 :size="15" aria-hidden="true" />{{ comparing ? '返回总览' : '并排看卷' }}
-            </AppButton>
           </div>
           <div v-for="group in reviewRateGroups" :key="group.label" class="review-rate-group">
             <h3>{{ group.label }}</h3>
@@ -275,38 +260,42 @@ function selectStage(id: ScanStageId): void {
                 v-for="tile in group.tiles" :key="tile.question.question_id"
                 type="button"
                 class="review-rate-tile fx-lift"
-                :class="{ 'has-pending': tile.pending > 0 && !tile.spot, 'has-spot': tile.spot }"
+                :class="{
+                  'has-pending': tile.pending > 0 && !tile.spot,
+                  'has-spot': tile.spot,
+                  'is-low': tile.low,
+                }"
                 :data-question-tile="tile.question.question_id"
                 :title="tile.spot?.reason ?? (tile.question.teacher_confirmed_count ? '教师已确认 ' + tile.question.teacher_confirmed_count + ' 份' : undefined)"
-                :aria-pressed="comparing ? comparison === tile : undefined"
                 :aria-label="tileAriaLabel(tile)"
-                @click="selectTile(tile)"
+                @click="openReview(scopeFor(tile), tile.question.question_id)"
               >
-                <strong class="review-rate-tile__question" :title="tile.question.question_id">{{ tile.question.question_id }}</strong>
+                <span class="review-rate-tile__head">
+                  <strong class="review-rate-tile__question">{{ tile.question.question_id }}</strong>
+                  <small v-if="tile.status" class="review-rate-tile__meta">{{ tile.status }}</small>
+                </span>
                 <span class="review-rate-tile__rate">
                   <i v-if="resultsLoading" class="review-skeleton" aria-hidden="true" />
                   <template v-else>
-                    <strong>{{ tile.rate === null ? '—' : `${tile.rate}%` }}</strong>
+                    <strong>{{ tile.rateText }}</strong>
                     <small
                       v-if="tile.rate !== null"
                       :title="`均分 ${formatScore(tile.average)}/${tile.question.max_score}`"
-                    >{{ formatScore(tile.average) }} / {{ tile.question.max_score }} 分</small>
+                    >{{ formatScore(tile.average) }}/{{ tile.question.max_score }} 分</small>
                   </template>
                 </span>
                 <span class="review-rate-tile__meter" aria-hidden="true">
                   <i v-if="tile.rate !== null" :style="{ width: tile.rate + '%' }" />
                 </span>
-                <small class="review-rate-tile__meta">{{ tile.status }}</small>
               </button>
             </div>
           </div>
-          <p class="review-rates__hint">均分 / 满分　·　{{ comparing ? '点题卡切换对照' : '点题卡查看答卷，蓝条表示得分率' }}</p>
+          <p class="review-rates__hint">
+            均分 / 满分　·　点题卡查看答卷
+            <span v-if="visibleTiles.some(tile => tile.low)" class="review-rates__low">得分率低于 {{ LOW_RATE_THRESHOLD }}%</span>
+          </p>
         </section>
-        <ScanAnswerComparison v-if="comparison" :session-id="sessionId" :question-id="comparison.question.question_id"
-          :scope="scopeFor(comparison)" :max-score="comparison.question.max_score"
-          :reason="activeFilter === 'spot' ? comparison.spot?.reason : undefined"
-          @open="openReview(scopeFor(comparison), comparison.question.question_id)" />
-        <div v-else class="review-sidebar">
+        <div class="review-sidebar">
           <section v-if="pendingQuestions.length" class="review-pending" aria-label="待处理明细">
             <div class="review-rates__head">
               <h2>需要老师处理</h2><small>按题查看待处理答卷</small>

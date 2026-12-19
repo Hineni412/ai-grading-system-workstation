@@ -407,6 +407,66 @@ def _only_repeats_scoring_requirement(evidence: str, step: dict[str, Any], obser
     )
 
 
+def single_result_detail(detail, rubric, qid, score):
+    """单一结果点和整问一一对应时复用模型已给的分数与作答，不推导步骤或改分。"""
+    if rubric_response_mode(rubric, qid) != "short_answer_points":
+        return detail
+    points = rubric_scoring_unit_steps(rubric, qid)
+    if len(points) != 1:
+        return detail
+    point = points[0]
+    maximum = rubric_question_meta(rubric, qid)[1]
+    if (not maximum or point.get("step_score") != maximum or score not in (0, maximum)
+            or rubric_response_mode(rubric, point["part_id"]) != "short_answer_points"):
+        return detail
+    steps = detail.get("step_assessments")
+    if detail.get("answer_only_correct") is True:
+        if not score:
+            return detail
+        # 只判结果时无过程上限。已有步骤仍逐个校验，不能覆盖矛盾判断。
+        detail = {**detail, "answer_only_correct": False}
+    if steps != [] or detail.get("prompt_injection_detected") or detail.get("scoring_conflicts"):
+        return detail
+    blank = detail.get("answer_is_blank_or_no_valid_work") or detail.get("answer_discarded_by_smudge")
+    ink = str(detail.get("answer_evidence") or detail.get("observed_answer") or "").strip()
+    reason = str(detail.get("deduction_reason") or "").strip()
+    if (blank and score) or (not blank and not ink) or (not score and not reason and not blank):
+        return detail
+    step = dict(part_id=point["part_id"], step_id=point["step_id"], score_awarded=score,
+                achievement="full" if score else "none", student_evidence="" if blank else ink,
+                evidence_box=None if blank else detail.get("answer_evidence_box"),
+                reason="单一结果点按已给满分记录" if score else reason or "无有效作答",
+                missing_or_error="" if score else reason or "无有效作答")
+    return {**detail, "step_assessments": [step], "_single_result": True}
+
+
+def grading_request_failure(exc, default):
+    """区分未按时收到响应、严格结构被拒和已解析的业务校验失败。"""
+    from backend.llm.errors import LLMErrorCategory, classify_llm_error
+    from backend.llm.structured_output import LLMResponseFormatError
+
+    if isinstance(exc, LLMResponseFormatError):
+        return "response_format_error"
+    if classify_llm_error(exc) == LLMErrorCategory.TIMEOUT:
+        return "request_timeout"
+    return str(exc) or default
+
+
+def step_failure_code(error, steps):
+    """比较快照只存有限类别，不保存可能含作答、步骤编号的报错原文。"""
+    if not steps:
+        return "empty_steps"
+    for marker, code in (
+        ("未知步骤", "unknown_step"), ("身份不匹配", "wrong_part"), ("重复", "duplicate_step"),
+        ("漏评", "missing_step"), ("得分之和", "step_total"), ("answer_only_correct", "answer_only"),
+        ("仅答案", "answer_only"), ("依据", "step_evidence"), ("理由", "step_reason"),
+        ("缺失或错误", "step_reason"), ("得分", "step_score"), ("满分", "step_score"),
+    ):
+        if marker in error:
+            return code
+    return "invalid_step"
+
+
 def validate_step_assessments(
     value: Any,
     *,
@@ -530,8 +590,7 @@ def validate_step_assessments(
         return None, f"step_assessments 漏评步骤 {missing}"
     if not answer_only_correct and abs(total - float(score_awarded or 0)) > 1e-6:
         return None, "step_assessments 得分之和不等于该单元得分"
-    # carried_error_from 只服务掌握度统计：仅保留“本步方法正确、只因沿用
-    # 更早的 none/uncertain 步骤结果而判 none”的标记；其余情况静默丢弃。
+    # 前错只能来自同问更早的已证实错步。按细则顺序核对，避免返回顺序影响结论。
     step_index_by_identity = {
         (str(step.get("part_id") or "") if step_ids[index] in ambiguous else "", step_ids[index]): index
         for index, step in enumerate(steps)
@@ -543,7 +602,11 @@ def validate_step_assessments(
         ): record
         for record in normalized
     }
-    for item, record, process_target in zip(value, normalized, process_targets):
+    def step_order(row):
+        sid = row[1]["step_id"]
+        return step_index_by_identity[(row[1].get("part_id", "") if sid in ambiguous else "", sid)]
+
+    for item, record, process_target in sorted(zip(value, normalized, process_targets), key=step_order):
         carried = item.get("carried_error_from")
         if not isinstance(carried, str) or not carried.strip():
             continue
@@ -567,8 +630,12 @@ def validate_step_assessments(
             or ref_record is None
             or str(ref_step.get("part_id") or "") != str(step_by_id[identity].get("part_id") or "")
             or step_index_by_identity[ref_identity] >= step_index_by_identity[identity]
-            or ref_record.get("achievement") not in {"none", "uncertain"}
+            or ref_record.get("achievement") != "none"
+            or not ref_record["student_evidence"] or not record["student_evidence"]
+            or _MISSING_PREMISE.search(ref_record["reason"] + " " + ref_record["missing_or_error"])
         ):
+            record.update(achievement="uncertain", brief="核对是否沿用前错",
+                          reason="未核实本步使用了前步的错误结果，请独立核对此步。" + record["reason"])
             continue
         record["carried_error_from"] = carried
     for item, record, process_target in zip(value, normalized, process_targets):
@@ -699,6 +766,11 @@ def answer_location_metadata(
 
 
 _REASONING_GOAL = re.compile(r"证明|说明理由|说明原因|论证|推理|推导|推出|判定依据|定理前提|说明.{0,20}依据")
+_MISSING_PREMISE = re.compile(
+    r"(?:未(?:写|说明|交代|给出|证|标明|体现)|漏(?:写|证|标)|缺少?|省略|没有).{0,12}"
+    r"(?:直角|垂直|条件|前提|依据|理由|证明|说明|推理|论证|图记)"
+    r"|(?:条件|前提|依据|理由|证明|说明|推理|论证|图记).{0,6}(?:未写|缺失|不足|省略)"
+)
 _ADMITTED_GAP = re.compile(
     r"(?:省写|略写|省略|未写出?|未说明|未交代|未体现|缺少|跳过)(?:了)?(?:中间的?|关键的?|必要的?)?"
     r"(?:平行|斜率相等|判定条件|定理|前提|分类依据|推理|推导|论证|证明|理由|依据)"
@@ -707,19 +779,38 @@ _ADMITTED_GAP = re.compile(
 
 
 def reasoning_conflicts(rubric, qid, assessments):
-    """模型承认省去关键依据却给分时保留候选分，交教师核实。"""
+    """仅拦截明确的证据矛盾，保留候选分，不用关键词补发过程分。"""
     if not assessments or not response_mode_requires_process(rubric_response_mode(rubric, qid)):
         return []
     steps = {(s.get("part_id"), s.get("step_id")): s for s in rubric_scoring_unit_steps(rubric, qid)}
+    alternatives = {
+        part.get("part_id"): part.get("allow_alternative_methods", question.get("allow_alternative_methods", True))
+        for question in _rubric_questions(rubric) if isinstance(question, dict)
+        for part in question.get("parts") or () if isinstance(part, dict)
+    }
     conflicts = []
     for record in assessments:
+        reason = str(record.get("reason") or "")
+        part = record.get("part_id") or qid
+        step = steps.get((part, record.get("step_id")), {})
+        if record["achievement"] == "none" and record.get("student_evidence") and not record.get("carried_error_from"):
+            from backend.cause_math import same_root_value
+
+            note = reason + " " + record.get("missing_or_error", "")
+            if (step.get("allow_alternative_methods", alternatives.get(part, True))
+                    and re.search(r"另解正确|(?:方法|解法|变形|推导|过程)(?:数学上)?等价|与参考(?:解法|答案)?等价"
+                                  r"|等价(?:变形|解法)正确|(?:没[有]?|未)(?:按|用|采用)参考(?:方法|解法|路线|步骤)", note)
+                    and not re.search(r"不等价|并非|不能|无法|尚未|未证明|仅结果|缺少|不成立|不允许|指定|不正确", note)):
+                conflicts.append(f"判定点 {record['step_id']} 允许另解，请核对等价推导是否独立达标")
+            elif (re.search(r"错误|算错|不等价|不相等|不成立|系数不对", note)
+                  and same_root_value(record["student_evidence"])):
+                conflicts.append(f"判定点 {record['step_id']} 笔迹中的根式等式成立，请核对扣分依据")
+            continue
         if record.get("achievement") not in {"full", "equivalent"}:
             continue
-        step = steps.get((record.get("part_id"), record.get("step_id")), {})
         goal = f"{step.get('core_goal', '')} {step.get('required_elements', '')}"
         if not _REASONING_GOAL.search(goal):
             continue
-        reason = str(record.get("reason") or "")
         if _ADMITTED_GAP.search(reason) and not re.search(r"并未省|无需|不要求|前文已|图中已|上一步已", reason):
             conflicts.append(f"判定点 {record['step_id']} 已给分，但说明中提到省略推理依据，请核对等价证据")
     return conflicts

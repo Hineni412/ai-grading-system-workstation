@@ -80,7 +80,8 @@ function learningImpact(value: unknown): ReviewStepDraft['learningImpact'] {
 export function canReviewSteps(item: ReviewItemLike, rubric: ReviewRubricSection | null): boolean {
   const resolved = resolveReviewItem(item)
   // 书写扣分不属于任一数学步骤，确认原分时不能把数学分之和当成最终分。
-  if (resolved.metadata.equation_check && Number(resolved.metadata.presentation_deduction) > 0) return false
+  if ((resolved.metadata.equation_check || resolved.metadata.clerical_slip)
+    && Number(resolved.metadata.presentation_deduction) > 0) return false
   return Boolean(resolved.result_id && resolved.detail_id && !resolved.review_item_id.startsWith('legacy:')
     && rubric?.question_id === resolved.question_id && rubric?.points.length && rubric.points.every((point) => point.step_id && Number.isInteger(point.score) && point.score > 0)
     && rubric.points.reduce((total, point) => total + point.score, 0) === resolved.max_score)

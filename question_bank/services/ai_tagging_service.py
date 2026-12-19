@@ -8,7 +8,6 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field, replace
-from pathlib import Path
 from typing import Any
 
 from backend.llm.api_profiles import get_api_profile_store, resolve_profile_for_task
@@ -26,7 +25,6 @@ from backend.llm.llm_client import (
     LLMResponseFormatError,
     LLMSettings,
     _extract_text_from_completion,
-    normalize_openai_base_url,
 )
 from backend.llm.usage import usage_fields
 from question_bank.models.tag_schema import (
@@ -160,8 +158,8 @@ class AITaggingService:
         protocol_adapter: Any | None = None,
         taxonomy_governance: Any | None = None,
     ) -> None:
-        self.env = dict(_dotenv_values())
-        self.env.update(dict(os.environ if env is None else env))
+        # A caller may inject a test adapter. Desktop tasks always use the saved general route.
+        self.env = dict(env or {})
         self.api_key = str(self.env.get("QUESTION_BANK_TAGGING_API_KEY") or self.env.get("OPENAI_API_KEY") or "").strip()
         self.model = str(self.env.get("QUESTION_BANK_TAGGING_MODEL") or DEFAULT_TAGGING_MODEL).strip()
         self.client = client
@@ -200,7 +198,8 @@ class AITaggingService:
         elif llm_client is not None:
             self.llm_client = llm_client
         else:
-            settings = _tagging_llm_settings(self.env, self.model) if env is None else None
+            from backend.model_profiles.content_generation import resolve_content_generation_settings
+            settings = resolve_content_generation_settings() if env is None else None
             self.llm_client = LLMClient(settings) if settings is not None else None
         if self.llm_client is not None:
             saved_settings = getattr(self.llm_client, "settings", None)
@@ -211,7 +210,7 @@ class AITaggingService:
             if isinstance(saved_policy_profile, Mapping):
                 self._tagging_policy_profile = dict(saved_policy_profile)
             self._tagging_reasoning_effort = getattr(saved_settings, "config_reasoning_effort", None)
-        self._configure_review_client(tagging_api_key=str(self.env.get("QUESTION_BANK_TAGGING_API_KEY") or "").strip())
+        self._configure_review_client(tagging_api_key=tagging_api_key)
 
     @property
     def taxonomy_governance(self) -> Any:
@@ -1690,110 +1689,18 @@ def _limited_text(value: object, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit]
 
 
-def _dotenv_values() -> dict[str, str]:
-    env_file = _find_env_file()
-    if env_file is None:
-        return {}
-    values: dict[str, str] = {}
-    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip('"').strip("'")
-    return values
-
-
-def _find_env_file() -> Path | None:
-    for base in (Path.cwd(), Path(__file__).resolve().parents[2]):
-        candidate = base / ".env"
-        if candidate.exists() and candidate.is_file():
-            return candidate
-    return None
-
-
-def _tagging_llm_settings(env: Mapping[str, str], model: str) -> LLMSettings | None:
-    """默认构造路径的模型设置：专用密钥优先，其次环境变量与已保存的模型资料。"""
-    tagging_api_key = str(env.get("QUESTION_BANK_TAGGING_API_KEY") or "").strip()
-    if tagging_api_key:
-        dedicated_base_url = str(
-            env.get("QUESTION_BANK_TAGGING_BASE_URL")
-            or "https://api.openai.com/v1"
-        ).strip()
-        return LLMSettings(
-            api_key=tagging_api_key,
-            base_url=dedicated_base_url,
-            ocr_model=model,
-            grading_model=model,
-            config_model=model,
-            config_api_key=tagging_api_key,
-            config_base_url=dedicated_base_url,
-        )
-    return _llm_settings_from_env(env) or _llm_settings_from_profile()
-
-
 def resolved_tagging_model_name() -> str | None:
-    """AITaggingService 默认路径（无注入、env=None）将使用的模型名；无可用模型返回 None。
-
-    与 __init__ 共用 _tagging_llm_settings 的解析规则，但不构造 LLMClient/OpenAI。
-    """
+    """Read the same route as AITaggingService without constructing a client."""
     try:
-        env = dict(_dotenv_values())
-        env.update(dict(os.environ))
-        api_key = str(
-            env.get("QUESTION_BANK_TAGGING_API_KEY") or env.get("OPENAI_API_KEY") or ""
-        ).strip()
-        model = str(env.get("QUESTION_BANK_TAGGING_MODEL") or DEFAULT_TAGGING_MODEL).strip()
-        settings = _tagging_llm_settings(env, model)
-        if settings is not None:
-            return str(getattr(settings, "config_model", "") or model).strip() or model or None
-        if not api_key:
-            return None
-        return model or None
+        from backend.model_profiles.content_generation import resolve_content_generation_settings
+        settings = resolve_content_generation_settings()
+        return settings.config_model if settings else None
     except Exception:
         return None
 
 
-def _llm_settings_from_env(env: Mapping[str, str]) -> LLMSettings | None:
-    api_key = str(env.get("LLM_API_KEY") or "").strip()
-    config_api_key = str(env.get("LLM_CONFIG_API_KEY") or api_key).strip()
-    if not api_key or not config_api_key:
-        return None
-    return LLMSettings(
-        api_key=api_key,
-        base_url=normalize_openai_base_url(str(env.get("LLM_BASE_URL") or "https://api.openai.com/v1")),
-        ocr_model=str(env.get("LLM_OCR_MODEL") or env.get("LLM_GRADING_MODEL") or DEFAULT_TAGGING_MODEL),
-        grading_model=str(env.get("LLM_GRADING_MODEL") or DEFAULT_TAGGING_MODEL),
-        config_model=str(env.get("QUESTION_BANK_TAGGING_MODEL") or env.get("LLM_CONFIG_MODEL") or DEFAULT_TAGGING_MODEL),
-        config_api_key=config_api_key,
-        config_base_url=normalize_openai_base_url(str(env.get("LLM_CONFIG_BASE_URL") or env.get("LLM_BASE_URL") or "https://api.openai.com/v1")),
-    )
-
-
-def _llm_settings_from_profile() -> LLMSettings | None:
-    profile = _active_saved_profile()
-    if not profile:
-        return None
-    api_key = str(profile.get("api_key") or "").strip()
-    config_api_key = str(profile.get("config_api_key") or api_key).strip()
-    if not api_key or not config_api_key:
-        return None
-    grading_model = str(profile.get("grading_model") or DEFAULT_TAGGING_MODEL)
-    return LLMSettings(
-        api_key=api_key,
-        base_url=normalize_openai_base_url(str(profile.get("base_url") or "https://api.openai.com/v1"), profile),
-        ocr_model=str(profile.get("ocr_model") or grading_model),
-        grading_model=grading_model,
-        config_model=str(profile.get("config_model") or DEFAULT_TAGGING_MODEL),
-        config_api_key=config_api_key,
-        config_base_url=normalize_openai_base_url(str(profile.get("config_base_url") or profile.get("base_url") or "https://api.openai.com/v1"), profile),
-        policy_profile=policy_overrides_from_profile(profile),
-        config_reasoning_effort=profile.get("reasoning_effort"),
-    )
-
-
 def _active_saved_profile() -> dict[str, Any]:
-    return resolve_profile_for_task(get_api_profile_store(), "content_generation")
+    return resolve_profile_for_task(get_api_profile_store(), "general")
 
 
 def _model_for_llm_client(llm_client: Any, fallback: str) -> str:
@@ -2631,6 +2538,7 @@ def _with_quality(
     taxonomy_contract: Mapping[str, Any] | None = None,
     question_ref: str | None = None,
     allow_missing_ability: bool = False,
+    allow_missing_features: bool = False,
 ) -> AITaggingResult:
     contract = _resolve_prompt_contract(taxonomy_contract, context)
     revision = _taxonomy_revision(contract)
@@ -2697,6 +2605,7 @@ def _with_quality(
         governance_status=governance_status,
         governance_notes=governance_notes,
         allow_missing_ability=allow_missing_ability,
+        allow_missing_features=allow_missing_features,
     )
     payload = normalized_analysis.to_dict()
     payload["confidence"] = confidence
@@ -2732,6 +2641,7 @@ def converge_tag_analysis(
     question_ref: str | None = None,
     model_name: str | None = None,
     allow_missing_ability: bool = False,
+    allow_missing_features: bool = False,
 ) -> AITaggingResult:
     """Run the established read-only taxonomy convergence for one tag result.
 
@@ -2753,6 +2663,7 @@ def converge_tag_analysis(
         taxonomy_contract=taxonomy_contract,
         question_ref=question_ref,
         allow_missing_ability=allow_missing_ability,
+        allow_missing_features=allow_missing_features,
     )
 
 
@@ -2764,6 +2675,7 @@ def _evaluate_analysis_quality(
     governance_status: str = "complete",
     governance_notes: list[str] | None = None,
     allow_missing_ability: bool = False,
+    allow_missing_features: bool = False,
 ) -> tuple[str, list[str], float]:
     notes: list[str] = list(governance_notes or [])
     pending_proposals = list(proposals or [])
@@ -2779,7 +2691,10 @@ def _evaluate_analysis_quality(
         else:
             missing.append("缺少能力标签")
     if not analysis.part_features:
-        missing.extend(analysis.part_feature_issues or ["缺少逐小问难度特征"])
+        if allow_missing_features:
+            notes.append("逐小问难度待补，保留已核对的其他分类")
+        else:
+            missing.extend(analysis.part_feature_issues or ["缺少逐小问难度特征"])
     elif context.evidence_parts:
         expected = [str(item.get("part_id") or "").strip() for item in context.evidence_parts if isinstance(item, Mapping)]
         actual = [str(item.get("part_id") or "").strip() for item in analysis.part_features]
@@ -2818,6 +2733,8 @@ def _evaluate_analysis_quality(
             min(1.0, confidence),
             4,
         )
+    if allow_missing_features and not analysis.part_features:
+        return "needs_review", notes, round(min(1.0, confidence), 4)
     return "complete", notes, round(min(1.0, confidence), 4)
 
 

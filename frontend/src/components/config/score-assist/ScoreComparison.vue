@@ -36,7 +36,7 @@ watch(()=>s.current,async()=>{await nextTick();if(body.value)body.value.scrollTo
     <div class="check-main">
       <nav aria-label="逐条对照">
         <div>本轮修改 <span>{{s.chosen.length}} 项已选</span></div>
-        <button class="nbtn check-item" v-for="item in s.results" :key="item.id" :aria-current="item.id===g.id?'true':undefined" @click="s.jump(item,false)">
+        <button class="nbtn check-item app-choice-mark" v-for="item in s.results" :key="item.id" :aria-current="item.id===g.id?'true':undefined" @click="s.jump(item,false)">
           <i class="index">{{item.no}}</i><b>{{item.target.label}}</b><Check v-if="s.accepted.includes(item.id)" :size="15"/><Minus v-else :size="15"/>
           <span>{{item.message?'待补充':item.matched||s.accepted.includes(item.id)?summary(item):item.conflict?'保留手改':'保留原版'}}</span>
         </button>

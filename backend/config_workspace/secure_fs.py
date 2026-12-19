@@ -34,6 +34,10 @@ def is_reparse_path(path: Path) -> bool:
         metadata = os.lstat(path)
     except FileNotFoundError:
         return False
+    return _is_reparse(metadata)
+
+
+def _is_reparse(metadata: os.stat_result) -> bool:
     if stat.S_ISLNK(metadata.st_mode):
         return True
     attributes = int(getattr(metadata, "st_file_attributes", 0))
@@ -100,7 +104,7 @@ class SecureRootFilesystem:
                 continue
             except OSError:
                 raise SecureFilesystemError("trusted root inspection failed") from None
-            if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(component):
+            if _is_reparse(metadata):
                 raise SecureFilesystemError(
                     "trusted root contains a reparse point"
                 )
@@ -129,7 +133,7 @@ class SecureRootFilesystem:
                         raise SecureFilesystemError(
                             "trusted root ancestry changed"
                         ) from None
-                    if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(component):
+                    if _is_reparse(metadata):
                         raise SecureFilesystemError(
                             "trusted root contains a reparse point"
                         )
@@ -178,7 +182,7 @@ class SecureRootFilesystem:
                         raise SecureFilesystemError(
                             "trusted root creation could not be verified"
                         ) from None
-                    if stat.S_ISLNK(created.st_mode) or is_reparse_path(component):
+                    if _is_reparse(created):
                         raise SecureFilesystemError(
                             "trusted root creation produced a reparse point"
                         )
@@ -322,6 +326,27 @@ class SecureRootFilesystem:
                     yield stream.read()
         except OSError as exc:
             raise SecureFilesystemError("secure file read failed") from exc
+
+    def require_sibling_files(self, directory: Path, names: Iterable[str]) -> None:
+        """Check the inventory in one guarded listing. File reads still validate each handle."""
+        _require_windows()
+        remaining = set(names)
+        if not remaining:
+            return
+        parent = self._clean_path(directory)
+        snapshot = self._snapshot(parent, include_leaf=True)
+        # Only match actual directory entries. Never follow a supplied name or a reparse point.
+        with self._windows_parent_guards(parent / "*", snapshot), os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name not in remaining:
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or _is_reparse(info):
+                    raise SecureFilesystemError("controlled file is not a regular file")
+                remaining.remove(entry.name)
+                if not remaining:
+                    return
+        raise SecureFilesystemError("controlled file is missing")
 
     def open_sibling_files(self, paths: Iterable[Path]) -> Iterator[BufferedReader]:
         """Keep one set of parent handles open while reading files from one directory."""
@@ -585,7 +610,7 @@ class SecureRootFilesystem:
                 if allow_missing_leaf and index == len(parts) - 1:
                     break
                 raise SecureFilesystemError("controlled path component is missing") from None
-            if stat.S_ISLNK(metadata.st_mode) or is_reparse_path(current):
+            if _is_reparse(metadata):
                 raise SecureFilesystemError("controlled path contains a reparse point")
             if index < len(parts) - 1 and not stat.S_ISDIR(metadata.st_mode):
                 raise SecureFilesystemError("controlled ancestor is not a directory")

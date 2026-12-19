@@ -825,7 +825,7 @@ async function showComparedQuestion(qid: string) {
           >
             <button
               type="button"
-              class="question-review__row-button"
+              class="question-review__row-button app-choice-mark"
               role="option"
               :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
               :aria-selected="question.question_id === selectedQuestionId"
@@ -887,13 +887,13 @@ async function showComparedQuestion(qid: string) {
              variant="secondary" size="small" icon="close" />
           </div>
           <article
-            class="question-review__card"
+            class="question-review__card question-reading"
             :class="{ 'is-focused': question.question_id === selectedQuestionId }"
             :data-question-card="question.question_id"
             @focusin="selectQuestion(question.question_id, { scroll: false })"
           >
-            <header class="question-review__detail-head">
-              <strong class="question-review__id">{{ question.question_id }}</strong>
+            <header class="question-review__detail-head question-heading">
+              <strong class="question-review__id question-number">{{ question.question_id }}</strong>
               <TSelect
                 v-if="question.question_id === selectedQuestionId"
                 v-select-input
@@ -926,7 +926,7 @@ async function showComparedQuestion(qid: string) {
                 {{ questionScores.get(question.question_id) ?? '待定' }} 分 · 看赋分
               </AppButton>
               <p v-if="generationStateOf(question.question_id)?.reason === 'classification_pending'" class="app-notice" role="status">
-                本题评分步骤已就绪，知识点或关键步骤关联待补。
+                本题评分步骤已就绪，分类记录待核对。
               </p>
               <p v-else-if="generationStateOf(question.question_id)?.reason === 'question_bank_intake'" class="question-review__type-check app-notice" role="alert">
                 <strong>本题入库未完成。</strong>分析结果已保留，具体原因见「分析结果」。
@@ -1028,7 +1028,10 @@ async function showComparedQuestion(qid: string) {
                 @dragover.prevent
                 @drop.prevent="dropCandidate(question.question_id, 'answer', $event)"
               >
-                <header v-if="!question.local_answer_trusted"><span class="question-review__answer-status">{{ answerStatus(question) }}</span></header>
+                <header>
+                  <strong class="question-meta">参考答案</strong>
+                  <span v-if="!question.local_answer_trusted" class="question-review__answer-status">{{ answerStatus(question) }}</span>
+                </header>
                 <div
                   class="question-review__answer-flow" :class="{ 'is-clamped': !expandAnswers }"
                   :data-answer-content="question.question_id"
@@ -1254,7 +1257,6 @@ async function showComparedQuestion(qid: string) {
   gap: var(--space-2);
   padding: 0 var(--space-3) 0 var(--space-2);
   border: 0;
-  border-inline-start: 3px solid transparent;
   background: transparent;
   color: var(--color-text-primary);
   font-size: var(--font-size-dense);
@@ -1269,8 +1271,7 @@ async function showComparedQuestion(qid: string) {
 }
 
 .question-review__row.is-selected .question-review__row-button {
-  border-inline-start-color: var(--color-accent);
-  background: var(--color-accent-subtle);
+  background: var(--color-bg-selected);
 }
 
 .question-review__dot { font-size: var(--font-size-caption); }
@@ -1328,7 +1329,7 @@ async function showComparedQuestion(qid: string) {
   max-width: 96px;
   padding: 1px var(--space-2);
   overflow: hidden;
-  border: var(--border-width) solid color-mix(in srgb, var(--color-warning) 55%, transparent);
+  border: var(--border-width) solid color-mix(in srgb, var(--color-warning-mark) 55%, transparent);
   border-radius: var(--radius-tag);
   background: var(--color-warning-subtle);
   color: var(--color-warning);
@@ -1388,17 +1389,17 @@ async function showComparedQuestion(qid: string) {
 
 .question-review__card {
   min-width: 0;
-  padding: var(--space-2) var(--space-3) var(--space-3);
+  padding: var(--space-3) var(--space-4);
   border-block-end: 1px solid var(--color-border-default);
   background: var(--color-bg-surface);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
+  transition: border-color 160ms ease, background-color 160ms ease;
 }
 .question-review__card + .question-review__asset-between--stream,
 .question-review__asset-between--stream + .question-review__card {
   margin-block-start: var(--space-2);
 }
 .question-review__card.is-focused {
-  box-shadow: inset 3px 0 var(--color-accent);
+  background: var(--color-bg-selected);
 }
 .question-review__card.is-focused .question-review__id { color: var(--color-accent); }
 
@@ -1408,16 +1409,16 @@ async function showComparedQuestion(qid: string) {
   flex-wrap: wrap;
   gap: var(--space-2);
   min-height: 26px;
-  margin-block-end: var(--space-1);
+  margin-block-end: var(--space-2);
 }
 
 .question-review__detail-head .question-review__id {
-  font-size: var(--font-size-question);
+  color: var(--color-accent);
 }
 
-.question-review__asset-between { position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: var(--space-2); padding: var(--space-2) 44px var(--space-2) var(--space-2); border-block-end: 1px solid var(--color-warning); background: var(--color-warning-subtle); }
+.question-review__asset-between { position: relative; display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: var(--space-2); padding: var(--space-2) 44px var(--space-2) var(--space-2); border-block-end: 1px solid var(--color-warning-mark); background: var(--color-warning-subtle); }
 .question-review__asset-between--stream {
-  border: 1px solid var(--color-warning);
+  border: 1px solid var(--color-warning-mark);
   border-radius: var(--radius-control);
 }
 .question-review__asset-between img { width: 56px; height: 44px; object-fit: contain; cursor: grab; }
@@ -1438,7 +1439,7 @@ async function showComparedQuestion(qid: string) {
 .question-review__row.is-exception .question-review__row-button {
   background: color-mix(in srgb, var(--color-danger-subtle) 45%, var(--color-bg-surface));
 }
-.question-review__type-check { margin: 0; padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning); background: var(--color-warning-subtle); }
+.question-review__type-check { margin: 0; padding: var(--space-2) var(--space-3); border-inline-start: 3px solid var(--color-warning-mark); background: var(--color-warning-subtle); }
 .question-review__type-check strong { color: var(--color-warning); }
 .question-review__pair {
   display: grid;

@@ -2586,7 +2586,7 @@ class DeferredCombinedProjectionWriter:
         except Exception:
             tag_error = "tag_validation"
         else:
-            tag_status = "needs_taxonomy_review" if pending_fields else "succeeded"
+            tag_status = "succeeded"
         # 分析阶段已采纳的题型建议随标签落库：未确认题型按模型真实题型订正，
         # 教师确认或冲突项在分析阶段已排除，不重复处理。
         suggestion = item.question_type_suggestion
@@ -2761,7 +2761,7 @@ class DeferredCombinedProjectionWriter:
         except Exception:
             tag_error = "tag_validation"
         else:
-            tag_status = "needs_taxonomy_review" if pending_fields else "succeeded"
+            tag_status = "succeeded"
         try:
             with self._write_phase():
                 binding = self._bind_adoption_evidence(
@@ -2871,7 +2871,7 @@ class DeferredCombinedProjectionWriter:
             question_ref=str(question.question_id),
             model_name=item.model_name,
             operation_id=item.operation_id,
-            persist_proposals=True,
+            persist_proposals=False,
             terms_by_id=self._evidence_terms[terms_key],
         )
         evidence = QuestionSolutionEvidence.from_model_dict(
@@ -2885,34 +2885,9 @@ class DeferredCombinedProjectionWriter:
             question.taxonomy_contract,
             additional_allowed_term_ids=convergence.canonical_term_ids,
         )
-        missing_links = any(
-            not point.fine_term_links
-            for part in evidence.parts
-            for point in part.evidence_points
-        )
-        unresolved_reasons = {
-            str(item.get("reason_code") or "")
-            for item in convergence.unresolved_links
-        }
-        return _DeferredEvidenceBinding(
-            evidence=evidence,
-            proposal_ids=tuple(
-                dict.fromkeys(
-                    str(item.get("proposal_id") or item.get("id") or "")
-                    for item in convergence.proposals
-                    if str(item.get("proposal_id") or item.get("id") or "")
-                )
-            ),
-            review_required=bool(convergence.unresolved_links or missing_links),
-            retry_required=bool(
-                unresolved_reasons
-                & {
-                    "unknown_term",
-                    "id_name_conflict",
-                    "taxonomy_governance_unavailable",
-                }
-            ),
-        )
+        # Unmatched point links are optional. Only the subsequent six-book
+        # type check may publish a term, never an evidence projection.
+        return _DeferredEvidenceBinding(evidence=evidence)
 
 
 def compose_generated_config_from_skeletons(

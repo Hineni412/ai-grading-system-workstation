@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronDown, Crosshair, GitFork, Users, Search } from '@lucide/vue'
-import type { StepTrace, TraceNode } from '../../api/step-diagnosis'
+import { ChevronDown, Crosshair, GitFork, Users } from '@lucide/vue'
+import type { LossSource, StepTrace, TraceNode } from '../../api/step-diagnosis'
 import { STEP_STATE_LABELS } from '../../api/step-diagnosis'
 import type { TrainingKeyStepTypeStatsResponse, TrainingOverview } from '../../api/training'
 import { vSelectInput } from '../../lib/utils'
@@ -17,7 +17,7 @@ import StepEvidenceList from './StepEvidenceList.vue'
 import StepAttemptHistory from './StepAttemptHistory.vue'
 import StepTraceGraph from './StepTraceGraph.vue'
 import { shortNodeName } from './model'
-import { rate, seventhBadge, stepStatus, toneLabel, type StepMember } from './step-trace'
+import { rate, seventhBadge, stepStatus, type StepMember } from './step-trace'
 
 const props = defineProps<{ stats: TrainingKeyStepTypeStatsResponse; volume: string; overview: TrainingOverview }>()
 const router = useRouter(), route = useRoute()
@@ -62,7 +62,12 @@ const chapters = computed(() => {
   return [{ value: 'all', label: '全部章节' }, ...[...names].map(value => ({ value, label: value }))]
 })
 const repeats = computed(() => new Set(all.value.flatMap(row => row.node.repeated_students.map(s => s.student_id))))
-const unchecked = computed(() => Object.values(trace.value.nodes).filter(n => n.volume <= 2 && !n.observed))
+const foundations = computed(() => all.value.filter(row => row.badge).length)
+const evidence = ref<LossSource[]>()
+function chooseBranch(key: string, sources?: LossSource[]) {
+  picked.value = key
+  evidence.value = sources
+}
 const filtered = computed(() => !!scopeLabel.value || outcome.value !== 'all')
 const query = computed(() => search.value.trim())
 const searchHint = computed(() => studentId.value ? '搜索步骤或章节' : '搜索步骤、姓名或学号')
@@ -80,7 +85,24 @@ const matches = computed(() => {
   }
   return groups
 })
-const members = computed(() => [...(matches.value.get(picked.value) ?? [])].sort((a, b) =>
+const include = computed(() => {
+  const type = typeKey.value
+  if (!filtered.value && !query.value) return
+  const group = matches.value.get(root.value) ?? []
+  const eligible = new Map(group.map(m => [m.student.student_id, m.item]))
+  return (s: LossSource) => {
+    const item = eligible.get(s.student_id)
+    return !!item && (!type || item.events.some(e => e.lost && e.session_id === s.session_id
+      && e.question_id === s.question_id && e.type_keys.includes(String(type))))
+  }
+})
+const members = computed(() => {
+  const selected = evidence.value
+  if (!selected) return [...(matches.value.get(picked.value) ?? [])]
+  const ids = new Set(selected.map(s => s.student_id))
+  return (records.value.get(picked.value) ?? []).filter(m => ids.has(m.student.student_id))
+})
+const orderedMembers = computed(() => [...members.value].sort((a, b) =>
   statuses.indexOf(a.item.status) - statuses.indexOf(b.item.status)
   || b.item.losses - a.item.losses || a.student.student_code.localeCompare(b.student.student_code)))
 function inChapter(name: string) { return chapter.value === 'all' || name === chapter.value }
@@ -101,9 +123,11 @@ const otherSteps = computed(() => [...matches.value.values()]
   .filter(({ item }) => (studentId.value || !trace.value.paths[item.key]) && inChapter(item.chapter))
   .sort((a, b) => (studentId.value ? statuses.indexOf(a.item.status) - statuses.indexOf(b.item.status) : b.count - a.count)
     || a.item.name.localeCompare(b.item.name, 'zh-CN')))
+
 const keys = computed(() => [...ranked.value.map(row => row.node.key), ...otherSteps.value.map(row => row.item.key)])
 function select(key: string) {
-  root.value = picked.value = key
+  root.value = key
+  chooseBranch(key)
 }
 watch([() => route.query.step, studentId, typeKey, () => props.stats], () => {
   chapter.value = outcome.value = 'all'
@@ -113,11 +137,12 @@ watch([() => route.query.step, studentId, typeKey, () => props.stats], () => {
 watch([keys, root], ([available, current]) => {
   if (!available.includes(current)) select(available[0] ?? '')
 }, { immediate: true })
-watch([chapter, outcome, search], () => { picked.value = root.value })
+watch([chapter, outcome, search], () => chooseBranch(root.value))
 const node = computed(() => trace.value.nodes[picked.value])
 const observedStates = computed(() => outcomes.filter(state => node.value?.[state]))
-const status = computed(() => studentId.value ? undefined : trace.value.paths[root.value]?.[picked.value])
-const extra = computed(() => !status.value ? members.value[0] : undefined)
+const status = computed(() => studentId.value ? undefined
+  : trace.value.paths[root.value]?.[picked.value] ?? trace.value.paths[picked.value]?.[picked.value])
+const extra = computed(() => !status.value ? orderedMembers.value[0] : undefined)
 const questions = computed(() => {
   const groups = new Map<number, string[]>()
   for (const q of node.value?.questions ?? []) {
@@ -136,13 +161,12 @@ function train(step: TraceNode) {
 </script>
 
 <template>
-  <StatePanel v-if="!all.length && !records.size && !scopeLabel" kind="empty" title="当前范围暂无关键步骤记录" />
+  <StatePanel v-if="!all.length && !records.size && !scopeLabel" kind="empty" title="请选择有关键步骤作答的范围" />
   <div v-else class="trace-workspace">
     <div v-if="all.length && !scopeLabel" class="trace-summary">
       <span><Crosshair /> 关键步骤卡点 <b>{{ all.length }}</b> 个</span>
-      <span><GitFork /> 实证溯源到七年级 <b>{{ all.filter(row => row.badge?.tone === 'hot').length }}</b> 个</span>
-      <span><Users /> 反复卡住学生 <b>{{ repeats.size }}</b> 人</span>
-      <span><Search /> 建议排查的七年级基础 <b>{{ unchecked.length }}</b> 项</span>
+      <span v-if="foundations"><GitFork /> 七年级基础失分 <b>{{ foundations }}</b> 个</span>
+      <span v-if="repeats.size"><Users /> 反复卡住学生 <b>{{ repeats.size }}</b> 人</span>
     </div>
     <div class="trace-columns">
       <aside class="trace-panel trace-rank">
@@ -164,16 +188,16 @@ function train(step: TraceNode) {
           </div>
         </header>
         <div class="trace-overflow">
-          <button v-for="({ node: entry, badge }, index) in ranked" :key="entry.key" type="button" :aria-pressed="root === entry.key"
-            class="trace-rank-row" @click="select(entry.key)">
-            <strong><small>{{ index + 1 }}</small>{{ entry.name }}</strong>
+          <button v-for="{ node: entry, badge } in ranked" :key="entry.key" type="button" :aria-pressed="root === entry.key"
+            class="trace-rank-row app-choice-mark" @click="select(entry.key)">
+            <strong>{{ entry.name }}</strong>
             <span class="trace-meter"><i :style="{ width: rate(entry) + '%' }" /></span>
             <span class="trace-qty"><b>{{ rate(entry) }}%</b> {{ entry.independent }}/{{ entry.observed }} 人
               <span v-if="badge" :class="['trace-badge','trace-' + badge.tone]">{{ badge.label }}</span>
             </span>
           </button>
           <h4 v-if="otherSteps.length && ranked.length" class="trace-other">其他有作答的步骤 <small>{{ otherSteps.length }} 项</small></h4>
-          <button v-for="{ item, count } in otherSteps" :key="item.key" type="button" class="trace-rank-row"
+          <button v-for="{ item, count } in otherSteps" :key="item.key" type="button" class="trace-rank-row app-choice-mark"
             :aria-pressed="root === item.key" @click="select(item.key)">
             <strong>{{ item.name }}</strong>
             <span class="trace-qty">
@@ -184,6 +208,13 @@ function train(step: TraceNode) {
           </button>
         </div>
       </aside>
+      <StepTraceGraph v-if="node && (status || extra)" :trace="trace" :root="root" :selected="picked"
+        :personal="!!studentId" :include="include" @select="chooseBranch" @compare="(key, id) => openStudentStuckChain(id, key)">
+        <template #selection>
+          <strong>{{ node.name }}</strong>
+          <span v-if="node.independent && !filtered">{{ node.independent }} 人有失分作答</span>
+        </template>
+      </StepTraceGraph>
       <section v-if="extra" :key="picked" class="trace-panel trace-extra">
         <header>
           <div>
@@ -194,27 +225,16 @@ function train(step: TraceNode) {
         </header>
         <div class="trace-overflow">
           <StepAttemptHistory v-if="studentId" :member="extra" :overview="overview" personal />
-          <StepEvidenceList v-else :members="members" :overview="overview" :by-type="!!typeKey" />
+          <StepEvidenceList v-else :members="orderedMembers" :overview="overview" :by-type="!!typeKey" />
         </div>
       </section>
       <template v-else-if="node && status">
-        <StepTraceGraph :trace="trace" :root="root" :selected="picked" @select="picked = $event">
-          <template #selection>
-            <strong>{{ node.name }}</strong>
-            <span v-if="picked !== root && status.tone !== 'check'">与当前卡点都独立失分的有 {{ status.shared }} 人</span>
-            <span v-else-if="node.observed">{{ node.observed }} 人有记录，{{ node.independent }} 人独立失分</span>
-            <span v-else>暂无明确记录，建议课堂抽查</span>
-          </template>
-        </StepTraceGraph>
         <aside class="trace-panel trace-diagnosis">
           <div :key="picked" class="trace-overflow">
-            <header><small>{{ picked === root ? '当前卡点' : '上游先修' }} · {{ node.chapter }}</small>
+            <header>
+              <small>{{ picked === root ? '当前卡点' : '错误根因' }} · {{ node.chapter }}</small>
               <h3>{{ node.name }}</h3>
-              <p :class="['trace-note','trace-' + status.tone]">
-                <template v-if="status.tone === 'check'">本学期考试暂无明确记录，建议课堂抽查。</template>
-                <template v-else-if="picked === root">考试中 {{ node.observed }} 人有记录，{{ node.independent }} 人独立失分。</template>
-                <template v-else>{{ toneLabel[status.tone] }} · {{ status.shared }} 人在这一步和当前卡点都独立失分。</template>
-              </p>
+              <p v-if="node.independent" class="trace-note">{{ node.independent }} 人在这一步失分</p>
             </header>
             <details v-if="observedStates.length || questions.length || node.repeated_students.length || Object.keys(node.mechanisms).length"
               :open="!members.length" class="trace-exam">
@@ -235,11 +255,11 @@ function train(step: TraceNode) {
               <p v-for="q in questions" :key="q.id">{{ q.name }} · {{ q.ids.join('、') }}</p>
             </details>
             <section v-if="members.length" class="trace-members">
-              <StepEvidenceList :members="members" :overview="overview" :by-type="!!typeKey" />
+              <StepEvidenceList :members="orderedMembers" :overview="overview" :by-type="!!typeKey" />
             </section>
             <p v-else-if="filtered && node.observed" class="trace-no-members">这一步没有符合筛选条件的学生作答。</p>
           </div>
-          <footer v-if="node.repeated_students.length && !filtered && matchesStep(node)">
+          <footer v-if="node.key.startsWith('sk_') && node.repeated_students.length && !filtered && matchesStep(node)">
             <AppButton variant="primary" block @click="train(node)">给反复卡住的 {{ node.repeated_students.length }} 人出针对训练</AppButton>
           </footer>
         </aside>

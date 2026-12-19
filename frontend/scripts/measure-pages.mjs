@@ -55,7 +55,10 @@ function trackRequests(page) {
     const row = operation?.rows.get(response.request())
     if (!row) return
     row.status = response.status()
-    row.requestId = response.headers()['x-request-id']
+    const headers = response.headers()
+    row.requestId = headers['x-request-id']
+    const read = /(?:^|,\s*)exam-read;dur=(\d+(?:\.\d+)?)/.exec(headers['server-timing'] ?? '')
+    if (read) row.examReadMs = Number(read[1])
     // Task events keep delivering changes after the page is ready.
     if (response.request().resourceType() === 'eventsource') end(response.request(), false)
   })
@@ -91,10 +94,12 @@ async function heapSample(cdp) {
 }
 
 async function run() {
+  const launch = performance.now()
   const browser = await chromium.launch(realExam
     ? { headless: true, proxy: { server: origin, bypass: `<-loopback>,${new URL(origin).host}` } }
     : { headless: true, args: ['--no-proxy-server'] })
   try {
+    const launchMs = Math.round(performance.now() - launch)
     const context = await browser.newContext({
       viewport: { width: Number(width), height: Number(height) },
       deviceScaleFactor: Number(deviceScaleFactor),
@@ -104,6 +109,20 @@ async function run() {
       if (location.origin !== expectedOrigin) return
       localStorage.setItem('ai-grading:selected-session:v1', id)
       if (volume) localStorage.setItem('ai-grading:curriculum-scope:v1', volume)
+      // Element Timing is recorded after the browser presents the text. Do not
+      // collect the exam name or infer visibility from a loading indicator.
+      if (location.pathname === '/workbench' && PerformanceObserver.supportedEntryTypes.includes('element')) {
+        const paints = window.workbenchPaints = {}
+        const observer = new PerformanceObserver(list => {
+          for (const item of list.getEntries()) {
+            if (item.renderTime && /^workbench-(first-)?(exam|recent)$/.test(item.identifier)) {
+              paints[item.identifier] ??= item.renderTime
+            }
+          }
+          if (paints['workbench-exam'] && paints['workbench-recent']) observer.disconnect()
+        })
+        observer.observe({ type: 'element', buffered: true })
+      }
     }, { expectedOrigin: origin, id: sessionId, volume: volumeId })
     const page = await context.newPage()
     page.setDefaultTimeout(timeoutMs)
@@ -160,12 +179,32 @@ async function run() {
             ms: row.ms,
             failed: row.failed,
             requestId: row.requestId,
+            ...(row.examReadMs === undefined ? {} : { exam_read_ms: row.examReadMs }),
             bytes,
           }
         }))
+        let screen
+        if (name === 'workbench' && (phase === 'first' || phase === 'refresh')) {
+          const presented = await page.evaluate(() => {
+            // Both pieces of text must have been presented by the same view.
+            function pair(prefix) {
+              const exam = window.workbenchPaints?.[prefix + 'exam']
+              const recent = window.workbenchPaints?.[prefix + 'recent']
+              return exam && recent ? Math.round(Math.max(exam, recent)) : null
+            }
+            const first = pair('workbench-first-')
+            const app = pair('workbench-')
+            return { visible_ms: first && app ? Math.min(first, app) : first ?? app, app_visible_ms: app }
+          })
+          screen = {
+            ...presented,
+            ...(phase === 'first' ? { browser_launch_ms: launchMs, before_navigation_ms: Math.round(start - launch) } : {}),
+          }
+        }
         rows.push({
           page: name,
           phase,
+          ...screen,
           start_epoch_ms: performance.timeOrigin + start,
           end_epoch_ms: performance.timeOrigin + end,
           ready_ms: Math.round(ready - start),

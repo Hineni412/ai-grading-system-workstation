@@ -3,6 +3,7 @@ import { fetchReviewQuestions, type ReviewQuestionSummary } from '../../api/revi
 import { fetchResultsCenter } from '../../api/results-center'
 import { fetchWorkbenchFindings, type TrainingCheck } from '../../api/workbench'
 import { useSessionStore } from '../../stores/session'
+import { useResultsCenterStore } from '../../stores/results-center'
 import { useWorkbenchStore } from '../../stores/workbench'
 import { taskSessionId } from '../shell/task-center-format'
 import { finishedExam, highlights, reportFor, type ExamReport, type Highlights } from './workbench-report'
@@ -12,6 +13,7 @@ import { canReadScores, type InitialWorkbench } from './initial-workbench'
 export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: ComputedRef<boolean>,
   restored?: { report: ExamReport; causes?: Highlights }, initial?: InitialWorkbench['reads']) {
   const sessions = useSessionStore()
+  const scoresStore = useResultsCenterStore()
   const store = useWorkbenchStore()
   const overview = computed(() => fresh.value ? inputs.value.overview : null)
   const exam = computed(() => overview.value?.current_session)
@@ -86,9 +88,15 @@ export function useWorkbenchReport(inputs: ComputedRef<HomeInputs>, fresh: Compu
     async function read(id: number, scan: boolean) {
       try {
         const findings = scan && !first?.findings ? fetchWorkbenchFindings(id, prior, signal).catch(() => null) : null
-        const data = first?.results ?? await fetchResultsCenter(id, signal)
+        // 首次进入与成绩中心共享同一次读取。手动刷新和上一场仍单独核对。
+        let data = first?.results
+        if (!first) {
+          data = await fetchResultsCenter(id, signal)
+        } else if (!data && await scoresStore.load(id) === 'loaded') {
+          data = scoresStore.results ?? undefined
+        }
         if (signal.aborted) return
-        if (data.session_id !== id) throw new Error('考试已变化')
+        if (!data || data.session_id !== id) throw new Error('考试已变化')
         // 两次请求之间可能重批或撤销确认，不能展示过期的成绩轮播。
         if (scan && (data.summary.needs_review_item_count || data.summary.ungraded_item_count
           || data.summary.failed_item_count || data.students.some(s => s.status !== 'complete'))) {

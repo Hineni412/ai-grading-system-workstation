@@ -88,15 +88,17 @@ const executionStatus = ref<ModelExecutionStatus | null>(null)
 const executionStatusState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const executionStatusError = ref('')
 const taskBindingsDraft = ref<ModelTaskBindings>({
-  content_generation: { profile_name: null, model: '', reasoning_effort: null },
-  grading: { profile_name: null, model: '', reasoning_effort: null },
+  question_generation: { profile_name: null, model: '', reasoning_effort: null },
+  general: { profile_name: null, model: '', reasoning_effort: null },
 })
 const taskRows = [
-  { key: 'grading', title: '批改试卷', features: ['姓名识别', '客观题识别', 'AI 批改'] },
   {
-    key: 'content_generation',
-    title: '题库资料、评分标准与报告',
-    features: ['题库标注与判定点', '知识点关联', '章节题型整理', '评分标准生成', 'AI 补答案', '错因整理', '班级与个人报告', '训练回收批改'],
+    key: 'general', title: '通用模型',
+    features: ['姓名识别与客观题识别', 'AI 批改与原卷诊断', '题库标注与判定点', '训练目标、干扰项分析与掌握判据', '知识点关联', '章节题型整理', '评分标准生成', 'AI 补答案', '错因整理', '班级与个人报告', '训练回收批改'],
+  },
+  {
+    key: 'question_generation', title: '命题模型',
+    features: ['数学变式与替换题', '生成答案和解析', '修正题目结构', '独立求解，核查题目条件和范围'],
   },
 ] as const
 
@@ -163,9 +165,9 @@ function chooseTaskAccount(task: ModelTaskKey, name: string) {
   if (newProvider) {
     binding.reasoning_effort = null
   }
-  const previousDefault = task === 'grading' ? previous?.grading_model : previous?.config_model
+  const previousDefault = task === 'general' ? previous?.grading_model : previous?.config_model
   if (newProvider || binding.model === previousDefault) {
-    chooseTaskModel(task, (task === 'grading' ? account?.grading_model : account?.config_model)
+    chooseTaskModel(task, (task === 'general' ? account?.grading_model : account?.config_model)
       || Object.keys(taskPreset(task)?.models ?? {})[0] || '')
   }
 }
@@ -440,7 +442,7 @@ function applyBlankProfile(): void {
 }
 
 function syncFromSelection(): void {
-  viewedName.value = profilesStore.taskBindings.grading.profile_name ?? profilesStore.activeProfileName
+  viewedName.value = profilesStore.taskBindings.general.profile_name ?? profilesStore.activeProfileName
   initialized.value = true
   taskBindingsDraft.value = copyModelTaskBindings(profilesStore.taskBindings)
   if (profilesStore.selectedProfile) {
@@ -613,7 +615,7 @@ async function deleteProfile(profile?: ModelProfile): Promise<void> {
     JSON.stringify(taskBindingsDraft.value[key]) !== JSON.stringify(profilesStore.taskBindings[key]))
   if (!await confirm({
     title: `永久删除模型配置“${name}”？`,
-    message: '使用它的工作模型安排会自动改用剩余的当前配置；如果没有其他配置，对应 AI 功能会暂时不可用。'
+    message: '删除后，通用模型可能改用剩余账号。使用此账号的命题模型会取消分配，直至重新选择。'
       + (losesDraft ? '使用这个账号的未保存任务设置也会丢失。' : ''),
     confirmLabel: '彻底删除',
     danger: true,
@@ -684,7 +686,7 @@ onBeforeUnmount(() => {
         <div v-else class="model-accounts">
           <div v-for="(profile, index) in profilesStore.profiles" :key="profile.name"
             class="model-account-row" :class="{ 'is-current': viewedProfile?.name === profile.name }">
-            <button type="button" class="model-account-pick" :aria-pressed="viewedProfile?.name === profile.name"
+            <button type="button" class="model-account-pick app-choice-mark" :aria-pressed="viewedProfile?.name === profile.name"
               :title="'查看 ' + profile.name + ' 的分工'" @click="viewedName = profile.name">
               <span class="model-avatar">
                 <img v-if="profile.provider_id !== 'custom' && providerLogo(profile.provider_id)" class="provider-logo provider-logo--small" :src="providerLogo(profile.provider_id)" alt="">
@@ -720,6 +722,7 @@ onBeforeUnmount(() => {
           <FeedbackBanner v-if="taskError" tone="error" :description="taskError" action-label="重新加载" @action="reloadProfiles" />
         </header>
         <template v-if="viewedProfile">
+          <FeedbackBanner v-if="!taskBindingsDraft.general.profile_name" tone="warning" description="原有模型分工不一致或账号已失效。请选择负责日常工作的通用模型，保存前不会覆盖旧配置。" />
           <div class="model-account-info">
             <div>
               <h3>{{ viewedProfile.name }}</h3>
@@ -730,20 +733,27 @@ onBeforeUnmount(() => {
           </div>
           <div v-for="row in taskRows" :key="row.key" class="model-task-group" role="group" :aria-labelledby="'model-task-' + row.key + '-title'">
             <div class="model-task-intro">
-              <span class="model-avatar" :class="{ 'is-content': row.key !== 'grading' }">
-                <component :is="row.key === 'grading' ? FilePenLine : BookOpenCheck" :size="20" />
+              <span class="model-avatar" :class="{ 'is-content': row.key !== 'general' }">
+                <component :is="row.key === 'general' ? FilePenLine : BookOpenCheck" :size="20" />
               </span>
               <div>
                 <h3 :id="'model-task-' + row.key + '-title'">{{ row.title }}</h3>
                 <div class="model-task-summary">
-                  {{ row.key === 'grading' ? '姓名识别、客观题识别、AI 批改' : '题库标注、补答案、训练批改等' }}
+                  {{ row.key === 'general' ? '识别、批改、标注、分析与报告' : '生成数学题和独立验题，建议选强推理模型' }}
                   <AppHelpTooltip :label="row.title + '包含的任务'"><ul class="model-task-features"><li v-for="feature in row.features" :key="feature">{{ feature }}</li></ul></AppHelpTooltip>
                 </div>
+                <div v-if="row.key === 'question_generation' && !profilesStore.mathGenerationEnabled && taskAccount(row.key)"
+                  class="model-task-summary">系统暂未开启真实命题，可以先保存分配。</div>
               </div>
             </div>
-            <span v-if="assigned(row.key)" class="model-assigned"><CircleCheck :size="16" />已分配</span>
+            <div v-if="assigned(row.key)" class="model-reassign">
+              <span class="model-assigned"><CircleCheck :size="16" />已分配</span>
+              <AppButton v-if="row.key === 'question_generation'" variant="ghost" size="small"
+                :disabled="isBusy" @click="taskBindingsDraft.question_generation = { profile_name: null, model: '', reasoning_effort: null }">取消分配</AppButton>
+            </div>
             <div v-else class="model-reassign">
               <span v-if="taskAccount(row.key)">当前由 {{ taskAccount(row.key)?.name }} 负责</span>
+              <span v-else-if="row.key === 'question_generation'">可选 · 未启用</span>
               <AppButton size="small" variant="secondary" :disabled="isBusy" @click="chooseTaskAccount(row.key, viewedProfile.name)">分配给此账号</AppButton>
             </div>
             <div class="model-task-field">

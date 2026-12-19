@@ -8,6 +8,7 @@ attribute forwarding; every member below is a real, declared dependency.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -45,6 +46,9 @@ class GradingRepositoryAccess:
 
     def initialize(self) -> None:
         self._database.initialize()
+
+    def reuse_reads(self) -> AbstractContextManager[None]:
+        return self._database.reuse_reads()
 
     def create_backup(self, reason: str, *, once_per_day: bool = False) -> Path | None:
         return self._database.create_backup(reason, once_per_day=once_per_day)

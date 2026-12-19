@@ -50,13 +50,6 @@ export function canonicalTypeGroup(questionType: string | null | undefined): str
   return '解答题'
 }
 
-// Mirrors word_renderer.answer_space_lines: choice/fill types get no reserved
-// answer area, everything else reserves three handwriting lines.
-export function answerSpaceLines(questionType: string | null): number {
-  const value = String(questionType ?? '').toLowerCase()
-  return /选择|填空|choice|fill/.test(value) ? 0 : 3
-}
-
 // 卷面一次最多渲染这么多题；更多内容用"加载更多"分块展开，
 // 避免大题篮（上限 500 题）一次性渲染全部富文本与配图。
 export const SHEET_CHUNK_SIZE = 20

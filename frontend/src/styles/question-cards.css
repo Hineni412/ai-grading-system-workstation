@@ -1,0 +1,41 @@
+/* 题干、元信息和操作使用相同的阅读顺序。业务控件仍由所在页面管理。 */
+.question-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.question-number {
+  font-size: var(--font-size-question);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1.5;
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+.question-meta {
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+  line-height: 1.6;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+.question-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}
+.question-surface {
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-bg-surface);
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-panel);
+  box-shadow: none;
+}
+.question-surface > .question-heading + .question-content { margin-block-start: var(--space-2); }
+.question-reading, .question-surface { overflow-wrap: anywhere; }
+.question-reading { min-width: 0; }

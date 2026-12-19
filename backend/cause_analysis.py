@@ -7,6 +7,7 @@ import hashlib
 import sqlite3
 from pathlib import Path
 
+from backend.action_repeats import confirmed_mechanism, describe_action as describe, foundations, repeat_key, series
 from backend.cause_evidence import DONE, LOST, Paper, collect
 from backend.cause_scope import Scope, candidates, current_scope, read_data
 from backend.class_analysis import ClassAnalysisStateStore
@@ -15,7 +16,6 @@ from backend.session_analysis import (infer_data_root, natural_question_order, q
 from backend.step_diagnosis import session_step_diagnosis_token
 from integration.data_generation import file_state
 from integration.result_cache import ResultCache, get_or_compute_versioned
-from question_bank.taxonomy.key_step_prerequisites import describe, prerequisites
 
 _CACHE = ResultCache(12, max_bytes=48 * 1024 * 1024)
 _OLD = ResultCache(12, max_bytes=24 * 1024 * 1024)
@@ -27,14 +27,15 @@ def _digest(value):
 
 
 def _case_key(e):
-    # Unverified names can group only within the same scoring step.
-    identity = (e["skill"] or e.get("local_action", ""), e["kind"], e["pattern"])
-    if not e["pattern"]:
-        identity += (e["q"], e["step"], e["title"] or e["note"])
-    return _digest(identity)
+    action = e.get("cause_key") or e["skill"]
+    if action and confirmed_mechanism(e["kind"]):
+        return _digest((action, e["kind"]))
+    return _digest((e["q"], e["step"], action, e["kind"], e["title"] or e["note"]))
 
 
 def _case_title(row):
+    if row["skill"] and confirmed_mechanism(row["kind"]):
+        return (row.get("cause_name") or row["name"]) + " · " + row["kind"]
     return (row["pattern"] or row["title"] or row["note"] or row["goal"]
             or row["kind"] or "仅确认本步失分")
 
@@ -45,8 +46,8 @@ def _comparison(papers):
     previous = defaultdict(set)
     comparable = set()
     for paper in papers:
-        for row in paper.events:
-            for axis in ("skill", "kind"):
+        for axis in ("skill", "kind"):
+            for row in _events(paper, axis):
                 if row[axis] and row["state"] in (LOST, DONE):
                     ref = (row["uid"], axis, row[axis])
                     if paper is not papers[0]:
@@ -97,6 +98,18 @@ def _groups(events, current):
                 observed=(done - conflicts) | lost, completed=done - lost - conflicts)
 
 
+def _events(paper, axis):
+    """成绩中心只读投影。保留操作本身，并在有直接证据的评分目标下展示失分。"""
+    if axis == "kind":
+        yield from paper.answer_states
+    for event in paper.events:
+        yield event
+        target = event.get("performance")
+        if axis == "skill" and target and event["skill"] and event["state"] == LOST:
+            yield {**event, "skill": target, "name": event["performance_name"],
+                   "cause_key": event["skill"], "cause_name": event["name"]}
+
+
 @dataclass
 class Analysis:
     scope: Scope
@@ -110,7 +123,7 @@ class Analysis:
     def index(self, axis):
         grouped = defaultdict(list)
         for paper in self.papers:
-            for e in paper.events:
+            for e in _events(paper, axis):
                 if e[axis] and (axis == "skill" or e["state"] == LOST):
                     grouped[e[axis]].append(e)
         return grouped
@@ -119,7 +132,8 @@ class Analysis:
         rows = []
         # A mechanism has no "met" event. Its baseline requires a known
         # mechanism for that student, not necessarily the same mistake.
-        known = [(p.id, {e["uid"] for e in p.events if e["kind"]}) for p in self.papers[1:]] if axis == "kind" else []
+        known = [(p.id, {e["uid"] for e in _events(p, axis) if e["kind"]})
+                 for p in self.papers[1:]] if axis == "kind" else []
         for key, events in self.index(axis).items():
             sets = _groups(events, self.current.id)
             if not sets["all"] and not (axis == "skill" and sets["history"]):
@@ -132,7 +146,7 @@ class Analysis:
                     continue
                 cells[e["q"]].add(e["uid"])
                 terms.update([e["goal"], e["name"], e["kind"], e["pattern"], e["title"]])
-                label = (e["pattern"] or e["title"] or e["kind"]) if axis == "skill" else e["name"]
+                label = (e["kind"] or e["pattern"] or e["title"]) if axis == "skill" else e["name"]
                 if label:
                     subtitles[label] += 1
             names = [name for name, _ in subtitles.most_common(2)]
@@ -181,10 +195,23 @@ class Analysis:
             ids = sets["history"] | sets["observed"]
         facts = []
         counts = _comparison(self.papers) if events else {}
+        original = defaultdict(list)
+        for paper in self.papers:
+            for event in paper.events:
+                if event["uid"] in ids and event["skill"]:
+                    original[event["uid"]].append(event)
+        totals = {uid: series(rows) for uid, rows in original.items()}
         for e in events:
             if e["uid"] not in ids:
                 continue
             fact = dict(e)
+            if e["state"] == LOST and e["skill"]:
+                action = e.get("cause_key", e["skill"])
+                fact["cause_key"] = action
+                fact["cause_name"] = e.get("cause_name") or e["name"]
+                count = totals.get(e["uid"], {}).get(repeat_key(action, e["kind"], e.get("action_confirmed")))
+                fact["repeated"] = bool(count and count["exams"] > 1 and e["exam"] == self.current.id
+                                        and count["items"].get((e["exam"], e["q"])) == confirmed_mechanism(e["kind"]))
             if e["state"] == LOST and e["exam"] == self.current.id and e["kind"]:
                 fact.update(case_id=_case_key(e), label=_case_title(e))
                 if e["skill"]:
@@ -205,28 +232,17 @@ class Analysis:
                     missing=missing)
 
     def bases(self, root, members):
-        records = self.index("skill")
-        edges = defaultdict(set)
-        for paper in self.papers:
-            for skill, links in paper.supporting.items():
-                edges[skill].update(links)
-        queue, nodes, seen = [(root, [])], [], {root}
-        while queue:
-            key, path = queue.pop(0)
-            name = records[key][0]["name"] if records.get(key) else describe(key)[0]
-            for prior in prerequisites(key, edges[key], name=name):
-                if prior in seen:
-                    continue
-                seen.add(prior)
-                title, volume, _ = describe(prior)
-                events = records.get(prior, [])
-                same = members & {r["uid"] for r in events if r["state"] == LOST}
-                observed = members & {r["uid"] for r in events if r["state"] in (LOST, DONE)}
-                route = [*path, name]
-                nodes.append(dict(key=prior, name=events[0]["name"] if events else title,
-                                  path=route, volume=volume, ids=sorted(same), observed=len(observed)))
-                queue.append((prior, route))
-        return sorted(nodes, key=lambda n: (-len(n["ids"]), len(n["path"]), n["key"]))
+        verified = defaultdict(set)
+        names = {}
+        for event in self.current.events:
+            if (event.get("performance") == root and event["state"] == LOST
+                    and event["uid"] in members and event["skill"] != root):
+                key = event["skill"]
+                verified[key].add(event["uid"])
+                names[key] = event["name"]
+        return [dict(key=key, name=names[key], path=[root], volume=describe(key)[1],
+                     ids=sorted(ids), observed=len(ids))
+                for key, ids in sorted(verified.items(), key=lambda pair: (-len(pair[1]), pair[0]))]
 
 
 def _sources(db, root, store, bank, exams):
@@ -369,7 +385,7 @@ def history(db, reports_dir, analysis, axis, key, base, uid, older, related=""):
     other = "kind" if axis == "skill" else "skill"
     links = {}
     for paper in analysis.papers:
-        for event in paper.events:
+        for event in _events(paper, axis):
             if (event["uid"] == uid and event[axis] == (base or key)
                     and event[other] and event["state"] == LOST):
                 links.setdefault(event[other], event["name"] if other == "skill" else event["kind"])
@@ -379,9 +395,11 @@ def history(db, reports_dir, analysis, axis, key, base, uid, older, related=""):
     extras, papers, warnings = _previous_books(db, reports_dir, analysis, {uid}) if older else ([], [], [])
     slots = []
     for exam, paper in zip([*analysis.scope.exams, *extras], [*analysis.papers, *papers], strict=True):
-        events = [e for e in paper.events if e["uid"] == uid and e[dimension] == subject]
+        events = [e for e in _events(paper, dimension) if e["uid"] == uid and e[dimension] == subject]
         status = _status(paper, uid, events, dimension == "skill")
         slots.append({**exam.info(), "events": events, "status": status, "older": exam in extras})
+    cases, candidates = foundations([*analysis.papers, *papers], uid, dimension, subject)
     return dict(revision=analysis.revision, warnings=warnings, slots=slots, related=links,
+                patterns=cases, candidates=candidates,
                 content_volume=describe(subject)[1] if dimension == "skill" else 0,
-                history_revision=_digest(slots))
+                history_revision=_digest((slots, cases, candidates)))

@@ -34,6 +34,7 @@ from question_bank.models.tag_schema import (
     TagAnalysis,
     TaggingContext,
     predicted_pattern_categories,
+    valid_predicted_pattern_name,
 )
 from question_bank.parsers.type_detector import (
     ESSAY_SUBTYPES,
@@ -472,7 +473,10 @@ class QuestionAnalysisInput:
 
     def clear_exam_result(self) -> str:
         """Read one explicit answer for an exam question with a known response shape."""
-        if self.exam_source_type is None or self.repair_context or self.semantic_source != "text":
+        repair = self.repair_context
+        previous = repair.get("previous_result") or {}
+        repairing_result = repair.get("allowed_changes") and "solution_evidence" not in previous
+        if self.exam_source_type is None or (repair and not repairing_result) or self.semantic_source != "text":
             return ""
         stem = strip_inline_html(self.tagging_context.question_text)
         if subq_mark_labels(stem) or re.search(r"证明|说明理由|写出.{0,8}过程|尺规作图", stem):
@@ -2009,11 +2013,13 @@ class CombinedQuestionAnalysisModule:
             progress_report = (normalize_beyond_volume(
                 raw[BEYOND_VOLUME_FIELD], source_volume_id=question.tagging_context.curriculum_volume_id or "",
             ) if BEYOND_VOLUME_FIELD in raw else None)
+            pending_fields = raw.get("classification_pending_fields") or ()
             normalized = self.tag_writer.write(
                 _with_evidence_part_references(question, raw),
                 payload,
                 model_name=model_name,
                 operation_id=operation_id,
+                **({"classification_pending_fields": pending_fields} if pending_fields else {}),
                 **({BEYOND_VOLUME_FIELD: progress_report} if progress_report is not None else {}),
             )
             if question.taxonomy_contract.get("question_type_mode") is True and not isinstance(evidence_payload, Mapping):
@@ -2024,7 +2030,8 @@ class CombinedQuestionAnalysisModule:
                     ),
                 )
         except Exception as exc:
-            failure = _projection_failure(exc, 'tag_validation')
+            failure = _projection_failure(exc, 'quality' if isinstance(
+                exc, TaxonomyProjectionReviewRequired) and raw.get("classification_pending_fields") else 'tag_validation')
             self._record_projection_note(
                 operation_id,
                 question.question_id,
@@ -2071,6 +2078,8 @@ class CombinedQuestionAnalysisModule:
             {**dict(normalized)} if isinstance(normalized, Mapping)
             else normalized
         )
+        if pending_fields and isinstance(tag_payload, dict):
+            tag_payload["classification_pending_fields"] = list(pending_fields)
         if type_audit is not None and isinstance(tag_payload, dict):
             tag_payload = {
                 **tag_payload,
@@ -2185,7 +2194,8 @@ class CombinedQuestionAnalysisModule:
                 if prepared is not None:
                     assert self.evidence_writer is not None
                     self.evidence_writer.save_prepared(question, prepared, model_name=model_name, operation_id=operation_id)
-                if isinstance(evidence_payload, Mapping) and question.taxonomy_contract.get("question_type_mode") is True:
+                if (isinstance(evidence_payload, Mapping) and question.taxonomy_contract.get("question_type_mode") is True
+                        and raw.get("question_type_labels") is not None):
                     self._record_dropped_type_note(operation_id, question, self.tag_writer.write_question_type_labels(
                         question, raw["question_type_labels"], model_name=model_name, operation_id=operation_id,
                     ))
@@ -2239,7 +2249,7 @@ class CombinedQuestionAnalysisModule:
             )
             return _ProjectionFailure(detail, category)
         payload = draft.to_dict()
-        if question.taxonomy_contract.get("question_type_mode") is True:
+        if question.taxonomy_contract.get("question_type_mode") is True and raw.get("question_type_labels") is not None:
             payload["question_type_labels"] = raw["question_type_labels"]
         if type_audit is None:
             type_audit = self._apply_question_type_suggestion(
@@ -3542,7 +3552,7 @@ class TagOnlyV1ResultAdapter:
 
 # Leave room for the fixed enums in the same Structured Outputs schema.
 _MAX_COMBINED_ENUM_IDS = 950
-_COMBINED_OUTPUT_VERSION = "v5"
+_COMBINED_OUTPUT_VERSION = "v6"
 _CONTROLLED_DIMENSIONS = (
     "knowledge",
     "method",
@@ -3691,7 +3701,8 @@ def normalize_question_type_result(
 ) -> dict[str, Any]:
     """Validate whole-question labels before writing either projection."""
     result = copy.deepcopy(dict(raw))
-    if question.taxonomy_contract.get("question_type_mode") is not True:
+    if (question.taxonomy_contract.get("question_type_mode") is not True or
+            "question_type_labels" in (raw.get("classification_pending_fields") or ())):
         return result
     labels = validate_question_type_labels(
         result.get("question_type_labels"), question.taxonomy_contract,
@@ -3870,8 +3881,11 @@ def combined_response_format(
                 "enum": [*ESSAY_SUBTYPES, None],
             },
         })
+    joined = deferred_links and projection == "both" and not type_only
     if "tag" in selected and not type_only:
-        item_properties["tag_analysis"] = _tag_schema(ids, defs=defs)
+        item_properties["tag_analysis"] = _tag_schema(
+            ids, defs=defs, intake=deferred_links, require_pattern_name=joined,
+        )
     if deferred_links and projection == "both" and not type_only and include_beyond_volume:
         item_properties[BEYOND_VOLUME_FIELD] = {
             **_output_object({
@@ -3883,7 +3897,7 @@ def combined_response_format(
         }
     if "training_criteria" in selected:
         from question_bank.essay_tasks import output_schema
-        if not type_only:
+        if not type_only and not joined:
             item_properties["essay_tasks"] = output_schema()
         item_properties["reference_assessment"] = {
             "type": "string",
@@ -3896,6 +3910,7 @@ def combined_response_format(
             ),
             defs=defs,
             include_links=not deferred_links,
+            joined=joined,
         )
     type_ids = ids.get("question_types", ())
     if type_ids or include_type_labels or type_only:
@@ -3953,12 +3968,20 @@ def combined_response_format(
             }
             if kind == "fill_blank":
                 fields["accepted_forms"] = {"type": "array", "items": {"type": "string", "pattern": r"\S"}}
+                fields["answer_kind"] = {"type": "string", "enum": ["fixed", "conditions"]}
+                fields["condition"] = {"type": "string"}
             if BEYOND_VOLUME_FIELD in item_properties:
                 fields[BEYOND_VOLUME_FIELD] = item_properties[BEYOND_VOLUME_FIELD]
             if "question_type_labels" in item_properties:
                 fields["question_type_labels"] = item_properties["question_type_labels"]
             repairs.append(_output_object(fields))
         item_schema = repairs[0] if len(repairs) == 1 else {"anyOf": repairs}
+    if joined and (regular_ids or not questions):
+        # Compact results retain their single feature object. Full results
+        # bind the judgement, workload and task to one position in parts.
+        tags = item_properties["tag_analysis"]
+        tags["properties"].pop("part_features")
+        tags["required"].remove("part_features")
     schema = _output_object({"results": {"type": "array", "items": item_schema}})
     if defs:
         schema["$defs"] = defs
@@ -3982,7 +4005,9 @@ _TAG_FIELD_DIMENSIONS = {
 }
 
 
-def _tag_schema(ids: Mapping[str, Sequence[str]], *, defs: dict[str, Any]) -> dict[str, Any]:
+def _tag_schema(
+    ids: Mapping[str, Sequence[str]], *, defs: dict[str, Any], intake: bool, require_pattern_name: bool,
+) -> dict[str, Any]:
     fields = {
         key: _enum_array_schema(ids.get(dimension, ()), defs=defs, ref_name=f"{dimension}_id")
         for key, dimension in _TAG_FIELD_DIMENSIONS.items()
@@ -3990,15 +4015,14 @@ def _tag_schema(ids: Mapping[str, Sequence[str]], *, defs: dict[str, Any]) -> di
     fields["ability_tags"]["maxItems"] = MAX_ABILITY_TAGS
     return _output_object({
         **fields,
-        "predicted_error_patterns": _predicted_error_pattern_schema(),
+        "predicted_error_patterns": _predicted_error_pattern_schema(require_name=require_pattern_name),
         "part_features": _part_features_schema(),
-        "proposed_tags": _proposal_schema(),
-        "reason": {"type": "string"},
+        **({} if intake else {"proposed_tags": _proposal_schema(), "reason": {"type": "string"}}),
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     })
 
 
-def _predicted_error_pattern_schema() -> dict[str, Any]:
+def _predicted_error_pattern_schema(*, require_name: bool) -> dict[str, Any]:
     categories = list(predicted_pattern_categories())
     properties = {
         "category": (
@@ -4006,7 +4030,7 @@ def _predicted_error_pattern_schema() -> dict[str, Any]:
             if categories
             else {"type": "string"}
         ),
-        "pattern": {"type": "string"},
+        "pattern": {"type": "string", **({"pattern": r"\S"} if require_name else {})},
         "explanation": {"type": "string"},
         "trigger_kind": {
             "type": "string",
@@ -4065,6 +4089,7 @@ def _solution_evidence_schema(
     knowledge_ids: Sequence[str],
     defs: dict[str, Any],
     include_links: bool,
+    joined: bool = False,
 ) -> dict[str, Any]:
     text_array = {"type": "array", "items": {"type": "string"}}
     non_empty_text = {"type": "string", "pattern": r"\S"}
@@ -4117,10 +4142,25 @@ def _solution_evidence_schema(
             "items": _output_object(evidence_point_properties),
         },
     })
+    if joined:
+        from question_bank.essay_tasks import output_schema
+        task = output_schema()["items"]["properties"]["tasks"]["items"]["properties"]
+        construction = _output_object({key: task.pop(key) for key in ("tool", "grid")})
+        task.pop("application")
+        task["purpose"] = {"type": ["string", "null"]}
+        task["construction"] = {**construction, "type": ["object", "null"]}
+        features = _part_features_schema()["items"]["properties"]
+        features.pop("part_id")
+        part = _output_object({
+            **part["properties"],
+            "features": _output_object(features),
+            "tasks": {"type": "array", "items": _output_object(task)},
+            "pending_reason": {"type": "string"},
+        })
     return _output_object({
         "parts": {"type": "array", "minItems": 1, "items": part},
         "auxiliary_rules": text_array,
-        "rationale": {"type": "string"},
+        **({} if joined else {"rationale": {"type": "string"}}),
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
     })
 
@@ -4197,7 +4237,7 @@ def saved_analysis_output_schema(record: Mapping[str, Any]) -> Mapping[str, Any]
     """Use the sent schema for current paid returns. Old receipts lack this contract."""
     output_format = record.get("request", {}).get("text", {}).get("format", {})
     name = str(output_format.get("name") or "")
-    if name.startswith("question_bank_") and name.endswith(f"_{_COMBINED_OUTPUT_VERSION}"):
+    if name.startswith("question_bank_") and name.endswith(("_v5", f"_{_COMBINED_OUTPUT_VERSION}")):
         return output_format["schema"]
     return None
 
@@ -4322,20 +4362,36 @@ def _expand_exam_result(item: Mapping[str, Any], question: QuestionAnalysisInput
                                      if _exam_result_text(value, choice=choice) != expected))
     target = "选出正确选项" if choice else "填出正确结果"
     condition = "选项完整且正确" if choice else "结果正确或与标准答案等价"
+    answer_kind = item.get("answer_kind", "fixed")
+    requirement = str(item.get("condition") or "").strip()
+    if answer_kind == "conditions":
+        if choice or not requirement or _exam_result_text(requirement, choice=False) == expected:
+            raise _InvalidAnalysisValues({"condition": "开放填空须写全判定条件，参考值只作为示例。"})
+        target = condition = requirement
+        equivalents = []
+    elif not choice and "answer_kind" in item and re.search(
+        r"答案不唯一|任[写举填]|(?:写出|给出|举出)一个(?:大于|小于)\s*[+−-]?\d+(?:\.\d+)?\s*的(?:整数|有理数|实数|奇数|偶数)",
+        strip_inline_html(question.tagging_context.question_text),
+    ):
+        raise _InvalidAnalysisValues({"answer_kind": "请按开放题核对所有成立条件。", "condition": "参考值只作示例。"})
+    elif requirement:
+        raise _InvalidAnalysisValues({"condition": "固定答案与开放条件冲突，请核对作答要求。"})
     tags = {**item["tag_analysis"], "proposed_tags": []}
     # Old compact receipts were validated against a schema without this field.
     tags.setdefault("special_type_tags", [])
     features = tags["part_features"]
     tags["part_features"] = [{**features, "part_id": "part-1"}] if features else []
-    expanded = {key: value for key, value in item.items() if key not in {"result_answer", "accepted_forms"}}
+    expanded = {key: value for key, value in item.items()
+                if key not in {"result_answer", "accepted_forms", "answer_kind", "condition"}}
     expanded.update(tag_analysis=tags, essay_tasks=[], question_type_suggestion={
         "question_type": "选择题" if choice else "填空题", "reason": "卷面题型与作答位置明确", "essay_subtype": None,
     }, solution_evidence={
         "parts": [{"label": "", "response_mode": "exact_objective", "canonical_answer": answer,
-                   "full_answer": answer, "accepted_forms": equivalents, "proof_obligations": [],
+                   "full_answer": f"例如 {answer}，判定条件为{requirement}" if requirement else answer,
+                   "accepted_forms": equivalents, "proof_obligations": [],
                    "visual_requirements": [], "deduction_policy": [condition], "allow_alternative_methods": False,
-                   "evidence_points": [{"target": target, "answer_kind": "fixed", "justification": condition,
-                                        "answer_anchor": answer, "observable_evidence": answer, "depends_on": [],
+                   "evidence_points": [{"target": target, "answer_kind": answer_kind, "justification": condition,
+                                        "answer_anchor": answer, "observable_evidence": requirement or answer, "depends_on": [],
                                         "equivalent_rules": equivalents, "counterexamples": []}]}],
         "auxiliary_rules": [], "rationale": condition, "confidence": tags["confidence"],
     })
@@ -4510,32 +4566,132 @@ def _apply_field_repair(original: Mapping, reply: Mapping, paths: Collection[str
     return merge(original, reply, "")
 
 
-def _receive_exam_scoring_and_classification(
+def _unpack_intake_parts(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Expand the ordered wire parts once, without changing the archived reply."""
+    item = copy.deepcopy(dict(raw))
+    evidence = item.get("solution_evidence")
+    if not isinstance(evidence, dict) or not isinstance(evidence.get("parts"), list):
+        return item
+    evidence.setdefault("rationale", "")
+    evidence.setdefault("confidence", 0.0)
+    features, tasks = [], []
+    for index, part in enumerate(evidence["parts"], 1):
+        if not isinstance(part, dict):
+            continue
+        pid = f"part-{index}"
+        feature = part.pop("features", None)
+        if isinstance(feature, dict):
+            if feature.get("context") == 0:
+                feature.setdefault("context_kind", "无情境")
+            features.append({**feature, "part_id": pid})
+        pending = part.pop("pending_reason", "")
+        entries = part.pop("tasks", [])
+        if not entries and not pending:
+            continue
+        rows = []
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    pending = "作答任务格式待核对"
+                    continue
+                construction = entry.get("construction")
+                if not isinstance(construction, dict):
+                    construction = {}
+                purpose = entry.get("purpose")
+                rows.append({"kind": entry.get("kind"), "object": entry.get("object", ""),
+                             "basis": entry.get("basis"), "tool": construction.get("tool", ""),
+                             "grid": construction.get("grid", False),
+                             "application": bool(purpose), "purpose": purpose or ""})
+        tasks.append({"part_id": pid, "label": part.get("label", ""), "tasks": rows,
+                      "pending_reason": pending if isinstance(pending, str) else "作答任务待核对"})
+    if tasks:
+        item["essay_tasks"] = tasks
+    # A scoped repair may still contain the previous flat representation.
+    tags = item.get("tag_analysis")
+    if isinstance(tags, dict):
+        if features or "part_features" not in tags:
+            tags["part_features"] = features
+    elif features:
+        item["tag_analysis"] = {"part_features": features}
+    return item
+
+
+def _is_intake_format(properties: Mapping[str, Any]) -> bool:
+    if "tag_analysis" not in properties:
+        return False
+    if "result_answer" in properties:
+        return True
+    if "solution_evidence" not in properties:
+        return False
+    part = properties["solution_evidence"]["properties"]["parts"]["items"]["properties"]
+    return "fine_term_links" not in part["evidence_points"]["items"]["properties"]
+
+
+def _receive_scoring_and_classification(
     raw: Mapping[str, Any], schema: Mapping[str, Any], definitions: Mapping[str, Any],
     question: QuestionAnalysisInput,
 ) -> tuple[dict[str, Any], set[str]]:
     """Validate scoring first and keep only usable first-pass classification fields."""
     classification = {"tag_analysis", "question_type_labels"}
-    properties = schema["properties"]
+    properties = dict(schema["properties"])
+    fields = dict(properties["tag_analysis"]["properties"])
+    evidence = properties.get("solution_evidence", {}).get("properties", {})
+    part = evidence.get("parts", {}).get("items", {}).get("properties", {})
+    if "features" in part:
+        raw = _unpack_intake_parts(raw)
+        # Validate scoring independently of the per-part supplements. Older
+        # receipts already have the expanded shape and use their sent schema.
+        properties["solution_evidence"] = _solution_evidence_schema(
+            knowledge_ids=(), defs={}, include_links=False)
+        properties["essay_tasks"] = {}
+        fields["part_features"] = _part_features_schema()
     scoring = {key: value for key, value in raw.items() if key not in classification}
+    if scoring.get("reference_assessment") == "consistent":
+        scoring.setdefault("reference_assessment_reason", "")
+    elif scoring.get("reference_assessment") in ("conflict", "insufficient") and not str(
+        scoring.get("reference_assessment_reason") or ""
+    ).strip():
+        raise _InvalidAnalysisValues({"reference_assessment_reason": "答案冲突或证据不足时须说明原因。"})
+    suggestion = scoring.get("question_type_suggestion")
+    if isinstance(suggestion, dict) and (question.question_type_confirmed or
+            suggestion.get("question_type") == question.tagging_context.question_type):
+        scoring["question_type_suggestion"] = {"reason": "", **suggestion}
     scoring_schema = _output_object({key: rule for key, rule in properties.items() if key not in classification})
     validate_combined_output(scoring, scoring_schema, definitions=definitions, path="")
 
     pending: set[str] = set()
     tags: dict[str, Any] = {"part_features": [], "predicted_error_patterns": [], "confidence": 0.0}
-    fields = properties["tag_analysis"]["properties"]
     raw_tags = raw.get("tag_analysis")
     if not isinstance(raw_tags, Mapping):
         pending.add("tag_analysis")
     else:
-        if raw_tags.keys() - fields.keys():
+        if raw_tags.keys() - fields.keys() - {"reason", "proposed_tags"}:
             pending.add("tag_analysis")
         catalog = question.taxonomy_contract.get("candidates")
         for key, rule in fields.items():
+            if key == "proposed_tags":
+                continue
             if key not in raw_tags:
                 pending.add(key)
                 continue
             value = raw_tags[key]
+            if key == "predicted_error_patterns" and isinstance(value, list):
+                # A bad prediction must not lose its siblings or request a scoring repair.
+                accepted_patterns = []
+                for index, prediction in enumerate(value):
+                    try:
+                        validate_combined_output(prediction, rule["items"], definitions=definitions,
+                                                 path=f"{key}[{index}]")
+                    except ProjectionValidationError:
+                        continue
+                    if valid_predicted_pattern_name(prediction["pattern"]):
+                        accepted_patterns.append(prediction)
+                tags[key] = accepted_patterns[:rule.get("maxItems", PREDICTED_PATTERN_MAX)]
+                if len(tags[key]) != len(value):
+                    pending.add(key)
+                continue
+            if key == "part_features" and isinstance(value, dict) and value.get("context") == 0:
+                value = {"context_kind": "无情境", **value}
             dimension = _TAG_FIELD_DIMENSIONS.get(key)
             if isinstance(value, list) and dimension is not None and isinstance(catalog, Mapping) and dimension in catalog:
                 allowed = set(_candidate_ids_from_contract(question.taxonomy_contract, dimension))
@@ -4549,11 +4705,14 @@ def _receive_exam_scoring_and_classification(
                 pending.add(key)
             else:
                 tags[key] = value
+    tags["proposed_tags"] = []
     scoring["tag_analysis"] = tags
 
     if "question_type_labels" in properties:
         labels = raw.get("question_type_labels")
         try:
+            if isinstance(labels, dict) and labels.get("primary_type_id"):
+                labels = {"reason": "", **labels}
             validate_combined_output(labels, properties["question_type_labels"],
                                      definitions=definitions, path="question_type_labels")
             if question.taxonomy_contract.get("question_type_mode") is True:
@@ -4563,6 +4722,28 @@ def _receive_exam_scoring_and_classification(
         else:
             scoring["question_type_labels"] = labels
     return scoring, pending
+
+
+def _classification_note(raw: Mapping[str, Any], pending: Sequence[str]) -> str:
+    """Keep omitted fields distinct from rejected values in both intake audits."""
+    names = {
+        "tag_analysis": "分类", "question_type_labels": "题型", "part_features": "小问难度",
+        "method_tags": "方法", "thought_tags": "数学思想", "ability_tags": "能力",
+        "math_model_tags": "数学模型", "special_type_tags": "特殊考法",
+        "predicted_error_patterns": "预测错法", "confidence": "分类置信度", "reason": "分类说明",
+    }
+    tags = raw.get("tag_analysis")
+    returned = set(tags) if isinstance(tags, Mapping) else set()
+    returned.update(raw.keys() & {"tag_analysis", "question_type_labels"})
+    evidence = raw.get("solution_evidence")
+    if isinstance(evidence, Mapping) and all("features" in part for part in evidence.get("parts", [])):
+        returned.add("part_features")
+    messages = []
+    for present, message in ((False, "未返回"), (True, "部分或全部取值无效")):
+        fields = [names.get(key, key) for key in pending if (key in returned) == present]
+        if fields:
+            messages.append("、".join(fields) + message)
+    return "；".join(messages)
 
 
 def receive_analysis_results(
@@ -4635,7 +4816,22 @@ def receive_analysis_results(
                     raise _DuplicateMergeUnsafeError("当前格式的每道题必须只返回一次")
                 raw_item = group[0]
                 classification_pending = None
-                if not compact:
+                if compact and ("tag_analysis" in raw_item or any(
+                    "features" in part for part in raw_item["solution_evidence"]["parts"]
+                )):
+                    # Only dependencies were sent for repair. The rest of the
+                    # original wire reply still needs the ordinary validation.
+                    original_schema = combined_response_format(
+                        "both", deferred_links=True,
+                        allowed_term_ids=controlled_term_ids_from_questions((question,)),
+                        include_type_labels=question.taxonomy_contract.get("question_type_mode") is True,
+                        include_beyond_volume=BEYOND_VOLUME_FIELD in raw_item,
+                    )["schema"]
+                    schema = original_schema["properties"]["results"]["items"]
+                    raw_item, classification_pending = _receive_scoring_and_classification(
+                        raw_item, schema, original_schema.get("$defs", {}), question,
+                    )
+                elif not compact:
                     properties = schema["properties"]
                     previous = repair.get("previous_result") or {}
                     retained_progress = {}
@@ -4646,10 +4842,8 @@ def receive_analysis_results(
                         raw_item = {key: value for key, value in raw_item.items() if key != BEYOND_VOLUME_FIELD}
                     if "result_answer" in properties:
                         raw_item = _normalize_exam_result_alias(raw_item, choice="accepted_forms" not in properties)
-                    if (question is not None and question.exam_source_type is not None and not repair
-                            and "tag_analysis" in properties
-                            and ("solution_evidence" in properties or "result_answer" in properties)):
-                        raw_item, classification_pending = _receive_exam_scoring_and_classification(
+                    if question is not None and _is_intake_format(properties):
+                        raw_item, classification_pending = _receive_scoring_and_classification(
                             raw_item, schema, definitions, question,
                         )
                     else:
@@ -4662,6 +4856,9 @@ def receive_analysis_results(
                     raw_item, question, classification_pending=classification_pending,
                 )]
             items[question_id], note = _merge_duplicate_results(normalized)
+            pending = items[question_id].get("classification_pending_fields")
+            if pending:
+                note = "；".join(filter(None, (note, _classification_note(group[0], pending))))
             if note:
                 merge_notes[question_id] = note
         except _DuplicateMergeUnsafeError as exc:

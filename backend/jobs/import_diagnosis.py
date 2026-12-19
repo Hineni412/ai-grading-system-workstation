@@ -16,10 +16,9 @@ from backend.score_import.diagnosis import (
 from backend.score_import.diagnosis_repository import (
     DiagnosisConflict, ImportDiagnosisRepository, diagnosis_request_id, diagnosis_response_path, save_diagnosis_response,
 )
-from backend.scan_grading.objective_batch_recognition_service import ObjectiveBatchRecognitionClient
 
 
-def run_import_diagnosis(*, context, db_path, data_root, upload_config_dir, solution_client_factory, objective_client_factory=ObjectiveBatchRecognitionClient):
+def run_import_diagnosis(*, context, db_path, data_root, upload_config_dir, solution_client_factory, objective_client_factory=None):
     if context.payload.get('confirmed') is not True:
         raise ValueError('请先确认本次原卷诊断请求范围')
     db = open_grading_repositories(Path(db_path))
@@ -34,7 +33,7 @@ def run_import_diagnosis(*, context, db_path, data_root, upload_config_dir, solu
     for index, task in enumerate(plan['tasks']):
         if context.is_cancel_requested():
             break
-        factory = objective_client_factory if task['question_type'] in CHOICE_TYPES | FILL_TYPES else solution_client_factory
+        factory = (objective_client_factory if task['question_type'] in CHOICE_TYPES | FILL_TYPES else None) or solution_client_factory
         outcome, sent, stop = _diagnose_question(context, repository, task, data_root, exam[0], factory)
         summary['request_count'] += sent
         if outcome == 'completed':

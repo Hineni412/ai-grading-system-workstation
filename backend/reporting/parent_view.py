@@ -15,6 +15,49 @@ from backend.reporting.personal_learning import summarize
 from backend.reporting.personal_portrait import short_week_label
 from backend.reporting.score_statistics import score_bin, score_histogram
 from backend.session_analysis import parent_question_id
+from backend.students.cause_review import ReviewError, saved_review
+
+
+def recurring_card(context):
+    """线上、保存后重开及离线导出均从同一批有效证据还原，不读取未来场次。"""
+    review = context.get("review")
+    if not review or not context.get("root"):
+        return "", set()
+    try:
+        result = saved_review(context["root"], review)
+    except ReviewError:
+        result = review.result()
+    rows = []
+    keys = set()
+    books = ("", "七上", "七下", "八上", "八下", "九上", "九下")
+
+    def render(name, badge, observations, sources=()):
+        lines = []
+        for item in observations:
+            label = "书写提醒" if item["writing"] else "AI 归纳"
+            refs = "、".join(escape(f'{ref["exam"]} {ref["q"]} {ref["step"]}'.strip())
+                             for ref in item["refs"])
+            lines.append(f'<div class="v2-wtrail">{label} · {escape(item["pattern"])}</div>'
+                         f'<div class="v2-mini-note">{refs}</div>')
+        if not lines:
+            refs = "、".join(escape(f'{ref["exam"]} {ref["q"]}') for ref in sources)
+            lines.append(f'<div class="v2-wtrail">{refs}</div>')
+        return (f'<div class="v2-wcard"><div class="v2-whead"><span class="v2-wname">{escape(name)}</span>'
+                f'<span class="v2-wcnt">{escape(badge)}</span></div>{"".join(lines)}</div>')
+
+    for card in result["cards"]:
+        keys.add(card["key"])
+        book = books[card["volume"]] if 0 < card["volume"] < len(books) else ""
+        rows.append(render(f'{book} {card["name"]}'.strip(),
+                           f'{card["exams"]} 场 · {card["errors"]} 问独立失分',
+                           card["patterns"], card["sources"]))
+    for item in result["extra"]:
+        rows.append(render(item["action"], "AI 补充", [item]))
+    if not rows:
+        return "", keys
+    return ('<section class="card recurring"><div class="v2-card-head"><h2>跨场卡点</h2>'
+            '<span class="v2-sub">截至本次考试 · 至少两场有独立证据</span></div>'
+            f'<div class="v2-list">{"".join(rows)}</div></section>'), keys
 
 
 @lru_cache(maxsize=1)

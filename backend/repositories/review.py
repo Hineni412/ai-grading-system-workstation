@@ -998,6 +998,41 @@ class ReviewRepository:
         )
         return list(self._rows_with_payloads(rows, payloads, question_id=question_id))
 
+    def iter_review_groups(self, session_id: int) -> Iterator[dict[str, Any]]:
+        """Count equal review inputs, without duplicating the paper JSON on every detail."""
+        rows = self.session.connection.execute(
+            f"""
+            WITH papers AS MATERIALIZED (
+                SELECT sr.id, {_REVIEW_STATUS_PAYLOAD} AS flags
+                FROM session_results sr
+                JOIN students s ON s.id = sr.student_id
+                JOIN exam_papers ep ON ep.id = sr.paper_id
+                WHERE sr.session_id = ? AND sr.student_id > 0
+            ), signatures AS (
+                SELECT id, dense_rank() OVER (ORDER BY flags) AS signature FROM papers
+            ), counts AS (
+                SELECT min(p.id) AS sample, sd.question_id, sd.deduction_reason,
+                       sd.error_category, sd.confidence_score, count(*) AS item_count
+                FROM signatures p JOIN session_details sd ON sd.result_id = p.id
+                WHERE sd.id > 0
+                GROUP BY p.signature, sd.question_id, sd.deduction_reason,
+                         sd.error_category, sd.confidence_score
+            )
+            SELECT c.*, p.flags FROM counts c JOIN papers p ON p.id = c.sample
+            ORDER BY c.sample
+            """,
+            (int(session_id),),
+        )
+        sample = None
+        flags = None
+        for row in rows:
+            item = dict(row)
+            if item["sample"] != sample:
+                sample = item["sample"]
+                flags = safe_json_loads(item["flags"])
+            item["raw_json"] = flags
+            yield item
+
     def iter_ai_review_count_rows(
         self, session_id: int, *, question_id: str | None = None,
     ) -> Iterator[dict[str, Any]]:
@@ -1363,6 +1398,10 @@ class ReviewRepositoryGateway:
                     session_id, include_evidence=include_evidence, student_id=student_id,
                     question_id=question_id, matches_question=matches_question,
                 )
+
+    def iter_review_groups(self, session_id: int) -> Generator[dict[str, Any], None, None]:
+        with self._sessions.session(read_only=True) as session:
+            yield from ReviewRepository(session).iter_review_groups(session_id)
 
     def iter_ai_review_count_rows(
         self, session_id: int, *, question_id: str | None = None,

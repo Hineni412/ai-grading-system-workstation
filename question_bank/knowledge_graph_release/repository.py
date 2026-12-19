@@ -431,17 +431,24 @@ def active_release_id(
 
 def load_active_release(db_path: Path) -> KnowledgeGraphRelease | None:
     """Read the immutable payload for the currently active release, if any."""
+    return load_installed_release(db_path, taxonomy_revision=None)
+
+
+def load_installed_release(db_path: Path, *, taxonomy_revision: int | None) -> KnowledgeGraphRelease | None:
+    """无版本号只取活动版。历史记录可按版本号读取已启用过的本机词表，不使用未发布候选。"""
 
     uri = Path(db_path).resolve().as_uri() + "?mode=ro"
     try:
         with closing(instrument_sqlite_connection(sqlite3.connect(uri, uri=True))) as connection:
-            row = connection.execute(
-                """
-                SELECT release_id, content_hash, payload_json
-                FROM knowledge_graph_releases
-                WHERE status = 'active'
-                """
-            ).fetchone()
+            select = "SELECT release_id, content_hash, payload_json FROM knowledge_graph_releases "
+            if taxonomy_revision is None:
+                row = connection.execute(select + "WHERE status = 'active'").fetchone()
+            else:
+                row = connection.execute(
+                    select + "WHERE taxonomy_revision=? AND status IN ('active','retired') "
+                    "ORDER BY status='active' DESC, activated_at DESC, release_id LIMIT 1",
+                    (taxonomy_revision,),
+                ).fetchone()
     except sqlite3.OperationalError:
         return None
     if row is None:
@@ -724,6 +731,18 @@ def _ensure_identities(
                 (key, display_name),
             )
         elif str(row["display_name"]) != display_name:
+            # 仅允许直接后继显式保留旧技能全名。暂存不改身份表，切换与回退由
+            # _apply_identity_states 在事务内同步。拒绝本地改名和非活动来源。
+            if (node.get("node_kind") == "skill" and key.startswith("sk_")
+                    and row["display_name"] in node.get("aliases", ())
+                    and connection.execute(
+                        """SELECT 1 FROM knowledge_graph_node_profiles p
+                           JOIN knowledge_graph_releases r ON r.release_id=p.release_id
+                           WHERE r.status='active' AND p.release_id=? AND p.stable_key=?
+                             AND p.status='active' AND p.display_name=?""",
+                        (payload.get("predecessor_release_id"), key, row["display_name"]),
+                    ).fetchone()):
+                continue
             raise KnowledgeGraphReleaseConflict(
                 f"稳定身份 {key} 的名称与发布包不一致"
             )

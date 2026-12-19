@@ -11,7 +11,7 @@
 .mastery-tier-legend { display:flex; flex-wrap:wrap; gap:12px; font-size:var(--font-size-caption); color:var(--color-text-secondary); }
 .mastery-tier-legend > span:before { content:''; display:inline-block; width:8px; height:8px; margin-right:4px; border-radius:2px; background:var(--color-border-default); }
 .mastery-tier-legend .is-weak:before { background:var(--color-danger); }
-.mastery-tier-legend .is-unsteady:before { background:var(--color-warning); }
+.mastery-tier-legend .is-unsteady:before { background:var(--color-warning-mark); }
 .mastery-tier-legend .is-stable:before { background:var(--color-success); }
 .mastery-tier-legend > span:last-child:not([class]):before { display:none; }
 .mastery-map-layout { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:16px; }
@@ -39,7 +39,7 @@
 .mastery-map-column h4 { margin:0 0 10px; font-size:var(--font-size-caption); color:var(--color-text-muted); font-weight:var(--font-weight-medium); }
 .mastery-map-cells { display:flex; flex-wrap:wrap; gap:8px; }
 .mastery-map-node { position:relative; display:flex; flex-direction:column; gap:6px; width:172px; min-height:108px; padding:9px 10px 12px; border:1px solid var(--rate-border); background:var(--rate-fill); color:var(--color-text-primary); text-align:left; cursor:pointer; transition:opacity var(--duration-fast) ease,box-shadow var(--duration-fast) ease; }
-.mastery-map-node.is-topic { border-radius:5px; border-left:3px solid var(--rate-color); }
+.mastery-map-node.is-topic { border-radius:5px; border-left:3px solid var(--rate-mark, var(--rate-color)); }
 .mastery-map-node.is-skill { border-radius:12px; }
 .mastery-map-node.is-type { border-radius:12px; }
 .mastery-map-hidden-note { margin:0 0 12px; font-size:var(--font-size-caption); color:var(--color-text-muted); }

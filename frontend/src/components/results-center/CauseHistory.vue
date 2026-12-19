@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { ChevronLeft, ChevronRight, Network } from '@lucide/vue'
+import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { causeApi, cohorts, type Selection, type Detail, type Attempt, type Cohort, type CauseRow, type Slot } from '../../api/cause-analysis'
 import AppDialog from '../design-system/AppDialog.vue'
-import { volume, stateName, trend, unique, textQuery, useCauseRead, questions } from './cause-workspace'
+import { volume, stateName, trend, unique, textQuery, useCauseRead, questions, causeBranches, performanceTitle, displayName, readable } from './cause-workspace'
+import RootCauseChain from '../knowledge-overview/RootCauseChain.vue'
 import CauseAttempt from './CauseAttempt.vue'
 
 const props = defineProps<{
@@ -18,9 +19,9 @@ const older = ref(true)
 const focus = ref(0)
 const list = ref<HTMLElement>()
 const timeline = ref<HTMLElement>()
-const baseKey = ref(props.base || '')
 const skill = computed(() => props.selection.axis === 'skill')
-const related = ref('')
+const baseKey = ref(skill.value ? props.base || '' : '')
+const related = ref(skill.value ? '' : props.base || '')
 const trackingSkill = computed(() => related.value ? !skill.value : skill.value)
 watch([uid, baseKey], () => { related.value = '' }, { flush: 'sync' })
 const base = computed(() => props.detail.bases.find(n => n.key === baseKey.value))
@@ -40,7 +41,17 @@ watch(members, list => {
   if (!list.some(m => m.id === uid.value)) uid.value = list[0]?.id || 0
 }, { immediate: true })
 const selectedStudent = computed(() => members.value.find(m => m.id === uid.value))
-const associated = computed(() => props.detail.bases.filter(n => n.ids.includes(uid.value)))
+const branches = computed(() => causeBranches(props.detail, props.selection.session,
+  props.detail.events.filter(e => e.uid === uid.value)))
+const localCause = ref('')
+watch([uid, baseKey, related], () => { localCause.value = '' }, { flush: 'sync' })
+function chooseCause(key: string) {
+  const foundation = props.detail.bases.find(b => b.key === key && b.ids.includes(uid.value))
+  pickNode(foundation?.key || '')
+  related.value = !skill.value && key ? key : ''
+  localCause.value = skill.value && !foundation ? key : ''
+  focus.value = 0
+}
 const { value: history, busy, error, reload } = useCauseRead(() => {
   const selected = selectedStudent.value
   const earlier = older.value
@@ -69,7 +80,11 @@ function keyboard(e: KeyboardEvent) {
 }
 onMounted(() => window.addEventListener('keydown', keyboard))
 onBeforeUnmount(() => window.removeEventListener('keydown', keyboard))
-const slots = computed(() => history.value?.slots || [])
+const slots = computed(() => (history.value?.slots ?? []).map(slot => {
+  if (!localCause.value || slot.id !== props.selection.session) return slot
+  const events = slot.events.filter(e => e.state === 'independent' && (e.cause_key || e.skill) === localCause.value)
+  return { ...slot, events }
+}))
 const failures = computed(() => slots.value.filter(s => s.status === 'independent'))
 const earliest = computed(() => failures.value.at(-1))
 const contentBook = computed(() => volume(history.value?.content_volume ?? 0))
@@ -79,20 +94,31 @@ const historyNote = computed(() => {
   if (!older.value || props.book <= 1) return ''
   if (oldLosses.value.length) return unique(oldLosses.value.map(s => volume(s.order))).join('、') + '曾失分 · 共 ' + oldLosses.value.length + ' 场'
   if (history.value?.warnings.length) return '旧册记录不完整'
-  if (!previous.value.length) return '暂无该生旧册考试'
-  if (!previous.value.some(s => s.events.length)) return '旧册无对应记录'
-  return '旧册未查到该项失分'
+  return ''
+})
+const repeatedPair = computed(() => {
+  for (const pair of history.value?.patterns ?? []) {
+    if (pair.exams < 2) continue
+    const match = (e: Attempt) => e.state === 'independent' && (e.cause_key || e.skill) === pair.key
+      && (e.kind ? (pair.mechanisms?.some(m => m.kind === e.kind) ?? (e.kind === pair.kind)) : e.action_confirmed)
+    if (!slots.value[0]?.events.some(match)) continue
+    const previous = slots.value.slice(1).find(s => s.events.some(match))
+    if (previous) return { previous, match }
+  }
+  return null
 })
 const preview = computed(() => {
   if (focus.value) return slots.value.filter(s => s.id === focus.value)
   const seen = slots.value.filter(s => s.events.length)
   const now = slots.value[0]
   const first = now?.events.length ? now : seen[0]
-  const other = now?.status === 'met' ? failures.value[0] : earliest.value
+  const other = now?.status === 'met' ? failures.value[0] : repeatedPair.value?.previous ?? earliest.value
   return unique([first, other !== first ? other : seen[1]].filter((s): s is Slot => !!s))
 })
 function examples(s: Slot) {
-  return focus.value ? s.events : [s.events.find(e => e.state === s.status) ?? s.events[0]!]
+  if (focus.value) return s.events
+  const hit = repeatedPair.value && s.events.find(repeatedPair.value.match)
+  return [hit ?? s.events.find(e => e.state === s.status) ?? s.events[0]!]
 }
 function word(s: Slot) {
   if (s.status === 'independent') return questions(s.events.filter(e => e.state === s.status)).length + ' 问失分'
@@ -103,7 +129,7 @@ function brief(id: number) {
   const groups = props.detail.groups
   if (base.value) {
     const books = Object.entries(prior.value?.books ?? {}).filter(([, ids]) => ids.includes(id)).map(([n]) => volume(Number(n)))
-    return books.length ? books.join('、') + '曾失分' : '本册共同失分'
+    return books.length ? books.join('、') + '曾失分' : '本场基础步骤失分'
   }
   if (props.detail.reasons[id]) return stateName[props.detail.reasons[id]]
   return groups.better.includes(id) ? '本场改善' : groups.pending.includes(id) ? '待核对'
@@ -117,41 +143,30 @@ function brief(id: number) {
   <AppDialog open :title="base ? '基础卡点' : '学生作答与跨册追溯'" width="wide" class="c4-dialog c4-history" @update:open="emit('close')">
     <div class="c4">
       <div class="c4-line c4-wrap">
-        <b>{{ row.name }}</b><span>{{ row.counts.observed ? row.counts.all + ' 人本场' + (skill ? '独立失分' : '涉及') : '本场未观测' }}</span>
-        <span v-if="title">{{ title }}</span>
+        <b>{{ displayName(row) }}</b><span v-if="row.counts.all">{{ row.counts.all }} 人失分</span>
+        <span v-if="readable(title)">{{ readable(title) }}</span>
         <button v-if="base && !props.base" class="c4-link" @click="pickNode('')">返回当前步骤</button>
         <span class="push">{{ selection.className || '全部班级' }} · {{ volume(book) || '本场' }}</span>
       </div>
-      <div class="c4-roster" :class="{ 'with-bases': base }">
-        <aside v-if="base">
-          <h3><Network :size="16" /> 先修关系 <small>本册共同失分</small></h3>
-          <div class="c4-scroll">
-            <button v-for="node in detail.bases" :key="node.key" class="c4-node" :aria-pressed="node === base" @click="pickNode(node.key)">
-              <span><small v-if="node.path.length > 1">经{{ node.path.slice(1).join(' → ') }}</small>
-                <b>{{ node.name }}</b> <small v-if="volume(node.volume)">{{ volume(node.volume) }}内容</small></span>
-              <strong>{{ node.observed ? node.ids.length + ' 人' : '待排查' }}</strong>
-            </button>
-          </div>
-          <small>仅统计本册两步均有失分的学生。先修关系只提供排查方向。</small>
-        </aside>
+      <div class="c4-roster">
         <aside>
           <select v-if="!base && !subset" v-model="group" aria-label="学生范围" @change="query = ''">
             <option v-for="g in groups" :key="g" :value="g">{{ cohorts[g] }} · {{ detail.groups[g].length }} 人</option>
           </select>
-          <h3 v-else>{{ base ? '共同失分' : '涉及学生' }} · {{ members.length }} 人</h3>
+          <h3 v-else>涉及学生 <span v-if="members.length">{{ members.length }} 人</span></h3>
           <input v-model="query" type="search" aria-label="查找学生" placeholder="查找学生" />
           <div ref="list" class="c4-scroll">
-            <button v-for="m in members" :key="m.id" class="c4-person" :aria-pressed="m.id === uid" @click="uid = m.id">
+            <button v-for="m in members" :key="m.id" class="c4-person app-choice-mark" :aria-pressed="m.id === uid" @click="uid = m.id">
               <b>{{ m.name }}</b><small>{{ m.group }} · {{ brief(m.id) }}</small>
             </button>
-            <p v-if="!members.length" class="c4-soft">暂无匹配学生</p>
           </div>
         </aside>
         <section class="c4-scroll">
-          <div v-if="base" class="c4-found">
-            <strong>{{ base.name }} · {{ base.ids.length ? base.ids.length + ' 人本册共同失分' : '前置知识，暂无共同失分证据' }}</strong>
-            <span v-if="prior && prior.exams">{{ prior.ids.length ? '其中 ' + prior.ids.length + ' 人在更早册次有失分记录' : '尚未查到旧册同项失分' }} · 查阅 {{ prior.exams }} 场</span>
-            <span v-else-if="prior">尚未查到可比的旧册考试</span>
+          <RootCauseChain v-if="selectedStudent" :title="performanceTitle(row, branches)" :branches="branches"
+            :selected="baseKey || related || localCause" @select="chooseCause" @compare="chooseCause" />
+          <div v-if="base && (prior?.ids.length || looking || priorError || prior?.warnings.length)" class="c4-found">
+            <strong>{{ readable(base.name) }}</strong>
+            <span v-if="prior?.ids.length">{{ prior.ids.length }} 人在更早册次有失分记录</span>
             <span v-else-if="looking">正在查阅旧册记录…</span>
             <button v-else-if="priorError" class="c4-link" @click="retryPrior">旧册读取失败，重试</button>
             <small v-if="prior?.warnings.length">{{ prior.warnings.join(' ') }}</small>
@@ -170,39 +185,47 @@ function brief(id: number) {
             <template v-else-if="history">
               <div class="c4-line c4-wrap c4-progress">
                 <select v-if="Object.keys(history.related).length" v-model="related" aria-label="追溯角度">
-                  <option value="">{{ skill ? '步骤' : '机制' }} · {{ base?.name || row.name }}</option>
-                  <option v-for="(name, key) in history.related" :key="key" :value="key">{{ skill ? '机制' : '步骤' }} · {{ name }}</option>
+                  <option value="">{{ skill ? '步骤' : '机制' }} · {{ readable(base?.name) || displayName(row) }}</option>
+                  <option v-for="(name, key) in history.related" :key="key" :value="key">{{ skill ? '机制' : '步骤' }} · {{ readable(name) }}</option>
                 </select>
-                <b v-else>{{ base?.name || row.name }}</b>
+                <b v-else>{{ readable(base?.name) || displayName(row) }}</b>
                 <strong :class="slots[0]?.status === 'met' ? 'good' : 'warn'">{{ trend(slots, trackingSkill) }}</strong>
               </div>
               <div v-if="contentBook || historyNote" class="c4-line c4-wrap c4-origin">
                 <span v-if="contentBook">教材归属 · {{ contentBook }}内容</span>
                 <span v-if="historyNote">考试记录 · {{ historyNote }}</span>
               </div>
-              <div ref="timeline" class="c4-time">
-                <button v-for="slot in [...slots].reverse()" :key="slot.id" :class="[slot.status, { early: slot.older }]"
-                  :disabled="!slot.events.length" :aria-pressed="focus === slot.id" :title="slot.name + ' ' + slot.date.slice(0,10)"
+              <div v-for="p in history.patterns" :key="p.key + p.kind" class="c4-line c4-wrap">
+                <strong>{{ volume(p.volume) }} · {{ p.name }}</strong>
+                <span>{{ p.exams > 1 ? '跨场反复' : p.errors > 1 ? '同场多问' : '仅见一次' }}</span>
+                <span>可核对 {{ p.observed }} 问，{{ p.exams }} 场共 {{ p.errors }} 问在这一步失分</span>
+                <span v-for="m in p.mechanisms" :key="m.kind">{{ m.kind }} {{ m.errors }} 问</span>
+                <span v-if="p.mechanisms && p.mechanisms.reduce((n, m) => n + m.errors, 0) < p.errors">部分失误机制待确认</span>
+                <span v-if="!p.mechanisms?.length && p.kind">{{ p.kind }}</span>
+              </div>
+              <p v-if="history.candidates?.length" class="c4-soft">
+                多个失分步骤有共同先修，尚无直接证据，可用基础题核对
+                {{ history.candidates.map(p => volume(p.volume) + '·' + p.name).join('、') }}。
+              </p>
+              <div v-if="preview.length" ref="timeline" class="c4-time">
+                <button v-for="slot in slots.filter(s => s.events.length).reverse()" :key="slot.id" :class="[slot.status, { early: slot.older }]"
+                  :aria-pressed="focus === slot.id" :title="slot.name + ' ' + slot.date.slice(0,10)"
                   @click="focus = slot.id">
                   <small>{{ volume(slot.order) }} · {{ slot.id === selection.session ? '本场' : slot.name }}</small><i /><b>{{ word(slot) }}</b>
                 </button>
               </div>
-              <p class="c4-soft">{{ earliest ? '所选范围最早失分在' + volume(earliest.order) + ' · ' + earliest.name + ' ' + earliest.date.slice(0, 10) + '，共 ' + failures.length + ' 场有失分。' : '所选考试未查到失分记录。' }}
+              <p v-if="earliest || history.warnings.length" class="c4-soft"><template v-if="earliest">所选范围最早失分在{{ volume(earliest.order) }} · {{ earliest.name }} {{ earliest.date.slice(0, 10) }}，共 {{ failures.length }} 场有失分。</template>
                 {{ history.warnings.join(' ') }}</p>
-              <div class="c4-line"><h3>{{ focus ? '当场作答' : preview.length > 1 ? slots[0]?.status === 'met' ? '本场完成与上次失分' : '最近记录与最早失分' : '作答记录' }}</h3>
+              <div v-if="preview.length" class="c4-line"><h3>{{ focus ? '当场作答' : preview.length > 1 ? slots[0]?.status === 'met' ? '本场完成与上次失分' : '最近记录与最早失分' : '作答记录' }}</h3>
                 <button v-if="focus" class="c4-link push" @click="focus = 0">返回对照</button>
               </div>
               <template v-for="s in preview" :key="s.id">
-                <CauseAttempt v-for="(e, i) in examples(s)" :key="i" :item="e" :exam="s" :current="s.id === selection.session"
+                <CauseAttempt v-for="(e, i) in examples(s)" :key="i" :item="e" :exam="s" :selection="selection" :current="s.id === selection.session"
                   @paper="emit('paper', $event, s.name)" @question="emit('question', $event)" />
                 <button v-if="!focus && s.events.length > 1" class="c4-link" @click="focus = s.id">查看{{ s.id === selection.session ? '本场' : s.name }}全部 {{ questions(s.events).length }} 问 ›</button>
               </template>
-              <div v-if="!base && !related && associated.length" class="c4-line c4-wrap c4-found">本册共同失分
-                <button v-for="n in associated" :key="n.key" class="c4-link" @click="pickNode(n.key)">{{ n.name }} ›</button>
-              </div>
             </template>
           </template>
-          <p v-else-if="base">所选范围暂无共同失分记录。{{ base.observed ? '可切换其他节点查看。' : '尚无足够的实际作答证据。' }}</p>
         </section>
       </div>
     </div>

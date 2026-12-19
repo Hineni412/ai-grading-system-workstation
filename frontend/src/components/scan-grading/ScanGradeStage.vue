@@ -491,7 +491,7 @@ watch(
             复核完成后自动整理错因和个人报告
           </TCheckbox>
           <p v-if="pipelineFollowupLine">{{ pipelineFollowupLine }}</p>
-          <p v-if="pipelineStatus && !pipelineStatus.configured">未配置内容生成模型，自动整理不会发起。</p>
+          <p v-if="pipelineStatus && !pipelineStatus.configured">未配置通用模型，自动整理不会发起。</p>
         </template>
         <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
           action-label="重新读取" @action="retryPipeline" />
@@ -602,7 +602,7 @@ watch(
               复核完成后自动整理错因和个人报告
             </TCheckbox>
             <p class="pipeline-auto__note">
-              生成个人报告约每名学生 1 次请求<template v-if="pipelineEligibleCount !== null">（本场约 {{ pipelineEligibleCount }} 次）</template>，整理错因每道失分题另需约 1 次。这些请求单独计算，未配置内容生成模型时不会发起。
+              个人报告与跨场卡点合计每名学生最多 1 次请求<template v-if="pipelineEligibleCount !== null">（本场最多 {{ pipelineEligibleCount }} 次）</template>，相同证据复用。单题讲评每道失分题另需约 1 次。未配置通用模型时不会发起。
             </p>
             <FeedbackBanner v-if="pipelineWarning" tone="warning" :description="pipelineWarning"
               action-label="重新读取" @action="retryPipeline" />

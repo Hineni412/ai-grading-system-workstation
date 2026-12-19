@@ -64,6 +64,19 @@ QUESTION_BANK_VERSION_UNTRACKED_TABLES = frozenset(
         "question_analysis_operations",
         "question_analysis_requests",
         "question_analysis_items",
+        # The math board reads its own revision, drafts, receipts and lineage directly.
+        # Publication also writes questions, tags and evidence in the same transaction.
+        "generation_boards",
+        "generation_board_cards",
+        "generation_runs",
+        "generation_items",
+        "generation_attempts",
+        "generation_checks",
+        "generation_reviews",
+        "generation_publications",
+        "lineage_nodes",
+        "question_content_versions",
+        "question_derivations",
         # Derived mastery publications must not invalidate their own source.
         "semester_mastery_publications",
         "semester_mastery_values",
@@ -707,8 +720,13 @@ def data_versions(db_path: _PATH_TYPE) -> Mapping[str, int] | None:
     return snapshot[2] if snapshot is not None else None
 
 
+def has_version_coverage(db_path: _PATH_TYPE) -> bool:
+    """Check the schema and its version triggers without reading data revisions."""
+    return _version_snapshot(db_path, schema_only=True) is not None
+
+
 def _version_snapshot(
-    db_path: _PATH_TYPE, domains: tuple[str, ...] = (),
+    db_path: _PATH_TYPE, domains: tuple[str, ...] = (), *, schema_only: bool = False,
 ) -> tuple[str, tuple[int, int], Mapping[str, int]] | None:
     """Read the versions and the identity of the file the monitor opened together."""
     resolved = str(_monitor_path(db_path))
@@ -732,6 +750,8 @@ def _version_snapshot(
             _COVERAGE[coverage_key] = covered
         if not covered:
             return None
+        if schema_only:
+            return resolved, monitor._identity, {}
         try:
             sql = "SELECT domain, version FROM data_versions"
             if domains:

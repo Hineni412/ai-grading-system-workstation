@@ -1,19 +1,18 @@
 /* 章节考情的图表和选择状态只在本页使用，题面和试卷篮沿用题库样式。 */
 .chapter-exam, .cep-tv-dialog {
-  --cep-midterm: #536ce7;
-  --cep-final: #15a895;
+  --cep-midterm: var(--color-accent);
+  --cep-final: var(--color-info);
   --cep-tier-basic: #d7dfff;
   --cep-tier-mid: #7085df;
   --cep-tier-hard: #364fae;
 }
 
 .chapter-exam {
-  --ce-ink: #1d2a46;
-  --ce-blue: #3956cd;
-  --ce-green: #087b70;
+  --ce-ink: var(--color-text-primary);
+  --ce-blue: var(--color-accent);
   --ce-muted: var(--color-text-muted);
-  --ce-soft: #f5f7fc;
-  --ce-tint: #eef3ff;
+  --ce-soft: var(--color-bg-subtle);
+  --ce-tint: var(--color-bg-selected);
   --ce-line: var(--color-border-subtle);
   --ce-gap: 12px;
   --ce-pad: 15px;
@@ -61,7 +60,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .chapter-exam :is(button, select):enabled, .ce-catalog button, .ce-guide summary { cursor: pointer; }
 .chapter-exam button:disabled { cursor: default; }
 .chapter-exam :is(.midterm,.basic) { --key: var(--cep-midterm); color: var(--ce-blue); }
-.chapter-exam .final { --key: var(--cep-final); color: var(--ce-green); }
+.chapter-exam .final { --key: var(--cep-final); color: var(--color-info-ink); }
 .chapter-exam .basic { --key: var(--cep-tier-basic); }
 .chapter-exam .mid { --key: var(--cep-tier-mid); }
 .chapter-exam .hard { --key: var(--cep-tier-hard); }
@@ -196,7 +195,6 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-row.selected {
   border-color: transparent;
   background: var(--ce-tint);
-  box-shadow: inset 3px 0 var(--ce-blue);
   border-radius: 6px;
 }
 .ce-row.selected + .ce-row { border-top-color: transparent; }
@@ -212,7 +210,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-focus-cols.ce-row { min-height: 48px; padding-block: 4px; }
 .ce-bars, .ce-zero { display: grid; gap: 3px; }
 .ce-delta { font-size: 14px; font-weight: 600; color: var(--ce-muted); }
-.ce-delta.up { color: var(--ce-green); }
+.ce-delta.up { color: var(--color-success-ink); }
 .ce-delta.down { color: var(--yz-exam-warning); }
 .ce-zero { margin-top: 6px; }
 .ce-mix { gap: 4px; line-height: 1.25; font-size: 12px; }
@@ -277,6 +275,8 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
   line-height: 1;
 }
 .ce-numbers button { background: color-mix(in srgb, var(--key) calc(var(--power) * 100%), white); color: var(--ce-ink); }
+/* 题号格始终用深色数字，期末最深一格也要保留足够的底色亮度。 */
+.ce-numbers.final { --key: color-mix(in srgb, var(--cep-final) 75%, white); }
 .ce-numbers button:hover { outline: 1px solid currentColor; }
 .ce-card .ce-head { gap: 5px; }
 .ce-card .ce-head > h2 { margin-right: 5px; }
@@ -323,6 +323,9 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 .ce-heat { border-radius: 4px; padding: 2px; font-weight: 600; background: color-mix(in srgb, var(--key) calc(var(--density,0) * 100%), white); }
 .chapter-exam .ce-heat { color: var(--ce-ink); }
 .chapter-exam .ce-heat.dark { color: white; }
+.ce-heat.final.dark {
+  background: color-mix(in srgb, var(--color-info-ink) calc(var(--density) * 100%), var(--cep-final));
+}
 .ce-heat-row.split { margin-top: 5px; border-top-color: var(--color-border-strong); }
 .ce-heat-row > svg { color: var(--ce-muted); }
 .ce-insights { margin-top: 12px; flex-wrap: wrap; }
@@ -378,7 +381,6 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
   padding: 8px 12px;
   background: var(--color-accent-subtle);
   border: 1px solid color-mix(in srgb, var(--color-accent) 18%, transparent);
-  border-left: 4px solid var(--color-accent);
   border-radius: var(--radius-control);
   color: var(--color-text-secondary);
   font-size: var(--font-size-caption);
@@ -500,8 +502,7 @@ button:where(.ce-row, .ce-select, .ce-name, .ce-link, .ce-pair, .ce-prep,
 }
 
 .cep-stage-dot.is-final {
-  border: 1px solid var(--cep-final);
-  background: var(--yz-exam-flag);
+  background: var(--cep-final);
 }
 
 .cep-tier-tabs {

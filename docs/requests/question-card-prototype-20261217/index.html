@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<!-- 阅知题卡原型 · 同一批合成示例比较现版结构和 A / B / C 三案。?variant=A&scene=bank -->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>阅知 · 题卡对照</title>
+<style>
+:root{--blue:#5151cd;--ink:#20243d;--sub:#555f79;--mute:#616a83;--line:#e0e4f0;--hair:#eaeef6;--paper:#fff;--bg:#f5f6fb;--tint:#eeefff;--green:#147759;--mint:#e8f7f1;--red:#c33543;--doc:"Songti SC","SimSun",serif;--num:"Cambria","Times New Roman",serif;--w:208px}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:15px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+button,input{font:inherit;color:inherit;accent-color:var(--blue)}
+button{border:1px solid transparent;cursor:pointer;background:transparent;display:inline-flex;gap:6px;align-items:center;justify-content:center;border-radius:8px;white-space:nowrap;min-height:32px;padding:4px 10px;font-size:14px;line-height:1.4;transition:background .12s}
+button:hover{background:var(--tint);color:var(--blue)}
+button:disabled{cursor:not-allowed;opacity:.5;background:white;color:var(--mute)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+h1,h2,h3,h4,p,dl,dd{margin:0}
+h1{font-size:22px}h2{font-size:17px}h3{font-size:15px}h4{font-size:14px}
+b,strong,h1,h2,h3,h4{font-weight:600}
+small,.small{font-size:13px;color:var(--mute)}
+svg.icon{flex:none;width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.box{background:white;border-color:var(--line)}
+.box:hover{border-color:#b9bde6}
+.primary,.primary:hover{background:var(--blue);color:white}
+.primary:hover{background:#4141b8}
+.link{color:var(--blue);padding-inline:7px;font-size:13px}
+.ico{width:32px;padding:0}
+.ico svg{width:18px;height:18px}
+.flex,.actions,.tags,.title,.tools,.line,.bar,.lead,.heading,.label,.navbtn{display:flex;align-items:center;gap:8px}
+.flex,.tags,.tools,.line,.title,.lead{flex-wrap:wrap}
+.end{margin-left:auto}
+.sub{color:var(--sub)}
+.blue{color:var(--blue)}
+.green{color:var(--green)}
+.note{color:var(--sub);font-size:13px;line-height:1.7}
+aside{position:fixed;z-index:5;left:0;top:0;bottom:0;width:var(--w);border-right:1px solid var(--line);background:white;padding:18px 12px;display:flex;flex-direction:column;overflow:auto}
+.brand{gap:9px;padding:0 8px 20px;display:flex;align-items:center}
+.brand svg{width:38px;height:38px}
+.brand strong{font-size:19px;letter-spacing:1px;display:block;line-height:1.35}
+.brand small{font-size:12px;display:block}
+.navbtn{justify-content:flex-start;min-height:38px;gap:11px;padding:8px 14px;width:100%;color:#444f6c;margin-bottom:2px}
+.navbtn svg.icon{width:18px;height:18px}
+.navbtn[aria-current=page]{background:var(--tint);color:#4242b9;font-weight:600}
+.navbtn[aria-current=page]::after{content:"";width:6px;height:6px;background:var(--blue);border-radius:6px;margin-left:auto}
+.group{margin:19px 14px 6px;font-size:13px;color:var(--mute)}
+#nav{margin-bottom:12px}
+.sidefoot{margin-top:auto;padding-top:10px;border-top:1px solid var(--hair)}
+.sidefoot .navbtn{margin:0}
+.sidefoot small{display:block;padding:6px 14px 0}
+main{margin-left:var(--w);padding:0 clamp(18px,3.2vw,56px) 110px}
+.frame{margin:0 auto;max-width:1100px;min-width:0}
+.heading{min-height:84px;gap:14px;padding:16px 0}
+.heading small{display:block;margin-top:3px}
+.heading .actions{gap:12px}
+.basket{color:var(--blue);border-color:#d5d8f8}
+.count{display:inline-grid;place-items:center;font-size:13px;min-width:21px;height:21px;border-radius:6px;background:var(--tint);padding-inline:4px}
+.segment{background:#e8eaf4;display:flex;align-items:center;padding:3px;border-radius:9px;gap:2px}
+.segment button{font-size:13px;min-height:28px;padding:4px 12px;color:var(--sub)}
+.segment button[aria-pressed=true]{color:var(--blue);background:white;box-shadow:0 1px 3px #20243d10;font-weight:600}
+.bar{min-height:36px;font-size:14px;margin-bottom:10px;gap:12px;flex-wrap:wrap}
+.label{cursor:pointer;gap:6px;font-size:13px;color:var(--sub);white-space:nowrap;min-height:32px}
+input[type=checkbox]{width:15px;height:15px;margin:0;cursor:pointer}
+.hint{margin-bottom:12px;color:var(--sub);font-size:14px}
+.list{display:grid;gap:12px}
+.card,.plain,.index{min-width:0;background:white;border:1px solid var(--line);border-radius:12px}
+.card,.plain{padding:14px 18px;scroll-margin-top:12px}
+.card.added,.index .added{border-color:#9999ed;background:#fdfdff}
+.card.real{border-left:3px solid var(--blue);padding-left:16px}
+.card.opened{border-color:#9696e8}
+.lead{gap:6px 10px;justify-content:space-between;min-height:32px}
+.title{gap:5px 10px;color:var(--sub);font-size:13px;min-width:0}
+.title strong{font-size:16px;color:var(--ink)}
+.title .source{color:var(--mute)}
+.title .type{padding-left:10px;border-left:1px solid var(--line)}
+.actions{gap:5px;flex-wrap:wrap}
+.actions .label{margin-right:5px}
+.actions button{font-size:13px}
+.add{min-width:84px;color:var(--blue);border-color:#ced1f6;background:white}
+.add[aria-pressed=true],.ico[aria-pressed=true],.lock[aria-pressed=true]{color:var(--blue);background:var(--tint);border-color:#c7caf3}
+.tag{display:inline-flex;align-items:center;line-height:21px;border-radius:6px;font-size:13px;color:#535e78;background:#f1f3f9;padding:1px 7px}
+.tag.main{color:#4848bd;background:var(--tint)}
+.tag.kp{color:var(--green);background:var(--mint)}
+.tag.warn{color:#805312;background:#fff6d8}
+.tags{font-size:13px;gap:6px;color:var(--sub)}
+.stem,.solution,.math{font:16px/1.68 var(--doc);color:#161b33}
+.stem,.solution{overflow-wrap:anywhere}
+.stem{margin:12px 0;display:flow-root}
+.stem p+p,.solution p+p{margin-top:4px}
+i,.eq,.mathvar,.choice{font-family:var(--num);font-size:1.075em}
+.eq i,.choice i,i i{font-size:1em}
+.eq{white-space:normal}
+.stem .choice{display:flex;gap:8px 10%;flex-wrap:wrap;margin-top:7px}
+.stem .choice span{white-space:nowrap}
+.diagram{float:right;padding:0;margin:0 12px 0 22px;position:relative;width:min(27%,205px);color:#20243d}
+.diagram>svg:first-child{width:100%;height:auto}
+.diagram:hover{background:#f7f8fc;color:var(--ink)}
+.diagram>.icon{position:absolute;top:0;right:0;opacity:0;color:var(--blue)}
+.diagram:is(:hover,:focus-visible)>.icon{opacity:1}
+.matrix{border-collapse:collapse;text-align:center;margin:9px 0 0;font:17px var(--num)}
+.matrix td{border:1px solid #8891a9;min-width:55px;padding:2px 9px}
+.matrix td:first-child{background:var(--bg)}
+.line{gap:7px 17px;font-size:13px;color:var(--sub)}
+.line b{color:var(--ink)}
+.line .blue{color:var(--blue)}
+.line span{display:inline-flex;align-items:baseline;gap:5px;flex-wrap:wrap}
+.footer{display:flex;align-items:center;gap:6px 12px;justify-content:space-between;flex-wrap:wrap;padding-top:7px;margin-top:9px;border-top:1px solid var(--hair)}
+.footlink{margin-left:auto;white-space:nowrap}
+.footlink svg{width:15px;height:15px}
+.opened .lead{position:sticky;top:0;background:white;box-shadow:0 -8px 0 white,0 6px 0 white;z-index:2}
+.details{border-top:1px solid var(--hair);margin-top:8px;padding-top:14px}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;background:#f6f7fc;padding:14px 16px;border-radius:8px}
+.facts>div+div{border-left:1px solid var(--line);padding-left:16px}
+.facts h4{margin-bottom:6px}
+.facts p{font-size:13px;color:var(--sub);line-height:1.9}
+.facts b{color:var(--blue);font-size:17px;margin-right:5px}
+.meter{height:6px;display:flex;gap:2px;overflow:hidden;border-radius:4px;margin:6px 0}
+.meter span{background:var(--blue);border-radius:2px}
+.dual{display:grid;grid-template-columns:1.4fr 1fr;gap:28px;margin:18px 0 8px}
+.dual h3{margin-bottom:12px}
+.dual h3 small{font-weight:400;margin-left:8px}
+.point{display:flex;gap:10px;align-items:flex-start}
+.point+.point{margin-top:14px}
+.point .number{flex:none;border-radius:6px;display:grid;place-items:center;font:600 14px/1 "Segoe UI",sans-serif;width:23px;height:23px;background:var(--tint);color:var(--blue)}
+.point p{line-height:1.55}
+.point .tag{margin-left:6px}
+.point .note{margin-top:4px}
+.dual dl{display:grid;grid-template-columns:max-content auto;gap:9px 14px;font-size:14px}
+.dual dt{color:var(--mute);font-size:13px;line-height:23px}
+details summary{cursor:pointer}
+
+/* 连读版共用一张纸；分栏版将比较信息移到题面右侧。 */
+.sheet{border:1px solid var(--line);border-radius:12px;background:white;padding:0 20px;gap:0}
+.sheet .card{border:0;border-radius:0;padding:17px 0 14px;position:relative}
+.sheet .card+.card{border-top:1px solid var(--line)}
+.sheet .card.added{box-shadow:inset 3px 0 0 #c8c8fb}
+.sheet .numcol{display:grid;grid-template-columns:66px minmax(0,1fr);gap:8px}
+.serial{font:600 23px/1.4 var(--num);color:var(--blue);text-align:center}
+.serial small{display:block;font:13px "Microsoft YaHei UI",sans-serif}
+.sheet .stem{margin:5px 0 10px}
+.sheet .title{gap:8px}
+.sheet .footer{margin:3px 0 0;padding:0;border:none}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(190px,25%);gap:18px;align-items:stretch}
+.rail{padding:3px 0 2px 17px;border-left:1px solid var(--line);display:flex;flex-direction:column;gap:9px;align-items:start}
+.rail .line{display:grid;gap:6px;width:100%}
+.rail .line span{justify-content:space-between}
+.rail .actions{margin-top:auto}
+.rail .actions .label{width:100%}
+.rail .footlink{margin:0;padding-left:0}
+.split .stem{margin-bottom:0}
+.split .diagram{width:min(30%,180px);margin:0 0 0 12px}
+.context{color:var(--sub);font-size:13px;margin:6px 0}
+.enroll{color:var(--green);font-weight:600}
+.legacy .footer{margin-top:6px;padding:5px 0 0;border:0;justify-content:flex-start}
+.legacy .line{border-top:1px solid var(--hair);padding-top:9px;margin-top:9px}
+.legacy .tag.main{background:var(--blue);color:white}
+.legacy .footlink{margin:0}
+.level{display:flex;align-items:center;gap:12px;margin:20px 0 8px}
+.level:first-child{margin-top:0}
+.level b{color:var(--blue);font-size:14px}
+.level small{color:var(--sub)}
+.level:after{content:"";height:1px;background:var(--line);flex:1}
+.index{overflow:hidden}
+.indexrow{display:grid;width:100%;text-align:left;padding:11px 16px;border-radius:0;grid-template-columns:78px 76px minmax(0,1fr) 105px 24px;gap:12px;align-items:center;white-space:normal}
+.indexrow .math{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.indexrow strong{font-size:14px}
+.indexrow b{font-weight:500}
+.indexrow+.indexrow,.indexbody+.indexrow{border-top:1px solid var(--hair)}
+.indexrow[aria-expanded=true]{background:var(--tint);color:var(--blue)}
+.indexbody{padding:0 20px 16px;display:grid;grid-template-columns:minmax(0,1.55fr) minmax(0,1fr);gap:26px}
+.indexbody section{padding-top:17px}
+.indexbody section+section{border-left:1px solid var(--hair);padding-left:18px}
+.indexbody .solution{margin-top:12px}
+.indexbody .diagram{width:30%;margin:0 0 0 10px}
+.summary{display:flex;align-items:baseline;gap:8px;margin:20px 0 12px}
+#switcher{position:fixed;bottom:18px;left:calc((100% + var(--w)) / 2);transform:translateX(-50%);z-index:10;display:flex;align-items:center;gap:3px;padding:6px 7px;background:#242840;color:white;box-shadow:0 6px 24px #151b3f35,0 1px 3px #151b3f26;border:1px solid #fff2;border-radius:15px}
+#switcher button{color:#e2e5f5;font-size:13px;padding:6px 12px;min-height:34px}
+#switcher button:hover{background:#ffffff18}
+#switcher button[aria-pressed=true]{background:white;color:#3737ad;font-weight:600}
+#switcher button.ico{width:30px;padding:0}
+#switcher span{width:1px;height:16px;background:#ffffff42;margin:0 4px}
+dialog{width:min(92vw,1120px);padding:0;border:0;border-radius:16px;color:inherit;max-height:86vh;box-shadow:0 12px 60px #1e243d30;overscroll-behavior:contain}
+dialog::backdrop{background:#1e243d59}
+body:has(dialog[open]){overflow:hidden}
+.dialoghead{display:flex;align-items:center;gap:15px;position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line);padding:14px 20px;background:white}
+.dialogbody{padding:20px 24px 26px}
+.dialogbody .stem{margin-top:0}
+.dialogbody .solution{font-size:18px;line-height:1.85}
+.dialogbody .solution p+p{margin-top:10px}
+.dialogbody .stem .diagram{width:225px}
+.graph{width:min(72vw,670px)}
+.graph .dialogbody{text-align:center}
+.graph .plot{width:100%;max-height:62vh}
+.panel{width:min(90vw,850px)}
+.info p{line-height:1.8;margin-bottom:12px;color:var(--sub)}
+.info h3{margin:20px 0 6px}
+.info table{border-collapse:collapse;width:100%;font-size:14px;margin:14px 0}
+.info th,.info td{border-bottom:1px solid var(--hair);text-align:left;padding:9px 11px;vertical-align:top}
+.info th{background:var(--bg);color:var(--sub)}
+.info td:first-child,.info td:last-child{white-space:nowrap}
+.info td:last-child{color:var(--blue)}
+.info .list{margin-top:10px}
+#status{position:fixed;bottom:83px;left:calc((100% + var(--w))/2);transform:translateX(-50%);padding:9px 15px;z-index:11;border-radius:8px;background:#262940;color:white;box-shadow:0 5px 16px #151b3f22;font-size:14px;pointer-events:none}
+#status:empty{display:none}
+@media(max-width:1150px){:root{--w:180px}main{padding-inline:18px}.card{padding-inline:14px}.dual{gap:16px}.facts{gap:10px}.facts>div+div{padding-left:10px}.diagram{margin-right:0}.title{gap:6px}.split{grid-template-columns:minmax(0,1fr) 182px;gap:12px}.rail{padding-left:12px}.rail .add{min-width:72px}.heading .actions{gap:6px}.indexrow{grid-template-columns:65px 55px minmax(0,1fr) 84px 20px}}
+@media(max-width:860px){:root{--w:0px}aside{position:static;width:100%;padding:8px 14px;display:block;border-bottom:1px solid var(--line)}.brand{display:none}#nav,.sidefoot{display:flex;flex-wrap:wrap;margin:0;padding:0;border:0}.group{display:none}.navbtn{width:auto;font-size:13px;min-height:28px;padding:5px 7px;gap:5px}.navbtn .icon,.navbtn:after{display:none}.sidefoot small{margin-left:auto}.heading{flex-wrap:wrap;gap:8px}main{padding-inline:12px}.split,.indexbody,.dual,.facts{grid-template-columns:minmax(0,1fr)}.rail,.indexbody section+section,.facts>div+div{border-left:0;padding-left:0}.rail .line{display:flex}.diagram{width:36%}.indexrow{grid-template-columns:56px minmax(0,1fr) 64px 18px;gap:5px;padding:10px}.indexrow .form{display:none}.sheet .numcol{grid-template-columns:40px minmax(0,1fr)}.indexrow small{white-space:normal}.sheet{padding-inline:10px}#switcher{max-width:98vw;gap:1px;padding:4px;bottom:9px}#switcher button{padding-inline:7px}#switcher span{display:none}.info table{font-size:13px}.info th,.info td{padding:7px 4px}.info td:last-child{white-space:normal}.dialoghead{flex-wrap:wrap;gap:5px;padding:12px}.dialogbody{padding:14px}.dialoghead h2{font-size:15px}}
+@media(max-width:540px){#switcher button{font-size:12px;padding-inline:5px}#switcher .ico{display:none}.frame .diagram{float:none;display:flex;margin:4px auto;width:170px}.sheet .numcol{display:block}.serial{font-size:18px;text-align:left}.serial small{display:inline;margin-left:8px}.matrix td{min-width:36px;padding:2px 5px}.heading h1{font-size:19px}.title .type{border:none;padding:0}.level{flex-wrap:wrap;gap:4px}.level:after{display:none}}
+/* 切换器有独立占位，读题区可以滚到最后一行。 */
+body{height:100dvh;display:flex;flex-direction:column}
+main{flex:1 1 auto;overflow:auto;min-height:0;padding-bottom:20px;scrollbar-gutter:stable}
+#switcher{position:relative;flex:none;left:auto;transform:none;bottom:auto;align-self:center;margin:8px 0 10px var(--w);box-shadow:0 3px 12px #151b3f20}
+body:has(dialog[open]) main{overflow:hidden}
+.diagram{width:min(25%,184px);max-height:148px}
+.diagram .plot{max-height:142px}
+.diagram .plot text{font-size:17px}
+.split .rail .actions{gap:5px}
+.split .lead .title{flex-wrap:wrap}
+.split .rail .line span{align-items:center}
+.split .rail .line span b{overflow-wrap:anywhere}
+.split .rail .line span:last-child{justify-content:start}
+.indexrow .math{text-align:left}
+.stem p{text-wrap:pretty}
+.reading .stem{margin:9px 0}
+.reading .stem>.tags{margin:10px 0 0;font-family:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+.reading .stem .tags{align-items:center}
+.reading .stem:has(>.tags){margin-bottom:0}
+.reading .footer{padding-top:5px;margin-top:8px}
+.reading{padding-block:12px 10px}
+.reading .details{margin-top:7px;padding-top:10px}
+.reading .line b{font-weight:600}
+.reading.opened .tags .footlink{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif}
+.reading .title .source{max-width:26em;overflow-wrap:anywhere}
+.eq{white-space:nowrap}
+.add{min-width:84px}
+.card .actions .add{min-width:84px}
+.sheet .title .type{border:0;padding:0}
+.brand small{white-space:nowrap}
+@media(min-width:740px) and (max-width:960px){
+  .heading{min-height:64px;padding:10px 0 8px}
+  .heading h1{font-size:19px}
+  .heading small{margin-top:1px}
+  .bar{margin-bottom:6px;min-height:30px}
+  .card,.sheet .card{padding-block:11px}
+  .stem{margin-block:8px}
+  .diagram{width:168px;margin-left:14px}
+  .diagram .plot{max-height:124px}
+  .footer{margin-top:8px;padding-top:6px}
+  .split{grid-template-columns:minmax(0,1fr) 174px;gap:13px}
+  .rail{padding-left:12px;border-left:1px solid var(--line);gap:6px}
+  .rail .line{display:grid;gap:4px}
+  .split .diagram{width:142px}
+  .facts{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .facts>div+div{border-left:1px solid var(--line);padding-left:10px}
+  .dual{grid-template-columns:1.3fr 1fr}
+  .indexbody{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:12px}
+  .indexbody section+section{border-left:1px solid var(--line);padding-left:12px}
+  .indexrow{grid-template-columns:60px 60px minmax(0,1fr) 90px 20px}
+  .indexrow .form{display:inline}
+}
+@media(min-width:740px) and (max-width:860px){
+  aside{display:flex;flex-direction:row;flex:none;align-items:center;padding:8px 12px;gap:7px;flex-wrap:wrap}
+  .brand{display:flex;gap:4px;padding:0;border-right:1px solid var(--line);padding-right:8px}
+  .brand svg{width:27px;height:27px}
+  .brand strong{font-size:15px}
+  .brand small,.sidefoot small{display:none}
+  .sidefoot{margin-left:auto}
+  .sidefoot .navbtn{font-size:13px;color:var(--blue);padding-inline:3px}
+  .navbtn{padding-inline:6px;margin:0}
+  .navbtn[aria-current=page]::after{display:none}
+  .heading small::after{content:"　·　合成示例"}
+  .sheet .numcol{grid-template-columns:57px minmax(0,1fr)}
+}
+@media(max-width:739px){aside{flex:none;max-height:28dvh}}
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><title>阅知 · 知羽</title>
+      <path d="M16 61C34 56 48 62 64 74C80 60 97 54 113 56L116 101C96 99 79 105 64 116C47 105 30 100 12 103L12 68Q12 63 16 61Z" fill="#293652"/>
+      <path d="M19 48C37 47 52 54 64 67V105C49 93 34 87 19 89Z" fill="#6464D3"/>
+      <path d="M64 67C77 57 92 50 109 49V90C90 91 76 98 64 108Z" fill="#439BA8"/>
+      <path d="M27 64C39 65 48 69 55 76M27 75C39 76 47 80 55 86" fill="none" stroke="#F8FAFF" stroke-width="2.8" stroke-linecap="round" opacity=".72"/>
+      <path d="M77 82Q88 75 100 73M77 92Q88 86 100 84" fill="none" stroke="#F8FAFF" stroke-width="2.8" stroke-linecap="round" opacity=".66"/>
+      <path d="M61 78C53 53 63 22 110 8C115 37 94 65 61 78Z" fill="#293652"/>
+      <path d="M65 70C61 47 76 24 108 13C106 39 88 62 65 70Z" fill="#439BA8"/>
+      <path d="M64 93C64 63 82 40 104 18" fill="none" stroke="#F8FAFF" stroke-width="3.1" stroke-linecap="round"/>
+      <path d="M69 57L68 41M78 45L78 29M85 38L97 37M74 52L90 50" fill="none" stroke="#F8FAFF" stroke-width="2.3" stroke-linecap="round" opacity=".75"/>
+      <path d="M64 108V118" fill="none" stroke="#F8FAFF" stroke-width="2.3" stroke-linecap="round"/>
+    </svg><div><strong>阅知</strong><small>题卡设计原型</small></div></div>
+  <nav id="nav" aria-label="按使用场景查看"></nav>
+  <div class="sidefoot">
+    <button class="navbtn" data-act="info"><span id="info-icon"></span>现状与取舍</button>
+    <small>合成示例 · 刷新后重置</small>
+  </div>
+</aside>
+<main><div class="frame">
+  <header class="heading" id="heading"></header>
+  <section id="canvas" aria-label="题卡预览"></section>
+</div></main>
+<nav id="switcher" aria-label="切换题卡布局，可按左右方向键"></nav>
+<div role="status" id="status"></div>
+<dialog id="reader" aria-labelledby="dlgtitle"></dialog>
+<dialog id="zoom" class="graph" aria-labelledby="zoomtitle"></dialog>
+<script>
+'use strict'
+const $=s=>document.querySelector(s)
+const paths={
+  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  files:'M9 3h8l4 4v10H9z M16 3v5h5 M5 7H3v14h12v-1',
+  cart:'M2 10h20l-3 10H5z M6 10l4-7 M18 10l-4-7 M9 14v2 M15 14v2',
+  down:'M6 9l6 6 6-6',up:'M6 15l6-6 6 6',right:'M9 6l6 6-6 6',left:'M15 6l-6 6 6 6',check:'M4 12l5 5L20 6',
+  zoom:'M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5',close:'M6 6l12 12M18 6L6 18',
+  bank:'M4 4h4v16H4z M10 4h3v16h-3z M15 5l3-1 3 15-3 1z',
+  train:'M12 12a4 4 0 1 0-.01 0 M4 21v-2a6 5 0 0 1 6-5h4a6 5 0 0 1 6 5v2',
+  group:'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8 M2 20v-2a5 4 0 0 1 5-4h4a5 4 0 0 1 5 4v2 M16 4a4 4 0 0 1 0 7 M18 14q4 1 4 5',
+  index:'M8 5h13 M8 12h13 M8 19h13 M3 5h.1M3 12h.1M3 19h.1',
+  compare:'M3 4h18v16H3z M3 10h18 M3 15h18 M9 4v16',
+  chart:'M4 4v16h17 M8 15v-4 M13 15V5 M18 15V8',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M12 11v5 M12 7v.3',
+  lock:'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
+  cycle:'M4 9a8 8 0 0 1 14-3l2 3 M20 4v5h-5 M20 15a8 8 0 0 1-14 3l-2-3 M4 20v-5h5'
+}
+const icon=k=>`<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`
+$('#info-icon').outerHTML=icon('info')
+
+const graph=`<svg class="plot" viewBox="0 0 212 157" role="img" aria-label="直线 AB 交纵轴于 A，交横轴于 B，与经过原点的直线相交于 P。">
+<path d="M46 129L100 75 154 129Z" fill="#eeefff"/>
+<g fill="none" stroke="#36394d" stroke-width="1.35">
+<path d="M12 129H198M193 126l6 3-6 3 M46 151V2M43 8l3-6 3 6"/>
+<path d="M33 8L175 150M26 149L158 17" stroke="#262841" stroke-width="1.65"/>
+</g>
+<g fill="#232640"><circle cx="46" cy="21" r="2.5"/><circle cx="154" cy="129" r="2.5"/><circle cx="100" cy="75" r="3"/></g>
+<g fill="#181b32" font-family="Cambria,Times New Roman,serif" font-style="italic" font-size="16">
+<text x="24" y="31">A</text><text x="142" y="146">B</text><text x="95" y="65">P</text><text x="17" y="144">O</text>
+<text x="199" y="145">x</text><text x="54" y="13">y</text>
+</g></svg>`
+const samples=[
+ {n:21,form:'解答题',type:'一次函数与几何综合',diff:'5.5',paper:'八上期末模拟卷',kp:['待定系数法','三角形面积'],img:true,
+  stem:'<p>如图，直线 <i>AB</i> 与 <i>x</i> 轴、<i>y</i> 轴分别交于点 <span class="eq"><i>B</i>(6, 0)</span>、<span class="eq"><i>A</i>(0, 6)</span>，与直线 <span class="eq"><i>y</i> = <i>x</i></span> 交于点 <i>P</i>。</p><p>（1）求直线 <i>AB</i> 的函数表达式。</p><p>（2）求点 <i>P</i> 的坐标和 △<i>OBP</i> 的面积。</p>',
+  short:'直线 AB 过 A(0, 6)、B(6, 0)，与 y = x 交于 P，求表达式和三角形面积。',
+  key:'y = −x + 6，P(3, 3)，面积为 9',mini:'−x + 6；9',
+  answer:'<p>（1）设直线 <i>AB</i> 的表达式为 <i>y</i> = <i>kx</i> + <i>b</i>。代入点 <i>A</i>(0, 6)，得 <i>b</i> = 6。再代入点 <i>B</i>(6, 0)，得 6<i>k</i> + 6 = 0，即 <i>k</i> = −1。</p><p>所以，直线 <i>AB</i> 的表达式为 <b><i>y</i> = −<i>x</i> + 6</b>。</p><p>（2）由 <i>x</i> = −<i>x</i> + 6，得 <i>x</i> = 3。代入 <i>y</i> = <i>x</i>，得 <b><i>P</i>(3, 3)</b>。</p><p>以 <i>OB</i> 为底，点 <i>P</i> 到 <i>x</i> 轴的距离为 3，故 △<i>OBP</i> 的面积为 <span class="eq">½ × 6 × 3 = <b>9</b></span>。</p>',
+  steps:[['由两点坐标确定直线表达式','待定系数法','把横、纵坐标代入对应位置'],['联立两条直线的表达式，求出交点','一次函数的交点','令两个函数值相等'],['以 OB 为底，用点 P 的纵坐标求高','三角形面积','确定底边对应的高']],
+  wrong:'把交点到原点的距离当作高。',step:'确定底边对应的高',rate:62,mastery:71,need:12,repeat:7,freq:[67,40],fit:18,core:14,weak:12,match:'第 2 问练习用交点坐标求三角形面积',reason:'两次都能求出交点，但把斜边当成了高。先练习在坐标系中找底边上的高。',similar:94},
+ {n:8,form:'单选题',type:'一次函数与不等式',diff:'3.5',paper:'八上期中模拟卷',kp:['函数图象','一元一次不等式'],
+  stem:'<p>已知一次函数 <span class="eq"><i>y</i> = <i>kx</i> + <i>b</i></span> 的图象经过点 <span class="eq">(−1, 4)</span> 和 <span class="eq">(2, −2)</span>，当 <span class="eq"><i>y</i> &lt; 0</span> 时，<i>x</i> 的取值范围是（　　）</p><div class="choice"><span>A.　<i>x</i> &lt; −1</span><span>B.　<i>x</i> &gt; −1</span><span>C.　<i>x</i> &lt; 1</span><span>D.　<i>x</i> &gt; 1</span></div>',
+  short:'一次函数的图象经过点 (−1, 4) 和 (2, −2)，当 y &lt; 0 时，求 x 的取值范围。',
+  key:'D',mini:'D',answer:'<p>由两点坐标得 <i>k</i> = (−2 − 4) ÷ [2 − (−1)] = −2，再代入点 (−1, 4)，得 <i>b</i> = 2。</p><p>由 −2<i>x</i> + 2 &lt; 0，得 <i>x</i> &gt; 1。故选 <b>D</b>。</p>',
+  steps:[['求出直线与横轴交点的横坐标','一次函数的图象','确定函数的零点'],['判断函数值小于零的范围','解一元一次不等式','两边同除以负数时改变不等号方向']],
+  wrong:'除以负数后仍保留原不等号方向。',step:'判断不等号方向',rate:83,mastery:82,need:6,repeat:3,freq:[50,60],fit:13,core:11,weak:8,match:'由两点求表达式，再判断函数值的正负',reason:'前一次能列出不等式，但两边同除以负数时漏掉了变号。',similar:82},
+ {n:14,form:'填空题',type:'确定一次函数表达式',diff:'3.0',paper:'中考示例卷',real:true,kp:['待定系数法','函数值'],
+  stem:'<p>下表给出了一次函数 <span class="eq"><i>y</i> = <i>kx</i> + <i>b</i></span> 的部分对应值。当 <span class="eq"><i>y</i> = 9</span> 时，<span class="eq"><i>x</i> = </span>______。</p><table class="matrix" aria-label="函数对应值"><tr><td><i>x</i></td><td>−1</td><td>0</td><td>1</td><td>2</td></tr><tr><td><i>y</i></td><td>−1</td><td>1</td><td>3</td><td>5</td></tr></table>',
+  short:'表中给出一次函数的部分对应值。当 y = 9 时，求 x 的值。',key:'4',mini:'4',
+  answer:'<p>把 (0, 1) 和 (1, 3) 代入 <i>y</i> = <i>kx</i> + <i>b</i>，得 <i>b</i> = 1，<i>k</i> = 2。</p><p>由 2<i>x</i> + 1 = 9，解得 <i>x</i> = <b>4</b>。</p>',
+  steps:[['从表格读取两组值，确定函数表达式','待定系数法','读取同一列的对应值'],['代入函数值，解方程求自变量','一元一次方程','分清自变量和函数值']],
+  wrong:'将 9 代入自变量的位置。',step:'分清自变量和函数值',mastery:76,need:9,repeat:4,freq:[33,50],fit:11,core:8,weak:6,match:'根据表格中两组对应值确定表达式',reason:'借助表格巩固代入法，分清横、纵坐标。',similar:78},
+ {n:23,form:'解答题',type:'一次函数的实际应用',diff:'7.0',paper:'八上期末模拟卷',kp:['分段计费','函数的最值'],
+  stem:'<p>学校准备印制一批学习手册，两家印刷厂提供了不同的报价。甲厂收取制版费 120 元，另按每册 3 元计费。乙厂免制版费，前 100 册每册 5 元，超过 100 册的部分每册 2 元。设印制数量为 <i>x</i> 册，总费用为 <i>y</i> 元。</p><p>（1）分别写出两家印刷厂总费用与印制数量的函数关系式。</p><p>（2）若印制数量在 100 到 250 册之间（含两端），印制多少册时两家费用相同？怎样选择更省钱？</p>',
+  short:'两家印刷厂分别按固定制版费和分段单价收费，比较两种方案的费用。',
+  key:'180 册，两家均为 660 元',mini:'180 册',
+  answer:'<p>（1）甲厂的总费用为 <i>y</i> = 3<i>x</i> + 120。乙厂在 1 ≤ <i>x</i> ≤ 100 时，<i>y</i> = 5<i>x</i>。当 <i>x</i> &gt; 100 时，<i>y</i> = 500 + 2(<i>x</i> − 100) = 2<i>x</i> + 300。<i>x</i> 取正整数。</p><p>（2）在指定范围内，令 3<i>x</i> + 120 = 2<i>x</i> + 300，得 <i>x</i> = <b>180</b>，两厂均需 660 元。</p><p>印 100 至 179 册选甲厂更省钱，印 180 册两厂费用相同，印 181 至 250 册选乙厂更省钱。</p>',
+  steps:[['列出甲、乙两家的费用表达式','分段计费','确定第二段的起始费用'],['联立方程求费用相等时的册数','函数的交点','求两种方案的分界点'],['分区间比较费用','不等式的应用','检验边界值']],
+  wrong:'超过 100 册后，将全部册数按 2 元计算。',step:'确定第二段的起始费用',rate:46,mastery:55,need:17,repeat:8,freq:[33,20],fit:7,core:6,weak:3,match:'比较两种方案，练习用交点确定分界',reason:'前两次分段计费都漏算了第一段费用。',similar:73}
+]
+const screens={
+  compare:['同题对照','同一道题，按信息量从多到少排列','compare'],
+  bank:['题库选题','八年级上册　/　一次函数','bank'],
+  group:['班级组卷','八年级 2 班　/　40 人　/　一次函数','group'],
+  train:['个性化训练','训练草稿　/　连续审阅　/　一次函数','train'],
+  chapter:['章节典型题','八年级上册　/　一次函数　/　典型题卡','book'],
+  similar:['相似题','按推荐分排列　/　一次函数','files'],
+  evidence:['学情举例','学情总览　/　题型掌握情况　/　典型题','chart'],
+  index:['拆题目录','考试配置　/　上传与拆题　/　题面与答案核对','index']
+}
+const versions={old:'现版结构',A:'A　题面优先',B:'B　卷面连读',C:'C　左右分栏'}
+const params=new URLSearchParams(location.search)
+const has=(dict,key)=>Object.hasOwn(dict,key)
+let variant=has(versions,params.get('variant'))?params.get('variant'):'A'
+let scene=has(screens,params.get('scene'))?params.get('scene'):'bank'
+let sample=0,paper=false,opened=-1,peek=-1,rows=new Set(),selected=new Set(),basket=new Set(),locked=new Set()
+let draft=[0,1,2],messageTimeout
+const tag=(name,t='')=>`<span class="tag ${t}">${name}</span>`
+function button(act,id,txt,ic='',cls='box',attrs='',title=''){
+  return `<button type="button" data-act="${act}" data-id="${id}" class="${cls}" ${attrs} ${title?`title="${title}" aria-label="${title}"`:''}>${ic?icon(ic):''}${txt}</button>`
+}
+const pressed=v=>`aria-pressed="${!!v}"`
+const expanded=v=>`aria-expanded="${!!v}"`
+function segments(items,action,which,label){
+  return `<div class="segment" role="group" aria-label="${label}">${items.map(([key,label])=>button(action,key,label,'','',pressed(which==key))).join('')}</div>`
+}
+const stem=(i,after='')=>`<div class="stem">${samples[i].img?button('zoom',i,graph+icon('zoom'),'','diagram','aria-haspopup="dialog"','放大题图'):''}${samples[i].stem}${after}</div>`
+const ref=i=>`第 ${samples[i].n} 题`
+const answer=(i,mini=false)=>button('answer',i,mini?'':'答案','book',mini?'ico box':'box','aria-haspopup="dialog"','查看答案与解析 · '+ref(i))
+const similar=(i,mini=false)=>button('similar',i,mini?'':'相似题','files',mini?'ico box':'box','aria-haspopup="dialog"','相似题 · '+ref(i))
+const add=(i,mini=false)=>button('add',i,mini?'':basket.has(i)?'已入篮':'入篮',basket.has(i)?'check':'cart',mini?'ico box':'add',pressed(basket.has(i)),(basket.has(i)?'移出试卷篮':'加入试卷篮')+' · '+ref(i))
+const choose=i=>`<label class="label"><input type="checkbox" data-sel="${i}" aria-label="选入${ref(i)}" ${selected.has(i)?'checked':''}>选入</label>`
+const real=q=>q.real?'<b class="blue">中考真题</b>':''
+const tags=q=>tag(q.type,'main')+q.kp.map(k=>tag(k,'kp')).join('')
+const stamp=q=>`<span>${q.form}　难度 ${q.diff}</span>`
+const paperTitle=q=>`<span class="source">${q.paper}</span>`
+
+function statistics(q,full=false){
+  return `<div class="line">${q.rate?`<span>本题得分率 <b>${q.rate}%</b></span>`:''}<span>题型掌握度 <b class="blue">${q.mastery}%</b></span>${full?`<span>需关注 <b>${q.need}/40</b></span>`:''}<span>反复卡点 <b>${q.step} · ${q.repeat} 人</b></span>${full?`<span>考频　期末 ${q.freq[0]}%　期中 ${q.freq[1]}%</span>`:''}</div>`
+}
+function details(i){
+  const q=samples[i],weak=Math.floor(q.need/3)
+  return `<div class="details"><div class="facts">
+    <div><h4>${q.rate?'本校作答':'考频'}</h4>${q.rate?`<p><b>${q.rate}%</b>本题得分率</p><p>${q.paper} · ${ref(i)}</p>`:''}<p>期末考频 ${q.freq[0]}%　期中 ${q.freq[1]}%</p></div>
+    <div><h4>本题型学情</h4><p><b>${q.mastery}%</b>掌握度　需关注 ${q.need}/40 人</p>
+      <div class="meter" aria-hidden="true"><span style="flex:${weak};background:#da5869"></span><span style="flex:${q.need-weak};background:#ffce41"></span><span style="flex:${40-q.need};background:#259775"></span></div>
+      <p>明显薄弱 ${weak}　还不稳 ${q.need-weak}　较稳定 ${40-q.need}</p></div>
+    <div><h4>关键步骤失分</h4><p><b>${q.repeat} 人</b>反复卡在这一步</p><p>${q.step}</p></div>
+  </div>
+  <div class="dual"><div><h3>判定点<small>共 ${q.steps.length} 个</small></h3>
+   ${q.steps.map(([text,kp,step],j)=>`<div class="point"><span class="number">${j+1}</span><div><p><b>${text}</b>${tag(kp,'kp')}</p><div class="note">关键步骤　${step}</div></div></div>`).join('')}
+  </div><div><h3>题目标签</h3><dl>
+    <dt>作答形式</dt><dd>${q.form}　难度 ${q.diff}</dd>
+    <dt>主题型</dt><dd>${tag(q.type,'main')}</dd>
+    <dt>知识点</dt><dd class="tags">${q.kp.map(x=>tag(x,'kp')).join('')}</dd>
+    <dt>典型错法</dt><dd>${q.wrong}</dd>
+  </dl></div></div>
+  <div class="flex">${button('detail',i,'收起详情','up','link end',expanded(true))}</div></div>`
+}
+function actions(i,kind,mini=false){
+  let a=''
+  if(kind==='bank')a=choose(i)
+  if(kind==='train'){
+    const l=locked.has(i)
+    a+=answer(i,mini)+button('lock',i,l?'已锁定':'锁定','lock','box lock',pressed(l))+button('replace',i,'替换','cycle','box',l?'disabled title="解锁后可替换"':'')
+  }else{
+    a+=answer(i,mini)
+    if(['bank','chapter','group'].includes(kind))a+=similar(i,mini)
+    if(kind!=='evidence')a+=add(i,mini)
+  }
+  return `<div class="actions">${a}</div>`
+}
+function card(i,kind='bank',place=i,forced=null){
+  const q=samples[i],old=variant==='old',isBank=kind==='bank',isTrain=kind==='train',isGroup=kind==='group',isChapter=kind==='chapter'
+  const isSimilar=kind==='similar',isEvidence=kind==='evidence',paperMode=isBank&&paper&&scene==='bank'
+  const isOpen=isBank&&(forced??(opened===i)),hasExtra=isTrain||isGroup||isEvidence
+  const openExtra=peek===i
+  let label=isGroup?'候选 '+(place+1):isTrain?'第 '+(place+1)+' 题':ref(i)
+  let source=paperMode||isTrain||isGroup?'':paperTitle(q)
+  let meta=stamp(q)
+  let prefix=real(q)
+  let ext='',line='',special=''
+  if(isBank){
+    line=statistics(q,old)
+    ext=button('detail',i,isOpen?'收起详情':'展开详情',isOpen?'up':'down','link footlink',expanded(isOpen))
+  }else if(isGroup){
+    line=`<div class="line"><span><b class="blue">适合 ${q.fit} 人</b></span><span>补弱 <b>${q.weak} 人</b></span><span>核心 ${q.core} 人 · 缓冲 ${q.fit-q.core} 人</span></div>`
+    special=`<div class="context"><b class="blue">练习重点</b>　${q.match}</div>`
+    ext=button('extra',i,openExtra?'收起分层':'分层明细',openExtra?'up':'down','link footlink',expanded(openExtra))
+  }else if(isTrain){
+    line=`<div class="line"><span>对应卡点 <b>${q.step}</b></span><span>${q.steps.length} 个判定点</span></div>`
+    prefix+=tag(place===0?'补弱':'巩固','main')
+    ext=button('extra',i,openExtra?'收起理由':'推荐理由',openExtra?'up':'down','link footlink',expanded(openExtra))
+  }else if(isSimilar){
+    line=`<div class="line"><span><b class="blue">推荐分 ${q.similar}</b>　${q.type}</span></div>`
+  }else if(isEvidence){
+    meta=`<span>本班得分率 <b class="blue">${q.rate}%</b></span>`
+    ext=button('extra',i,openExtra?'收起全文':'展开全文',openExtra?'up':'down','link footlink',expanded(openExtra))
+  }else if(isChapter){
+    line=`<div class="line"><span>同档 <b>${[8,12,6,4][i]} 题</b></span><span>题型掌握度 <b class="blue">${q.mastery}%</b></span></div>`
+    ext=button('question',i,'放大浏览','zoom','link footlink','aria-haspopup="dialog"')
+  }
+  const body=isEvidence&&!openExtra?`<div class="stem">${q.short}</div>`:stem(i)
+  const title=`<strong>${label}</strong>${prefix}${meta}${source?'<span class="type">'+source+'</span>':''}`
+  const controls=actions(i,kind,isChapter||isEvidence||isSimilar)
+  const extra=hasExtra&&openExtra&&!isEvidence?`<div class="footer"><p class="note">${isTrain?q.reason+'　来源　'+q.paper+' · '+ref(i):`辅导 ${Math.floor(q.fit/4)} 人　中下 ${Math.floor(q.fit/3)} 人　中上 ${q.fit-Math.floor(q.fit/4)-Math.floor(q.fit/3)-1} 人　培优 1 人`}</p></div>`:''
+  const tagRow=isBank?`<div class="tags">${tags(q)}</div>`:''
+  const top=(text,buttons='')=>`<div class="lead"><div class="title">${text}</div>${buttons}</div>`
+  const foot=(a,b='')=>`<div class="footer">${a}${b}</div>`
+  let inner=''
+  if(old){
+    if(isBank){
+      inner=top(`${prefix}<strong>${label}</strong>${source}${paperMode?'':tag(q.type,'main')}`,`<div class="actions">${choose(i)}${similar(i,true)}${add(i,true)}</div>`)+body+
+        `<div class="tags">${tag(q.form)}${tag('难度 '+q.diff)}${paperMode?tag(q.type,'main'):''}${q.kp.map(v=>tag(v,'kp')).join('')}</div>`+line+foot(ext+answer(i,true),`<small class="end">判定点 ${q.steps.length}</small>`)
+    }else if(isGroup)inner=top(title,actions(i,kind,true))+special+body+foot(line,ext)
+    else if(isTrain)inner=top(title)+line+body+foot(ext,controls)
+    else if(isChapter)inner=top(`${source}<b>${label}</b> 同档 ${[8,12,6,4][i]} 题`)+`<div class="flex">${controls}${ext}</div>`+prefix+body+`<div class="tags">${tag(q.form)}${tag('难度 '+q.diff)}${q.kp.map(k=>tag(k,'kp')).join('')}</div>`+statistics(q,true)
+    else if(isSimilar)inner=line+body+foot(`<small>${source} · ${label}</small>`,controls)
+    else inner=top(title)+body+ext
+  }else if(variant==='A'){
+    const content=isBank?stem(i,tagRow):body
+    inner=top(title,controls)+special+content+foot(isOpen?'<small>学情范围　八年级 2 班 · 本学期 · 40 人</small>':line,ext)
+  }else if(variant==='B'){
+    inner=`<div class="numcol"><div class="serial">${isGroup||isTrain?place+1:q.n}.<small>${isGroup?'候选':q.form}</small></div>
+      <div>${top(prefix+source+`<span>难度 ${q.diff}</span>`+(isBank?tag(q.type,'main'):'')+(isEvidence?meta:''),actions(i,kind,true))}
+      ${body}${special}${foot(line,ext)}</div></div>`
+  }else{
+    inner=`<div class="split"><div>${top(title)}${body}${tagRow}</div><div class="rail">${special}${line}${ext}${actions(i,kind,true)}</div></div>`
+  }
+  return `<article class="card ${q.real?'real':''} ${basket.has(i)&&!isTrain&&!isEvidence?'added':''} ${isOpen?'opened':''} ${old?'legacy':variant==='A'?'reading':''}" data-card="${i}">${inner}${extra}${isOpen?details(i):''}</article>`
+}
+function list(ids,kind,force=null){
+  return `<div class="list ${variant==='B'?'sheet':''}">${ids.map((i,p)=>card(i,kind,p,force)).join('')}</div>`
+}
+function indexList(ids){
+  return `<div class="index">${ids.map(i=>{
+    const q=samples[i],open=rows.has(i),id='idx'+i
+    const hint=q.img?'含图':i===2?'含表格':''
+    return `<button class="indexrow" data-act="row" data-id="${i}" aria-expanded="${open}"><strong>${ref(i)}</strong><small class="form">${q.form}</small><span class="math">${q.short}</span><small title="${q.key}">${q.form==='解答题'?'2 小问':'答案 '+q.mini}${hint?' · '+hint:''}</small>${icon(open?'up':'down')}</button>
+    ${open?`<div class="indexbody" id="${id}"><section><h3>题面</h3>${stem(i)}</section><section><div class="flex"><h3>答案与解析</h3>${answer(i,true)}</div><div class="solution">${q.answer}</div></section></div>`:''}`
+  }).join('')}</div>`
+}
+function nav(){
+  const entries=(names)=>names.map(name=>button('scene',name,screens[name][0],screens[name][2],'navbtn',scene===name?'aria-current="page"':'')).join('')
+  $('#nav').innerHTML=entries(['compare'])+'<div class="group">选题卡</div>'+entries(['bank','group','train'])+'<div class="group">预览卡</div>'+entries(['chapter','similar','evidence'])+'<div class="group">索引行</div>'+entries(['index'])
+  $('#switcher').innerHTML=button('cycle',-1,'','left','ico','','上一个布局')+Object.entries(versions).map(([k,v])=>button('variant',k,v,'','',pressed(variant===k))+(k==='old'?'<span></span>':'')).join('')+button('cycle',1,'','right','ico','','下一个布局')
+}
+const ids=[0,1,2,3]
+const visibleIds=()=>paper?[0,3]:ids
+function render(){
+  nav()
+  let [title,sub]=screens[scene], html='',options=''
+  if(scene==='bank'){
+    const shown=visibleIds(),count=selected.size
+    if(paper)sub='八上期末模拟卷　/　按原题顺序'
+    options=segments([['tag','按标签'],['paper','按试卷']],'mode',paper?'paper':'tag','选题范围')
+    html=`<div class="bar"><strong>试题内容</strong><small>共 ${shown.length} 题</small>
+      <label class="label end"><input id="all" type="checkbox" ${shown.every(i=>selected.has(i))?'checked':''}>选择本页</label>
+      ${count?button('batch',0,`加入试卷篮（${count}）`,'cart','primary')+button('clear',0,'清空选择','','link'):''}</div>`+list(shown,'bank')
+  }
+  if(scene==='group'){
+    html=`<div class="bar"><b>候选题</b><small>按本次练习目标匹配 · 共 4 道</small><span class="end small">适合人数按单题统计，学生可能重合</span></div>`+list(ids,'group')
+  }
+  if(scene==='train')html=`<div class="bar"><b>推荐题目</b><small>共 3 题</small><small class="end">已锁定 ${locked.size} 题</small></div>`+list(draft,'train')
+  if(scene==='similar')html=`<div class="bar"><b>相似题推荐</b><small>示例原题 · 一次函数的图象与性质</small></div>`+list(ids,'similar')
+  if(scene==='chapter'){
+    options=segments(ids.map(i=>[i,ref(i)]),'sample',sample,'切换典型题')
+    html=`<div class="bar"><b>${samples[sample].type}</b><small>${samples[sample].diff<4?'基础':samples[sample].diff<7?'中档':'提高'}</small></div>`+list([sample],'chapter')
+  }
+  if(scene==='evidence'){
+    html=`<div class="bar"><b>本班考过的典型题</b><small>按题型列举</small></div>`+list([0,1,3],'evidence')
+  }
+  if(scene==='index'){
+    options=button('allrows',0,rows.size===4?'收起全部':'展开整卷',rows.size===4?'up':'down','box',expanded(rows.size===4))
+    html=`<div class="bar"><b>题目与答案</b><small>节选 4 道 · 单击题号所在行核对</small></div>`+indexList([1,2,0,3])
+  }
+  if(scene==='compare'){
+    options=segments(ids.map(i=>[i,ref(i)]),'sample',sample,'更换示例题')
+    const level=(title,note)=>`<div class="level"><b>${title}</b><small>${note}</small></div>`
+    html=level('选题卡 · 查详情','核对学情、判定点和题目标签')+list([sample],'bank',compareExpanded[0])
+      +level('选题卡 · 浏览','挑题时直接看完题干和配图')+list([sample],'bank',compareExpanded[1])
+      +level('预览卡','用于章节考情中的典型题')+list([sample],'chapter')
+      +level('索引行','在整卷里定位题目，按行展开题面和答案')+indexList([sample])
+  }
+  $('#heading').innerHTML=`<div><h1>${title}</h1><small>${sub}</small></div><div class="actions end">${options}${button('basket',0,`试卷篮 <span class="count">${basket.size}</span>`,'cart','box basket','aria-haspopup="dialog"')}</div>`
+  $('#canvas').innerHTML=(variant==='old'?'<p class="hint">按现有组件重排示例，供比较信息和操作位置。仅模拟主要结构。</p>':'')+html
+  if($('#all'))$('#all').indeterminate=visibleIds().some(i=>selected.has(i))&&!$('#all').checked
+}
+
+const assessment=`<section class="info">
+<p><b>建议采用 A。</b> 题库、班级组卷和训练草稿共用选题卡。看例题时用预览卡，在整卷里找题用索引行。要查判定点时，展开当前选题卡。</p>
+<h3>现有题卡，按信息量从多到少归为六类</h3>
+<table><thead><tr><th>现有展示</th><th>最常见的位置与问题</th><th>建议</th></tr></thead><tbody>
+<tr><td>题库展开详情</td><td>题干下方还要查学情、判定点、标签和典型错法。长题展开后容易找不到收起入口。</td><td>选题卡展开态</td></tr>
+<tr><td>题库常规卡</td><td>按标签与按试卷共用。选入、相似题和入篮在上方，看答案要找卡底。</td><td>选题卡</td></tr>
+<tr><td>组卷和训练卡</td><td>候选题先讲匹配依据，训练草稿又有阶段、锁定和推荐理由。不同任务挤占题面的位置不同。</td><td>选题卡</td></tr>
+<tr><td>章节典型题</td><td>外层已经提供来源和操作，紧凑版内部仍会显示多类标签和学情。</td><td>预览卡</td></tr>
+<tr><td>相似题与学情举例</td><td>相似题在底部看答案和入篮。学情抽屉里先看一段题干，再展开全文。</td><td>预览卡</td></tr>
+<tr><td>题目索引</td><td>拆题目录用题号、短题干和答案提示定位。遇到公式、图表和多小问，需要能回到完整题面。</td><td>索引行</td></tr>
+</tbody></table>
+<p class="note">按阅读任务归类，包含同一张卡的两种状态。正式前端有 26 个 Vue 文件直接使用题面或答案的图文组件，题库卡本身有常规和紧凑两种模式。按试卷会省略重复来源，展开详情属于常规卡的状态。</p>
+<h3>同样的题，三种排法</h3>
+<p>在同一桌面窗口下，按标签连续排列这 4 道示例题，从第一张卡顶部量到最后一张卡底部。现版结构模拟占 1,209 像素，A 占 990，B 占 854，C 占 959。这里只对照原型，正式页面高度还会受标签、来源和配图影响。</p>
+<p><b>A　题面优先</b>　卡头右侧依次放答案、相似题和入篮。保留题型、知识点和反复卡点。考频、需关注人数移到详情，少一眼能看到的统计。</p>
+<p><b>B　卷面连读</b>　题号沿左边对齐，题目之间用细线分隔。只留主题型和图标操作，整卷读得快，筛题时需要多看一次详情。</p>
+<p><b>C　左右分栏</b>　左侧读题，右侧看学情或适合人数。比较几道候选题时更容易对齐数据，长题和带图题会多换行。</p>
+<h3>哪些地方保持原样</h3>
+<p>答案仍在宽屏弹窗里阅读，可切回题面。保留拆题整卷核对、复核浮窗、批改与学生作答对照、正式卷面和报告打印各自的阅读方式。索引行在三案中相同，原型用展开行演示定位效果。</p>
+<p class="note">题目、配图、真题标记和统计均为演示。只模拟题卡内的主要操作，不连接考试、学生记录或真实试卷篮。现版结构根据代码整理，省略筛选、编辑和部分低频操作。</p>
+</section>`
+const reader=$('#reader'),zoom=$('#zoom')
+let returnFocus=null
+reader.addEventListener('close',()=>{
+  if(returnFocus&&!returnFocus.isConnected){
+    const {act,id}=returnFocus.dataset
+    const target=document.querySelector(`button[data-act="${act}"][data-id="${id}"]`)
+    if(target)target.focus({preventScroll:true})
+  }
+  returnFocus=null
+})
+let currentPanel='',questionId=0,related=[]
+function notify(msg){
+  clearTimeout(messageTimeout)
+  $('#status').textContent=msg
+  messageTimeout=setTimeout(()=>$('#status').textContent='',1900)
+}
+function popup(panel,i=0,part='answer'){
+  currentPanel=panel
+  questionId=i
+  let title='',body='',option='',small=true
+  const q=samples[i]
+  if(panel==='read'){
+    title=q.paper+' · '+ref(i)
+    small=false
+    option=segments([['answer','答案与解析'],['stem','题面']],'part',part,'预览内容')
+    body=part==='answer'?`<div class="solution">${q.answer}</div>`:stem(i)
+  }else if(panel==='info'){
+    title='题卡现状与设计取舍'
+    body=assessment
+  }else if(panel==='basket'){
+    title=`试卷篮 · ${basket.size} 题`
+    body=basket.size?`<div class="list">${[...basket].map(j=>`<article class="card"><div class="flex"><b>${ref(j)}</b><small>${samples[j].paper}</small>${button('remove',j,'移出','','link end')}</div>${stem(j)}</article>`).join('')}</div>`:'<p class="sub">试卷篮为空。在题库或班级组卷里点篮子图标，再到这里查看。</p>'
+  }else if(panel==='similar'){
+    title='相似题 · '+ref(i)
+    related=ids.filter(j=>j!==i).slice(0,2)
+    body=list(related,'similar')
+  }else if(panel==='replace'){
+    title='替换训练题 · 第 '+(draft.indexOf(i)+1)+' 题'
+    const j=ids.find(j=>!draft.includes(j))
+    body=`<div class="flex"><h3>备选题</h3>${stamp(samples[j])}<span class="end">${button('confirmReplace',j,'用这道题替换','cycle','primary')}</span></div>${stem(j)}`
+  }
+  reader.className=small?'panel':''
+  const wasOpen=reader.open
+  reader.innerHTML=`<div class="dialoghead"><h2 id="dlgtitle">${title}</h2>${option}${button('close',i,'','close','ico end','','关闭')}</div><div class="dialogbody">${body}</div>`
+  if(!wasOpen)reader.showModal()
+  reader.scrollTop=0
+  if(panel==='read'&&wasOpen)reader.querySelector('[aria-pressed=true]')?.focus()
+}
+const answerTop=document.createElement('dialog')
+answerTop.setAttribute('aria-label','题目与答案')
+document.body.append(answerTop)
+function readMore(i,part='answer'){
+  answerTop.innerHTML=`<div class="dialoghead"><h2>${samples[i].paper} · ${ref(i)}</h2>${segments([['answer','答案与解析'],['stem','题面']],'nested',part,'切换阅读内容')}${button('close',0,'','close','ico end','','关闭')}</div><div class="dialogbody">${part==='answer'?'<div class="solution">'+samples[i].answer+'</div>':stem(i)}</div>`
+  answerTop.dataset.item=i
+  if(!answerTop.open)answerTop.showModal()
+  answerTop.querySelector('[aria-pressed=true]')?.focus()
+}
+function toggle(set,i){if(set.has(i))set.delete(i);else set.add(i)}
+function setView(v,s=scene){
+  const changedScene=scene!==s
+  if(changedScene){peek=-1;opened=-1;compareExpanded=[true,false];rows.clear()}
+  variant=v;scene=s
+  try{
+    const url=new URL(location.href)
+    url.searchParams.set('variant',v);url.searchParams.set('scene',s)
+    history.replaceState(null,'',url)
+  }catch{}
+  render()
+  $('main').scrollTo(0,0)
+}
+function move(delta){
+  const keys=Object.keys(versions)
+  setView(keys[(keys.indexOf(variant)+delta+keys.length)%keys.length])
+}
+function focusOn(act,id,scope=document){
+  const next=scope.querySelector(`button[data-act="${act}"][data-id="${id}"]`)
+  if(next){next.focus({preventScroll:true});next.scrollIntoView({block:'nearest'})}
+}
+let compareExpanded=[true,false]
+document.addEventListener('click',ev=>{
+  const el=ev.target.closest('button[data-act]')
+  if(!el||el.disabled)return
+  const act=el.dataset.act,val=el.dataset.id,i=Number(val),inside=el.closest('dialog')
+  if(act==='cycle')return move(i)
+  if(act==='scene'||act==='variant'){
+    setView(act==='variant'?val:variant,act==='scene'?val:scene)
+    return focusOn(act,val)
+  }
+  if(act==='zoom'){
+    zoom.innerHTML=`<div class="dialoghead"><h2 id="zoomtitle">第 21 题 · 题图</h2>${button('close',0,'','close','ico end','','关闭题图')}</div><div class="dialogbody">${graph}</div>`
+    return zoom.showModal()
+  }
+  if(act==='close')return inside.close()
+  if(!inside&&['answer','question','basket','info','similar','replace'].includes(act))returnFocus=el
+  if(act==='answer'||act==='question'){
+    const part=act==='question'?'stem':'answer'
+    if(inside)return readMore(i,part)
+    return popup('read',i,part)
+  }
+  if(act==='part')return popup('read',questionId,val)
+  if(act==='nested')return readMore(Number(answerTop.dataset.item),val)
+  if(['basket','info','similar','replace'].includes(act))return popup(act,i||0)
+  if(act==='mode')paper=val==='paper'
+  if(act==='sample'){sample=i;opened=-1;compareExpanded=[true,false];rows.clear()}
+  if(act==='clear')selected.clear()
+  if(act==='batch'){
+    selected.forEach(j=>basket.add(j));selected.clear()
+    notify(`试卷篮现有 ${basket.size} 题`)
+  }
+  if(act==='add'||act==='remove'){
+    toggle(basket,i)
+    if(inside){
+      const top=reader.scrollTop
+      popup(currentPanel,questionId)
+      reader.scrollTop=top
+      render()
+      if(act==='add')focusOn('add',i,reader)
+      else reader.querySelector('[data-act="close"]').focus()
+      return
+    }
+    notify(ref(i)+(basket.has(i)?' 已加入试卷篮':' 已移出试卷篮'))
+  }
+  if(act==='lock'){toggle(locked,i);notify(locked.has(i)?'已锁定，解锁后可替换':'已解锁')}
+  if(act==='confirmReplace'){
+    const at=draft.indexOf(questionId)
+    if(at!==-1&&!locked.has(questionId))draft[at]=i
+    returnFocus=null
+    reader.close()
+    render();notify('已替换训练草稿中的第 '+(at+1)+' 题')
+    return focusOn('replace',i)
+  }
+  if(act==='row')toggle(rows,i)
+  if(act==='allrows')rows=rows.size===4?new Set():new Set(ids)
+  if(act==='extra')peek=peek===i?-1:i
+  const container=el.closest('article')
+  const position=container?[...document.querySelectorAll('#canvas article')].indexOf(container):-1
+  if(act==='detail'){
+    if(scene==='compare')compareExpanded[position]=!compareExpanded[position]
+    else opened=opened===i?-1:i
+  }
+  render()
+  const target=document.querySelectorAll('#canvas article')[position]
+  focusOn(act,val,target||document)
+})
+document.addEventListener('change',ev=>{
+  const field=ev.target
+  if(field.id==='all')visibleIds().forEach(i=>field.checked?selected.add(i):selected.delete(i))
+  else if(field.hasAttribute('data-sel'))toggle(selected,Number(field.dataset.sel))
+  else return
+  const n=[...document.querySelectorAll('#canvas input')].indexOf(field)
+  render()
+  document.querySelectorAll('#canvas input')[n]?.focus({preventScroll:true})
+})
+document.addEventListener('keydown',ev=>{
+  if(ev.defaultPrevented||ev.altKey||ev.ctrlKey||ev.shiftKey||ev.metaKey||$('dialog[open]')||ev.target.closest('input,textarea,select,[contenteditable]'))return
+  if(ev.key==='ArrowLeft'||ev.key==='ArrowRight'){ev.preventDefault();move(ev.key==='ArrowRight'?1:-1)}
+})
+render()
+</script>
+</body>
+</html>

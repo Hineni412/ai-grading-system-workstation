@@ -1,0 +1,99 @@
+/* 首次绘制不依赖组件库的基础样式。用相同栅格和卡片高度保留交接位置。 */
+#workbench-entry {
+  position: fixed; inset: 0; overflow: auto; scrollbar-gutter: stable; background: #f5f6fc; color: #202440;
+  font: 14px/1.5 "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  --gutter: clamp(16px,2vw,32px);
+  padding-left: 64px;
+}
+#workbench-entry * { box-sizing: border-box; }
+#workbench-entry .rail {
+  position: absolute; top: 0; bottom: 0; left: 0; width: 64px; padding: 29px 17px;
+  border-right: 1px solid #dee3ef; background: linear-gradient(white,#f6f7fa);
+}
+#workbench-entry .rail img { width: 29px; height: 29px; }
+#workbench-entry.with-sidebar { left: 64px; padding-left: 0; }
+#workbench-entry.with-sidebar .rail { display: none; }
+#workbench-entry header {
+  display: flex; gap: 8px; align-items: center; height: 56px; background: white;
+  padding: 0 var(--gutter); box-shadow: 0 3px 6px #20244008;
+}
+#workbench-entry button {
+  font: inherit; color: #5048be; background: none; padding: 0; border: 0; cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle;
+}
+#workbench-entry button:hover { text-decoration: underline; }
+#workbench-entry header strong { font-size: 22px; white-space: nowrap; }
+#workbench-entry header span { color: #57607c; }
+#workbench-entry header button:first-of-type { margin-left: auto; }
+#workbench-entry header button { padding: 4px 21px; color: inherit; border: 1px solid #d9deed; border-radius: 8px; }
+#workbench-entry .grid {
+  display: grid; grid-template-columns: minmax(0,1.72fr) minmax(332px,1fr); gap: 12px 16px;
+  padding: 12px var(--gutter); align-items: start;
+}
+#workbench-entry section {
+  min-width: 0; border: 1px solid #dfe3ef; border-radius: 12px; background: white; padding: 12px 16px;
+}
+#workbench-entry .hero {
+  position: relative; container-type: inline-size; min-height: clamp(236px,14vw,260px);
+  display: flex; flex-direction: column; justify-content: space-between; border-color: #cdd1fc;
+  padding: 18px clamp(18px,2vw,34px) 21px;
+  background: radial-gradient(ellipse 78% 56% at 103% 116%,#8980ed47 98%,transparent 99%),
+    linear-gradient(110deg,#f5f6fc,#f3f0ff 39%,#dad9fc 94%);
+}
+#workbench-entry .title { display: flex; align-items: center; height: 34px; }
+#workbench-entry .title span { flex: none; font-size: 13px; color: #5048be; padding-right: 10px; border-right: 1px solid #656b9d55; }
+#workbench-entry .title span::before { content: "●"; margin-right: 7px; }
+#workbench-entry .title button { margin-left: 10px; font-size: 15px; font-weight: 700; color: inherit; max-width: 64%; }
+#workbench-entry .copy { width: 55%; }
+#workbench-entry h2 { margin: 0; font-size: 17px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; }
+#workbench-entry .copy h2 { font-size: clamp(21px,3.4cqw,32px); }
+#workbench-entry em { font-size: 1.46em; font-style: normal; color: #5048be; }
+#workbench-entry p { font-size: 13px; margin: 7px 0 0; color: #434471; }
+#workbench-entry .hero img { position: absolute; width: 42%; height: 78%; object-fit: contain; right: 5%; bottom: 1%; pointer-events: none; }
+#workbench-entry footer { min-height: 38px; }
+#workbench-entry footer button { font-size: 14px; height: 38px; padding: 0 16px; border-radius: 9px; }
+#workbench-entry footer button:first-child { color: white; background: #5048be; }
+#workbench-entry footer button:first-child::after { content: " →"; }
+#workbench-entry small { font-size: 13px; color: #65708b; }
+#workbench-entry .recent h2 { display: inline-block; line-height: 32px; margin-right: 8px; }
+#workbench-entry .recent > button { float: right; line-height: 32px; font-size: 13px; }
+#workbench-entry table { border-collapse: collapse; table-layout: fixed; width: 100%; margin-top: 8px; }
+#workbench-entry :is(td,th) { height: 40px; padding: 4px 8px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#workbench-entry th { color: #4c536b; background: #f5f6fc; font-size: 13px; height: 32px; font-weight: 400; }
+#workbench-entry th:nth-child(2) { width: 7em; }
+#workbench-entry th:nth-child(3) { width: 6em; }
+#workbench-entry th:nth-child(4) { width: 38%; }
+#workbench-entry th:nth-child(5) { width: 8em; }
+#workbench-entry :is(td,th):nth-child(3) { text-align: right; }
+#workbench-entry :is(td,th):last-child { text-align: center; }
+#workbench-entry td button { max-width: 100%; }
+#workbench-entry .current { background: #edefff; }
+#workbench-entry .current small { color: #5048be; margin-right: 8px; padding: 2px 6px; border: 1px solid #cbd6e6; border-radius: 6px; }
+#workbench-entry .current td:first-child button { max-width: calc(100% - 50px); font-weight: 700; }
+#workbench-entry .side { grid-area: 1/2/3/3; }
+#workbench-entry .side strong { color: #57607c; line-height: 32px; }
+#workbench-entry .side h2 { margin: 8px 0 4px; font-size: 22px; }
+#workbench-entry .side small { display: block; margin-bottom: 8px; }
+#workbench-entry .side div { display: flex; align-items: center; height: 40px; gap: 10px; }
+#workbench-entry .side div::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: #eceef7; }
+#workbench-entry .side .done::before { content: "✓"; font-size: 11px; text-align: center; background: #5048be; color: white; }
+#workbench-entry .side .in_progress::before { background: #5048be; box-shadow: inset 0 0 0 4px white; border: 1px solid #5048be; }
+#workbench-entry .side span { color: #616b86; font-size: 13px; margin-left: auto; }
+@media (max-width: 990px) {
+  #workbench-entry .grid { grid-template-columns: minmax(0,1fr); }
+  #workbench-entry .side { grid-area: auto; }
+}
+@media (max-width: 850px), (min-width: 991px) and (max-width: 1210px) {
+  #workbench-entry :is(th:nth-child(2),td:nth-child(2)) { display: none; }
+  #workbench-entry th:nth-child(5) { width: 5em; }
+}
+@media (max-width: 700px) {
+  #workbench-entry { padding-left: 0; }
+  #workbench-entry :is(.rail, header span, .hero img, th:nth-child(3), td:nth-child(3)) { display: none; }
+  #workbench-entry .copy { width: auto; }
+  #workbench-entry header button { padding-inline: 6px; }
+}
+@media (max-width: 420px) {
+  #workbench-entry .current small { display: none; }
+  #workbench-entry .current td:first-child button { max-width: 100%; }
+}

@@ -1,3 +1,13 @@
+/* 原卷批注的屏幕配色，保留报告和打印共用的细框与虚线。 */
+@media screen {
+  .grading-note { --mark-ink: var(--color-danger-ink); }
+  .grading-note[data-tone="warning"] { --mark-ink: var(--color-warning-mark); }
+  .grading-note[data-tone="warning"] > strong {
+    color: var(--color-warning);
+    background: var(--color-warning-subtle);
+  }
+}
+
 /* 复核保留原有分栏宽度、虚拟列表和原卷比例。 */
 :root .app-shell .review-page {
   --proof-ink: var(--color-ai);
@@ -37,7 +47,7 @@
   & .review-scoring-inspector__header {background:var(--proof-head);color:var(--proof-ink)}
   & .review-scoring-inspector__footer {box-shadow:var(--yz-footer-shadow)}
   & .review-rubric-point {border-color:var(--proof-line);border-radius:var(--radius-control)}
-  & .review-rubric-point:focus-within {box-shadow:inset 3px 0 var(--color-accent);background:var(--proof-mist)}
+  & .review-rubric-point:focus-within {border-color:var(--yz-edge);background:var(--proof-mist)}
   & .review-quick-score__total {color:var(--color-teacher);font-variant-numeric:tabular-nums}
   & .smp-tag {box-shadow:0 1px 3px #20243d16}
 }

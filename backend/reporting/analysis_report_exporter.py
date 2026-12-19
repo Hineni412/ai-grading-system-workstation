@@ -24,7 +24,7 @@ from typing import Any
 from PIL import Image
 
 from backend.reporting.analysis_report_prompts import (
-    PERSONAL_RESPONSE_FORMAT,
+    personal_request,
     PERSONAL_STUDENT_ALIAS,
     PERSONAL_SYSTEM_PROMPT,
     personal_output_token_limit,
@@ -44,6 +44,7 @@ from backend.repositories.access import (
     GradingRepositoryAccess,
     as_grading_repositories,
 )
+from backend.students.cause_review import pending_review, review_from_work, with_review
 from backend.repositories.grading_database import open_grading_repositories
 from backend.review.service import REVIEW_CONFIRMED_REASON
 from backend.session_analysis import (
@@ -2763,6 +2764,14 @@ def local_error_state(index):
                               for qid, students in index.items()}}
 
 
+def _optional_review(uid, entries):
+    try:
+        return review_from_work(uid, entries)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("personal cross-exam evidence unavailable (%s)", type(exc).__name__)
+        return None
+
+
 def _load_personal_error_histories(
     repositories: GradingRepositoryAccess, histories: dict[int, list[dict[str, Any]]],
     data: SessionAnalysisData, reports_dir: Path | None, data_root: Path | None,
@@ -2802,10 +2811,32 @@ def _load_personal_error_histories(
                     entries.append(evidence)
         single = profile(uid, [exam], previous=prior)
         result[uid] = {"patterns": patterns, "work": work.get(uid, {}),
+                       "review": _optional_review(uid, work.get(uid, {})),
                        "db": repositories, "root": data_root, "portrait": {
             "semester": profile(uid, [*prior, exam]) if prior else single, "current": single,
         }}
     return result
+
+
+def pending_report_reviews(repositories, data, reports_dir, ids):
+    """预估和补缺使用与报告相同的场次边界、最终分和逐步证据。整批每场只投影一次。"""
+    from backend.reporting.personal_learning import read_semester
+
+    try:
+        root = infer_data_root(repositories.db_path)
+        if not ids or not root or data.session_kind == "zhixue_import":
+            return {}
+        histories = _load_student_histories(repositories, data, root, student_ids=ids)
+        candidates = {uid for uid in ids if any(row["session_id"] != data.session_id and row.get("score") is not None
+                                                for row in histories.get(uid, ()))}
+        if not candidates:
+            return {}
+        work = read_semester(repositories, data, reports_dir, root, histories, candidates)
+        return {uid: review for uid, entries in work.items()
+                if pending_review(root, review := _optional_review(uid, entries))}
+    except Exception as exc:
+        logging.getLogger(__name__).warning("personal cross-exam estimate unavailable (%s)", type(exc).__name__)
+        return {}
 
 
 def _render_personal_html(
@@ -3312,6 +3343,15 @@ document.getElementById("report-details-loading").textContent='正在读取学�
     )
 
     # ---- 第3屏：本学期长期薄弱点 ----
+    from backend.reporting.parent_view import recurring_card
+    try:
+        card_recurring, shown = recurring_card(error_history)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("personal cross-exam card unavailable (%s)", type(exc).__name__)
+        card_recurring, shown = "", set()
+    if shown and student_key_steps:
+        student_key_steps = {**student_key_steps, "repeated": [
+            step for step in student_key_steps.get("repeated", ()) if step.get("key") not in shown]}
     portrait_view = None
     try:
         portrait_view = build_portrait_view(data, student, history)
@@ -3365,6 +3405,7 @@ document.addEventListener('click', function(event) {
 </div>
 {released_note}
 {card_portrait}
+{card_recurring}
 {card_weakness}
 {card_bottlenecks}
 {card_f}
@@ -3489,21 +3530,53 @@ class AnalysisReportGenerator:
         *,
         prompt: str,
         max_output_tokens: int,
+        review=None,
+        cancel_check=None,
     ) -> dict[str, Any] | None:
-        """恰好调用 1 次模型；写回 PersonalReportStore 由调用方在主线程完成。"""
+        """分析和正文共用一次请求。只在本地校验，不追加模型修复调用。"""
         client = self._client()
         if client is None:
             return None
+
+        sent = False
+        narrative = None
+
+        def request(pending):
+            nonlocal sent, narrative
+            if not prompt and pending is None:
+                return {}
+            if cancel_check:
+                cancel_check()
+            text, response_format = personal_request(prompt, pending)
+            send = getattr(client, "json_from_text_once", None) or client.json_from_text
+            sent = True
+            narrative = send(text, extra_kwargs={"max_output_tokens": max_output_tokens}, response_format=response_format)
+            return narrative
+
         try:
-            options = {"max_output_tokens": max_output_tokens}
-            narrative = client.json_from_text(prompt, extra_kwargs=options, response_format=PERSONAL_RESPONSE_FORMAT)
+            try:
+                narrative = with_review(self.data_root, review, request, cancel_check)
+            except Exception as exc:
+                if cancel_check:
+                    cancel_check()
+                if not prompt or review is None or (sent and narrative is None):
+                    raise
+                logging.getLogger(__name__).warning("personal cross-exam analysis unavailable (%s)", type(exc).__name__)
+                # 发送前锁或准备失败，只发正文。发送后核验、写缓存失败，直接保留同一次返回的正文。
+                if not sent:
+                    request(None)
         except Exception as exc:
+            if cancel_check:
+                cancel_check()
             logging.getLogger(__name__).warning(
                 "optional operation unavailable: _narrative (%s)", type(exc).__name__,
             )
             # 超时或返回不符合报告结构时，交给报告流程处理本次失败。
             return None
-        return narrative if isinstance(narrative, dict) else None
+        if isinstance(narrative, dict):
+            # 未经核验的观察、匿名引用编号和笔迹不进入保存正文。
+            return {key: value for key, value in narrative.items() if key != "groups"}
+        return None
 
     def _export_saved_personal(self, data, *, student_ids=None, html_only=False,
                                progress_callback=None, cancel_check=None) -> Path:
@@ -3667,7 +3740,6 @@ class AnalysisReportGenerator:
             not regenerate_existing and isinstance(previous_by_student.get(student.student_id, {}).get("narrative"), dict)
             for _group, student in scoped_students
         )
-        client = None if all_cached else self._client()
         # 同教学学期历次成绩每次导出只读取一轮，渲染时按学生取用。
         histories = _load_student_histories(
             self.repositories, session_data, self.data_root
@@ -3698,6 +3770,11 @@ class AnalysisReportGenerator:
             }
         else:
             error_maps = {}
+        pending_reviews = {
+            uid: history["review"] for uid, history in history_error_index.items()
+            if personal_store is not None and pending_review(self.data_root, history.get("review"))
+        }
+        client = self._client() if not all_cached or pending_reviews else None
         execution = getattr(getattr(client, "config_gateway", None), "execution_snapshot", None)
         # 并发数跟随 AI 服务设置页的并发配置（自动=20、自定义=N、保守=1）；
         # 网关仍按实际限速节流。
@@ -3710,15 +3787,19 @@ class AnalysisReportGenerator:
                 data_root=self.data_root, paper_context=paper_context,
             )
             cached = None if regenerate_existing else previous_by_student.get(student.student_id, {}).get("narrative")
+            review = pending_reviews.get(student.student_id)
+            prompt = ""
             if cached is None:
                 payload = build_personal_payload(
                     data, student,
                     class_comparison=class_comparisons[student.class_name],
                     error_map=error_maps.get(student.student_id),
                 )
+                prompt = build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload)
+            if prompt or review is not None:
                 future = executor.submit(
                     self._narrative,
-                    prompt=build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
+                    prompt=prompt, review=review, cancel_check=cancel_check,
                     max_output_tokens=personal_output_token_limit(),
                 )
             else:
@@ -3732,7 +3813,7 @@ class AnalysisReportGenerator:
                 filename = filename.replace(".html", f"_{student.student_id}.html")
             used_names.add(filename)
             report_path = staging_subdir / filename
-            return future, (data, student, shots, report_path, cached is not None)
+            return future, (data, student, shots, report_path, cached is not None, review is not None)
 
         students = iter(scoped_students)
         processed = 0
@@ -3754,7 +3835,7 @@ class AnalysisReportGenerator:
                     break
                 completed, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in completed:
-                    data, student, shots, report_path, from_store = pending.pop(future)
+                    data, student, shots, report_path, from_store, reviewing = pending.pop(future)
                     history_index = history_error_index.get(student.student_id)
                     error_history = history_index or None
                     narrative = future.result()
@@ -3770,11 +3851,11 @@ class AnalysisReportGenerator:
                                 student_name=student.student_name, student_code=student.student_code,
                                 class_name=student.class_name, reason=str(error)))
                             narrative = None
-                    attempt_failed = narrative is None and not from_store
+                    attempt_failed = narrative is None and (not from_store or reviewing)
                     stored_entry = previous_by_student.get(student.student_id)
                     if cancel_check is not None:
                         cancel_check()
-                    if attempt_failed:
+                    if attempt_failed or from_store:
                         narrative = (stored_entry or {}).get("narrative")
                     if isinstance(narrative, dict):
                         narrative = personal_report_narrative(narrative)
@@ -3801,7 +3882,7 @@ class AnalysisReportGenerator:
                             narrative = (stored_entry or {}).get("narrative")
                             if isinstance(narrative, dict):
                                 narrative = personal_report_narrative(narrative)
-                    outcome = "failed" if attempt_failed else ("skipped" if from_store else "generated")
+                    outcome = "failed" if attempt_failed else ("skipped" if from_store and not reviewing else "generated")
                     self.last_personal_summary[outcome] += 1
                     from backend.files.session_originals import originals_state
                     try:
@@ -3938,9 +4019,12 @@ def build_analysis_preflight(
                 saved_ids.add(sid)
             elif entry.get("read_error"):
                 blocked_ids.add(sid)
-    cache_hits = sum(sid in saved_ids for sid in eligible)
+    reviews = pending_report_reviews(repositories, data, reports_dir, set(eligible) - blocked_ids)
+    review_only = saved_ids.intersection(reviews)
+    cache_hits = len(saved_ids - review_only)
     pending = [sid for sid in eligible if sid not in saved_ids and sid not in blocked_ids]
-    estimated_tokens = 0
+    estimated_tokens = sum(estimate_prompt_tokens(reviews[uid].prompt) + personal_output_token_limit()
+                           for uid in review_only)
     if pending:
         from backend.class_analysis import ClassAnalysisStateStore, _index_saved_error_records, student_error_map
 
@@ -3959,7 +4043,9 @@ def build_analysis_preflight(
                     class_comparison=comparison,
                     error_map=student_error_map(error_state, student, None, group, _prepared=error_index),
                 )
-                estimated_tokens += estimate_prompt_tokens(build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload)) + max_tokens
+                prompt, _ = personal_request(build_report_prompt(PERSONAL_SYSTEM_PROMPT, payload),
+                                             reviews.get(student.student_id))
+                estimated_tokens += estimate_prompt_tokens(prompt) + max_tokens
 
     # 独立导出个人报告不会发起单题总结。
     cause_call_count = 0
@@ -3972,7 +4058,7 @@ def build_analysis_preflight(
         "configured": configured,
         "service_name": service_name if configured else None,
         "model_name": model_name if configured else None,
-        "call_count": len(pending),
+        "call_count": len(pending) + len(review_only),
         "estimated_total_tokens": estimated_tokens,
         "cache_hits": cache_hits,
         "cause_call_count": cause_call_count,

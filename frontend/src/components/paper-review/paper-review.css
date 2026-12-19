@@ -139,7 +139,12 @@
 .paper-review .pr-quad.free { color:var(--color-text-secondary); background:var(--color-bg-subtle); }
 .paper-review .pr-quad.suspect { color:var(--color-danger); background:var(--color-danger-subtle); }
 .paper-review .pr-red-dot { display:inline-block; width:6px; height:6px; background:var(--color-danger); border-radius:50%; vertical-align:middle; }
-.paper-review .pr-item-detail { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:20px; padding:8px; background:var(--color-bg-subtle); line-height:1.6; }
+.paper-review .pr-item-detail { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); gap:var(--space-4); line-height:1.6; }
+.paper-review .pr-item-detail .question-heading { margin-bottom: var(--space-2); }
+.paper-review .pr-item-detail .question-number { margin: 0; font-size: var(--font-size-question); }
+@media (min-width:801px) {
+  .pr-item-detail .pr-detail-errors { border-inline-start: 1px solid var(--color-border-default); padding-inline-start: var(--space-4); }
+}
 .paper-review .pr-err-cell { max-width:300px; }
 .paper-review .pr-err-text { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .paper-review .pr-item-detail ol { padding-left:20px; }
@@ -160,9 +165,9 @@
 .paper-review .pr-type-tile { display:flex; align-items:center; flex-wrap:wrap; column-gap:8px; row-gap:2px; border-radius:6px; border:1px solid var(--pr-border); padding:4px 8px; max-width:100%; min-width:0; }
 .paper-review .pr-type-tile.selected { background:var(--color-accent-subtle); border-color:var(--color-accent); }
 .paper-review .pr-type-tile.secondary { background:linear-gradient(90deg,var(--color-accent-subtle) 55%,var(--color-bg-surface) 55%); border-color:var(--color-accent); }
-.paper-review .pr-type-tile.replace { border-color:var(--color-warning); }
+.paper-review .pr-type-tile.replace { border-color:var(--color-warning-line); }
 .paper-review .pr-type-tile.muted { background:var(--color-bg-subtle); }
-.paper-review .pr-type-tile.swappable { background:var(--color-warning-subtle); border-color:var(--color-warning); color:var(--color-warning); }
+.paper-review .pr-type-tile.swappable { background:var(--color-warning-subtle); border-color:var(--color-warning-line); color:var(--color-warning); }
 .paper-review .pr-type-tile.unfit { border-style:dashed; border-color:var(--color-border-strong); color:var(--color-text-muted); }
 .paper-review .pr-type-title { border:0; background:none; text-align:left; font-size:var(--font-size-dense); color:inherit; min-height:24px; min-width:0; }
 .paper-review .pr-type-title:disabled { opacity:1; }

@@ -17,6 +17,8 @@ from backend.class_analysis import ClassAnalysisStateStore
 from backend.error_causes import BLANK, UNKNOWN, clean_cause_text
 from backend.session_analysis import SessionAnalysisData, StudentReportData, question_bank_db_path, student_cell_status
 from backend.step_trace import trace_outcomes
+from backend.students.recurring_causes import History
+from backend.config_generation.score_policy import SOLUTION_TYPES
 from question_bank.question_types import is_type_key
 
 _log = logging.getLogger(__name__)
@@ -29,6 +31,7 @@ class ExamWork:
     items: dict
     events: list
     supporting: dict
+    evidence: History | None = None
 
 
 def read_semester(db, data, reports_dir, root, histories, ids, *, sources=None):
@@ -63,7 +66,23 @@ def read_semester(db, data, reports_dir, root, histories, ids, *, sources=None):
                     personal = replace(source, students=[student], skipped=[], attendance_by_class={})
                     work[student.student_id][sid] = ExamWork(personal, student, {}, [], {})
             items = {}
-            paper = collect(db, bank, store, source, members, rows[sid], report_items=items)
+            solutions = {q.question_id for q in source.questions if q.question_type in SOLUTION_TYPES}
+            evidence = {uid: History(uid) for uid in members}
+
+            def record(student, question, item, steps, raw):
+                uid = student.student_id
+                if question.question_id not in solutions or uid not in evidence:
+                    return
+                try:
+                    evidence[uid].record(student, question, item, steps, raw)
+                except Exception as exc:
+                    # 丢弃该生这场不完整的跨场材料，保留本场原有统计及其他学生的诊断。
+                    evidence.pop(uid)
+                    _log.warning("personal cross-exam record unavailable (%s)", type(exc).__name__)
+
+            paper = collect(db, bank, store, source, members, rows[sid], report_items=items, on_record=record)
+            for uid in paper.members:
+                work[uid][sid].evidence = evidence.get(uid)
             for (uid, q), item in items.items():
                 work[uid][sid].items[q] = item
             for event in paper.events:

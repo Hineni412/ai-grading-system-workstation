@@ -3,7 +3,6 @@
   --yz-mist: color-mix(in srgb, var(--color-accent-subtle) 55%, var(--color-bg-surface));
   --yz-wash: linear-gradient(102deg, var(--yz-mist), var(--color-bg-surface) 86%);
   --yz-edge: color-mix(in srgb, var(--color-accent) 30%, var(--color-bg-surface));
-  --yz-rail: inset 3px 0 var(--color-accent);
   --yz-panel: 0 1px 2px rgb(38 40 84 / 3%), 0 3px 9px rgb(38 40 84 / 3%);
   --yz-head: color-mix(in srgb, var(--color-text-primary) 76%, var(--color-accent));
   --yz-focus: 0 0 0 3px color-mix(in srgb, var(--color-accent) 14%, transparent);
@@ -12,3 +11,40 @@
   --yz-rule: var(--color-border-subtle);
   --yz-ok: var(--color-teacher);
 }
+
+/* 单选行和列头始终预留相同的位置。表格在首格画线，保留冻结列的 sticky 定位。 */
+:root :is(.app-choice-mark:not(tr), tr.app-choice-mark > :first-child, .app-choice-heading) {
+  padding-inline-start: var(--space-5);
+}
+.app-choice-mark:not(tr), :where(tr.app-choice-mark) > :first-child {
+  position: relative;
+}
+:root .app-choice-mark:is([aria-pressed="true"], [aria-selected="true"], [aria-current="true"],
+  [aria-current="location"], .is-current, .is-active, .selected) {
+  background-color: var(--color-bg-selected);
+
+  &:not(tr)::before, &:is(tr) > :first-child::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: var(--space-2);
+    inset-block: var(--space-2);
+    width: 3px;
+    background: var(--color-accent);
+    pointer-events: none;
+  }
+}
+
+/* 相邻学生的浅底之间留一条白缝，整格都能点。 */
+:root .app-student-option {
+  border: var(--border-width) solid transparent;
+  border-radius: var(--radius-control);
+  padding-inline: calc(var(--space-2) - var(--border-width));
+  background-clip: padding-box;
+}
+.app-student-option:hover { background-color: var(--yz-mist); }
+.app-student-option.is-selected { background-color: var(--color-bg-selected); }
+.app-student-option .t-checkbox__input {
+  margin-block-start: 0;
+  border-radius: calc(var(--radius-control) / 2);
+}
+.app-student-option:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: -2px; }

@@ -61,6 +61,12 @@ const routes: RouteRecordRaw[] = [
     },
   },
   {
+    path: '/question-generation',
+    name: 'question-generation',
+    component: () => import('../views/QuestionGenerationView.vue'),
+    meta: { title: 'AI 生题', description: '数学变式白板', breadcrumb: '题库 / AI 生题', curriculumScope: false },
+  },
+  {
     path: questionBankRouteDefinition.path,
     name: questionBankRouteDefinition.id,
     component: () => import('../views/QuestionBankView.vue'),

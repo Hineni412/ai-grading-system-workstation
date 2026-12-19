@@ -2,7 +2,10 @@
 import re
 from collections import Counter, defaultdict
 
-from backend.error_causes import ambiguous_transposition, mechanism_of
+from backend.action_repeats import (
+    aspect_parent, confirmed_mechanism, describe_action, repeat_key, summarize, verified_aspects,
+)
+from backend.error_causes import BLANK, UNKNOWN, ambiguous_transposition, mechanism_of
 from question_bank.taxonomy.key_step_prerequisites import describe, prerequisites
 
 STATES = ("independent", "met", "carried", "blank", "uncertain")
@@ -64,9 +67,22 @@ def _displaced(key, checks):
     return key in METHODS and key not in checks and bool(METHODS.intersection(checks))
 
 
+def _partial(step):
+    return {aspect_parent(k) for k in verified_aspects(step)}
+
+
+def confirmed_errors(step):
+    """可独立计次的原始动作。标签、待核状态和仅有错答都不能补证。"""
+    if (step.get("state") != "independent" or step.get("process_unconfirmed") or step.get("carried_error_from")
+            or step.get("learning_impact") == "unknown"
+            or (step.get("mechanism") and not confirmed_mechanism(step["mechanism"]))):
+        return set()
+    return {key for key, state in _checks(step).items() if state == "independent"}
+
+
 def verified_actions(step):
     """Only actions evidenced on this scoring step. Never expand a prerequisite."""
-    if step.get("process_unconfirmed") or step.get("state") not in ("met", "independent"):
+    if step.get("process_unconfirmed") or step.get("carried_error_from") or step.get("state") not in ("met", "independent"):
         return {}
     checks = _checks(step)
     actions = {key: state for key, state in checks.items()
@@ -75,25 +91,45 @@ def verified_actions(step):
         for key in _process_skills(step):
             if key not in checks:
                 actions[key] = "independent"
-    if step.get("explicit_step") and len(step.get("key_steps", ())) == 1:
+    if (step.get("explicit_step") and len(step.get("key_steps", ())) == 1
+            and "independent" not in verified_aspects(step).values()):
         key = step["key_steps"][0]["key"]
         # A local execution error cannot also prove failure of its broader goal.
-        if (key not in checks and not _displaced(key, checks) and (key not in PROCESS_ERRORS or step.get("teacher_step")) and
+        if (key not in checks and key not in _partial(step) and not _displaced(key, checks)
+                and (key not in PROCESS_ERRORS or step.get("teacher_step")) and
                 (step["state"] == "met" or
                  (step.get("learning_impact") != "local" and "independent" not in actions.values()))):
             actions[key] = step["state"]
     return actions
 
 
+def record_pattern(step, ink):
+    """只把已核对的错法名称传给卡点链路，不把学生笔迹、评语写进学期缓存。"""
+    if step.get("state") != "independent" or step.get("teacher_step") or step.get("process_unconfirmed"):
+        return
+    kind = mechanism_of(step.get("mechanism"))
+    if kind in (BLANK, UNKNOWN):
+        return
+    losses = [key for key, state in verified_actions(step).items() if state == "independent"]
+    if len(losses) == 1 and "independent" not in verified_aspects(step).values():
+        from backend.cause_evidence import _example
+        pattern = _example(step, losses[0], kind, ink if isinstance(ink, str) else "")
+        if pattern:
+            step["action_pattern"] = (losses[0], pattern)
+
+
 def trace_outcomes(step):
     """Use one reading of a scored step across the graph, its sources and the portrait."""
-    state = step.get("state")
+    state = "carried" if step.get("carried_error_from") else step.get("state")
     if state not in STATES or (step.get("process_unconfirmed") and state in {"independent", "met"}):
         return
     actions = verified_actions(step)
     checks = _checks(step)
+    partial = _partial(step)
     for target in step.get("key_steps") or ():
         key = target["key"]
+        if key in partial and key not in actions:
+            continue
         if _displaced(key, checks) or checks.get(key) in {"uncertain", "carried"}:
             continue
         yield target, actions.pop(key, state)
@@ -105,28 +141,48 @@ def trace_targets(step):
     return tuple(target for target, _ in trace_outcomes(step))
 
 
+def diagnostic_outcomes(step):
+    # 细项只扩展溯源视图，不向评分目标、训练记录或掌握度写入新技能。
+    yield from trace_outcomes(step)
+    for key, state in verified_aspects(step).items():
+        if state in ("independent", "met"):
+            yield {"key": key, "name": describe_action(key)[0], "from_process": True}, state
+
+
 def observations(diagnoses, student_id):
     """按评分步骤保留来源，后续按学生或场次与小问去重。"""
     for diagnosis in diagnoses:
         for qid, item in diagnosis.students.get(int(student_id), {}).items():
-            for step in item.get("steps", ()):
-                state = step.get("state")
-                if state not in STATES:
-                    continue
+            steps = [(step, list(diagnostic_outcomes(step))) for step in item.get("steps", ())
+                     if step.get("state") in STATES]
+            # 同一问可能有多个评分步骤。目录中的先修关系不能串用另一评分步的失败动作。
+            checked = {t["key"] for _, outcomes in steps for t, result in outcomes
+                       if t.get("from_process") and result == "independent"}
+            for step, outcomes in steps:
                 sid = str(step["step_id"])
-                outcomes = list(trace_outcomes(step))
                 process = tuple((t["key"], t["name"]) for t, result in outcomes
                                 if t.get("from_process") and result == "independent")
+                action, pattern = step.get("action_pattern") or (None, "")
+                losses = ([k for k, result in verified_actions(step).items() if result == "independent"]
+                          if step["state"] == "independent" else [])
+                checked_losses = confirmed_errors(step)
+                aspects = [key for key, _ in process if aspect_parent(key)]
+                losses.extend(aspects)
+                checked_losses.update(aspects)
                 for target, outcome in outcomes:
                     key = target["key"]
-                    if key.startswith("sk_"):
+                    if key.startswith("sk_") or aspect_parent(key):
                         added = bool(target.get("from_process"))
                         links = diagnosis.supporting.get((qid, sid, key), ())
-                        if process and not added:
-                            links = (*links, *process)
+                        if checked and not added:
+                            links = tuple(link for link in links if link[0] not in checked)
+                            if len(step.get("key_steps") or ()) == 1 and len(process) == 1:
+                                links += process
+                        kind = confirmed_mechanism(step.get("mechanism")) if outcome == "independent" and len(losses) <= 1 else ""
                         yield (diagnosis.session_id, str(qid), key, target.get("name") or key, outcome,
-                               links, mechanism_of(step.get("mechanism")) if outcome == "independent" else "",
-                               added and outcome == "independent")
+                               links, kind, added and outcome == "independent", sid,
+                               pattern if key == action and kind and not step.get("process_unconfirmed") else "",
+                               losses == [key], key in checked_losses)
 
 
 def _buckets(rows, personal):
@@ -134,13 +190,13 @@ def _buckets(rows, personal):
     records = defaultdict(lambda: defaultdict(set))
     mechanisms = defaultdict(lambda: defaultdict(set))
     for student, entries in rows.items():
-        for exam, qid, key, name, state, links, mechanism, from_process in entries:
-            if not key.startswith("sk_") or state not in STATES:
+        for exam, qid, key, name, state, links, mechanism, from_process, *_ in entries:
+            if not (key.startswith("sk_") or aspect_parent(key)) or state not in STATES:
                 continue
-            names[key] = name
+            names[key] = describe_action(key)[0] if not name or name.startswith("sk_") else name
             for parent, label in links:
                 supports[key].add(parent)
-                names.setdefault(parent, label)
+                names.setdefault(parent, describe_action(parent)[0] if not label or label.startswith("sk_") else label)
             unit = (exam, qid) if personal else student
             records[key][state].add(unit)
             if from_process:
@@ -164,9 +220,48 @@ def _color(fails, observed, shared, root_fails, personal, root, volume):
     return "hot" if frequent and (root or overlap) else "warn"
 
 
+def _loss_sources(rows, current_exam):
+    """只连接本人的同场、同问、同一评分步骤记录的失败动作。先修目录不提供证据。"""
+    sources = defaultdict(list)
+    for student, entries in rows.items():
+        # 旧学期缓存的第 11 项只表示动作唯一，不能当作第 12 项的独立操作证据。
+        counts = summarize((e[0], e[1], repeat_key(e[2], e[6], len(e) > 11 and e[11]),
+                            e[4], e[6], len(e) > 11 and e[11])
+                           for e in entries if len(e) >= 10 and e[8]
+                           and (e[4] == "met" or (len(e) > 11 and e[11])
+                                or (e[10] if len(e) > 10 else e[7] or e[9])))
+        process = defaultdict(dict)
+        for exam, qid, key, _, state, _, mechanism, added, *detail in entries:
+            if added and state == "independent" and len(detail) >= 2 and detail[0]:
+                process[exam, qid, detail[0], mechanism][key] = detail[1]
+        seen = set()
+        for exam, qid, root, _, state, links, mechanism, added, *detail in entries:
+            if state != "independent" or (current_exam is not None and exam != current_exam):
+                continue
+            sid, pattern = detail[:2] if len(detail) >= 2 else ("", "")
+            actions = process.get((exam, qid, sid, mechanism), {})
+            matched = [k for k, _ in links if not added and k != root and k in actions]
+            for key in matched or [root]:
+                if (exam, qid, root, key) in seen:
+                    continue
+                seen.add((exam, qid, root, key))
+                name = actions.get(key, pattern)
+                confirmed = key in actions or (key == root and len(detail) > 3 and detail[3])
+                total = counts.get(repeat_key(key, mechanism, confirmed))
+                valid = sid and total and total["items"].get((exam, qid)) == confirmed_mechanism(mechanism)
+                sources[root].append({
+                    "student_id": str(student), "session_id": exam, "question_id": str(qid),
+                    "key": key, "mechanism": confirmed_mechanism(mechanism),
+                    "pattern": name if valid else "", "repeated": bool(valid and total["exams"] > 1),
+                })
+    return sources
+
+
+
 def trace(rows, student_names=None, *, personal=False, current_exam=None):
     """班级按学生去重，个人按场次和小问去重。本场视角仅替换根节点的口径。"""
     names, supports, records, mechanisms = _buckets(rows, personal)
+    sources = _loss_sources(rows, current_exam)
     root_records = records
     if current_exam is not None:
         selected = {student: [row for row in items if row[0] == current_exam]
@@ -182,20 +277,20 @@ def trace(rows, student_names=None, *, personal=False, current_exam=None):
                 failures[key][student].add((exam, qid))
 
     def stats(key):
-        default, volume, chapter = describe(key)
+        default, volume, chapter = describe_action(key)
         counts = records[key]
         lost = counts["independent"]
         seen = lost | counts["met"]
         repeated = [] if personal else sorted((
             {"student_id": student, "student_name": (student_names or {}).get(student, student),
              "fails": len(items)}
-            for student, items in failures[key].items() if len(items) >= 2
+            for student, items in failures[key].items() if len({exam for exam, _ in items}) >= 2
         ), key=lambda item: (-item["fails"], item["student_name"], item["student_id"]))
         return {
             "key": key, "name": names.get(key, default), "chapter": chapter, "volume": volume,
-            "parents": list(prerequisites(key, supports[key], name=names.get(key, ""))),
+            "parents": list(prerequisites(aspect_parent(key) or key, supports[key], name=names.get(key, ""))),
             "independent": len(lost), "met": len(counts["met"] - lost), "observed": len(seen),
-            "process_count": len(counts["process"]),
+            "process_count": len(counts["process"]), "causes": sources.get(key, []),
             "carried": len(counts["carried"] - lost), "blank": len(counts["blank"] - seen),
             "uncertain": len(counts["uncertain"] - lost),
             "mechanisms": dict(Counter({m: len(ids) for m, ids in mechanisms[key].items()}).most_common()),
@@ -222,7 +317,8 @@ def trace(rows, student_names=None, *, personal=False, current_exam=None):
             observed = len(failed | counts["met"]) if key == root else node["observed"]
             shared = len(failed & lost)
             path[key] = {"shared": shared, "tone": _color(
-                len(failed), observed, shared, len(lost), personal, key == root, node["volume"])}
+                len({exam for exam, _ in failed}) if personal else len(failed),
+                observed, shared, len(lost), personal, key == root, node["volume"])}
     return {"nodes": nodes, "paths": paths}
 
 

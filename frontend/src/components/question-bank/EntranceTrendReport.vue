@@ -157,7 +157,7 @@ watch(() => report.value?.id, closeEvidence)
     <AppDialog :open="confirmOpen" title="确认生成中考趋势分析" :dismissible="!submitting" @update:open="confirmOpen = $event">
       <div v-if="preview" class="trend-confirm">
         <p>将分析 {{ preview.years.join('、') }} 年参照卷，共 <strong>{{ preview.question_count }} 道题</strong>。生成所有学期的教学建议，保存后切换学期无需再次生成。</p>
-        <dl><dt>内容生成模型</dt><dd>{{ preview.model }}</dd><dt>输入规模</dt><dd>约 {{ preview.input_chars.toLocaleString() }} 字符</dd><dt>本次请求上限</dt><dd>1 次 · 输出最多 {{ preview.output_token_limit.toLocaleString() }} 个 token（模型计量单位）</dd></dl>
+        <dl><dt>通用模型</dt><dd>{{ preview.model }}</dd><dt>输入规模</dt><dd>约 {{ preview.input_chars.toLocaleString() }} 字符</dd><dt>本次请求上限</dt><dd>1 次 · 输出最多 {{ preview.output_token_limit.toLocaleString() }} 个 token（模型计量单位）</dd></dl>
         <p>{{ preview.image_scope }}</p><p v-if="preview.missing_knowledge || preview.missing_evidence">本次 {{ preview.question_count }} 道题中，{{ preview.missing_knowledge }} 道缺直接知识关联，{{ preview.missing_evidence }} 道缺解题证据。报告会注明资料边界。</p><p>仅发送题库试题资料，不包含学生身份与作答。</p><p>{{ preview.cost_note }}</p><p class="trend-note">失败或返回依据不足时，保留已有报告，不自动追加请求。新报告通过核对后替换当前显示；原请求资料仍保留在本机。</p>
       </div>
       <template #footer><AppButton :disabled="submitting" @click="confirmOpen = false">暂不生成</AppButton><AppButton variant="primary" :loading="submitting" @click="submit()">确认调用模型</AppButton></template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 
 import { useAssemblyStore } from '../../stores/assembly'
 import { defaultPaperRules } from '../../api/assembly'
@@ -14,14 +14,13 @@ import { basketSummary, type BasketSummary } from '../../composables/workspace-d
 import '../../styles/question-assembly.css'
 
 const props = defineProps<{ open: boolean; context: 'class' | 'bank'; covered?: number; total?: number }>()
-const emit = defineEmits<{ 'update:open': [open: boolean]; replace: [id: number]; proceed: [] }>()
+const emit = defineEmits<{ 'update:open': [open: boolean]; replace: [id: number]; proceed: []; rules: [] }>()
 
 const assembly = useAssemblyStore()
-const router = useRouter()
 const { confirm } = useConfirm()
 
 const rules = computed(() => (
-  typeof assembly.draft.practice_rules === 'object' && assembly.draft.practice_rules
+  props.context === 'class' && typeof assembly.draft.practice_rules === 'object' && assembly.draft.practice_rules
     ? assembly.draft.practice_rules
     : null
 ))
@@ -88,7 +87,7 @@ onBeforeUnmount(() => {
 
 function openRules(): void {
   emit('update:open', false)
-  void router.push({ path: '/question-assembly', query: { mode: 'edit', rules: '1' } })
+  emit('rules')
 }
 
 function replaceQuestion(id: number): void {
@@ -103,7 +102,7 @@ function proceed(): void {
 
 async function clear(): Promise<void> {
   if (!await confirm({
-    title: `清空试卷篮中的 ${assembly.selectedQuestionCount} 道题？`,
+    title: `清空组卷篮中的 ${assembly.selectedQuestionCount} 道题？`,
     message: '题库题目仍保留。',
     confirmLabel: '清空',
     danger: true,
@@ -114,6 +113,8 @@ async function clear(): Promise<void> {
     order_ids: [],
     sections: assembly.draft.sections.map((section) => ({ ...section, question_ids: [] })),
     practice_rules: false,
+    assembly_context: null,
+    title: assembly.draft.assembly_context?.title_generated ? '' : assembly.draft.title,
   })
 }
 </script>
@@ -121,10 +122,11 @@ async function clear(): Promise<void> {
 <template>
   <Teleport v-if="visited" to="#workspace-basket">
     <div class="assembly-basket__scroll">
-      <StatePanel v-if="assembly.loadState === 'loading'" compact kind="loading" title="正在读取试卷篮…" />
-      <StatePanel v-else-if="assembly.loadState === 'error'" compact kind="error" title="试卷篮暂时无法读取" retry-label="重试" @retry="assembly.load()" />
+      <StatePanel v-if="assembly.loadState === 'loading'" compact kind="loading" title="正在读取组卷篮…" />
+      <StatePanel v-else-if="assembly.loadState === 'error'" compact kind="error" title="组卷篮暂时无法读取" retry-label="重试" @retry="assembly.load()" />
       <template v-else>
-        <FeedbackBanner v-if="assembly.message" tone="warning" :title="assembly.saveState === 'conflict' || assembly.saveState === 'error' ? '试卷篮未保存' : undefined" :description="assembly.message" />
+        <FeedbackBanner v-if="assembly.message && (context === 'class' || assembly.saveState !== 'idle')" tone="warning"
+          :title="assembly.saveState === 'conflict' || assembly.saveState === 'error' ? '组卷篮未保存' : undefined" :description="assembly.message" />
         <div v-if="assembly.selectedQuestionCount || rules" class="assembly-basket__sum">
           <p class="assembly-basket__line"><b>{{ assembly.selectedQuestionCount }}<template v-if="summary.limit"> / {{ summary.limit }}</template> 题</b><template v-if="assembly.missingQuestionIds.length"> · 可用 {{ assembly.orderedQuestions.length }} 题</template> · 约 {{ minutes }} 分钟<template v-if="context === 'class' && total"> · 覆盖失分题 {{ covered ?? 0 }}/{{ total }}</template></p>
           <p class="assembly-basket__comp">选 {{ counts.choice }} · 填 {{ counts.fill }} · 解 {{ counts.essay }}<template v-if="rules">/{{ rules.max_written_questions }}</template> · 难度 {{ difficultyText }}</p>
@@ -135,31 +137,31 @@ async function clear(): Promise<void> {
             :class="unmetRules ? 'is-warning' : 'is-ok'"
             title="查看出卷设置"
             @click="openRules"
-          >{{ unmetRules ? `有 ${unmetRules} 条未满足` : '规则全部满足 ✓' }}</button>
+          >{{ unmetRules ? `有 ${unmetRules} 条未满足` : '查看班级规则' }}</button>
         </div>
-        <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="试卷篮为空"
-          description="在题卡上点“加入试卷篮”，也可以先勾选多道题再一起加入。" />
+        <StatePanel v-if="!assembly.selectedQuestionCount" kind="empty" title="组卷篮为空"
+          description="在题卡上点“加入组卷篮”，也可以先勾选多道题再一起加入。" />
         <StatePanel v-else-if="assembly.questionsState === 'error'" compact kind="error" title="题目暂时无法读取" retry-label="重试" @retry="assembly.loadQuestions(true)" />
         <StatePanel v-else-if="assembly.questionsState === 'loading' && !assembly.orderedQuestions.length" compact kind="loading" title="正在读取题目…" />
-        <AssemblyPaperSheet v-else variant="drawer" :swap="context === 'class'" @replace="replaceQuestion" />
+        <AssemblyPaperSheet v-else :swap="context === 'class'" @replace="replaceQuestion" />
       </template>
     </div>
     <footer v-if="assembly.loadState === 'ready' || assembly.loadState === 'empty'" class="assembly-basket__foot">
       <AppButton variant="ghost" @click="emit('update:open', false)">继续选题</AppButton>
       <AppButton v-if="assembly.selectedQuestionCount" variant="ghost" class="is-danger" :disabled="assembly.saveState === 'saving'" @click="clear">清空</AppButton>
-      <AppButton variant="secondary" @click="openRules">出卷设置</AppButton>
+      <AppButton v-if="context === 'class'" variant="secondary" @click="openRules">班级出卷设置</AppButton>
       <AppButton
         v-if="context === 'class'"
         variant="primary"
         @click="proceed"
-      >整理与出卷 →</AppButton>
+      >去组卷篮排版 →</AppButton>
       <AppButton
         v-else
         variant="primary"
         :to="{ path: '/question-assembly', query: { mode: 'edit' } }"
         :as="RouterLink"
         @click="emit('update:open', false)"
-      >整理与出卷 →</AppButton>
+      >去组卷篮排版 →</AppButton>
     </footer>
   </Teleport>
 </template>

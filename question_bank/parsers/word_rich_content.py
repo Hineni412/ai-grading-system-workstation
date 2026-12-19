@@ -47,7 +47,7 @@ def map_rich_content_by_number(
         clean_title = re.sub(r'_\d{8}_\d{6}$', '', clean_title).strip()
 
     doc_title = document_title_hint([str(item.get("text") or "") for item in rich_paragraphs])
-    paragraphs = _restore_word_boundary_material([
+    paragraphs = restore_word_boundary_material([
         {**paragraph, "source_paragraph": index + 1} for index, paragraph in enumerate(rich_paragraphs)
     ])
     if not answer_document:
@@ -358,7 +358,7 @@ def _leading_floating_paths(paragraph):
     return [paths[i] for i in sorted(_floating_indexes(paragraph, paths)) if i < prefix_count]
 
 
-def _restore_word_boundary_material(paragraphs):
+def restore_word_boundary_material(paragraphs):
     """Move a preceding asset only when the next stem supplies the missing reference."""
     starts = list(rich_question_positions(paragraphs).items())
     cleaned = list(paragraphs)
@@ -415,7 +415,7 @@ def partition_ambiguous_floating_images(
     figure reference while the next question requires one. Inline option
     pictures remain attached to their original options.
     """
-    rich_paragraphs = _restore_word_boundary_material(rich_paragraphs)
+    rich_paragraphs = restore_word_boundary_material(rich_paragraphs)
     normalized: list[dict[str, object]] = []
     candidates: list[dict[str, object]] = []
     section = "question"

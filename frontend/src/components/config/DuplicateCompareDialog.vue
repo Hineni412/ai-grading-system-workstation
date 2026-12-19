@@ -141,7 +141,7 @@ function decideBankAnswer(): void {
           <p v-if="item.reason" class="dup-compare__reason">{{ item.reason }}</p>
           <div :key="question.question_id" class="dup-compare__panes">
             <section class="dup-compare__pane">
-              <header><strong>本卷 · {{ question.question_id }}</strong></header>
+              <header class="question-heading"><strong class="question-number">本卷 · {{ question.question_id }}</strong></header>
               <QuestionContentRenderer
                 :blocks="localStem?.blocks"
                 :fallback="question.question_preview"
@@ -159,7 +159,7 @@ function decideBankAnswer(): void {
                   :alt="`${question.question_id} 答案图 ${indexOf + 1}`"
                 >
               </div>
-              <QuestionAnswerPreview v-if="localAnswer?.blocks.length || question.answer_preview || answerAssets.length"
+              <QuestionAnswerPreview v-if="localAnswer?.blocks.length || question.answer_preview || answerAssets.length" caption="本卷答案"
                 label="本卷答案" :title="`本卷 · ${question.question_id}`">
                 <QuestionContentRenderer :blocks="localAnswer?.blocks" :fallback="question.answer_preview"
                   :supplemental-image-urls="localAnswer?.supplemental" empty-label="答案内容暂未识别。"
@@ -172,7 +172,7 @@ function decideBankAnswer(): void {
             </section>
 
             <section class="dup-compare__pane">
-              <header><strong>题库 · #{{ item.matched_question_id }}</strong> {{ heading }}</header>
+              <header class="question-heading"><strong class="question-number">题库 · #{{ item.matched_question_id }}</strong> <span class="question-meta">{{ heading }}</span></header>
               <StatePanel v-if="bankState === 'loading'" kind="loading" compact title="正在读取题库题目…" />
               <StatePanel v-else-if="bankState === 'failed'" kind="error" compact title="题库题目暂时无法读取"
                 retry-label="重新读取题库题目" @retry="loadBankDetail()" />
@@ -184,12 +184,12 @@ function decideBankAnswer(): void {
                   image-alt="题目配图"
                   typeset-text
                 />
-                <QuestionAnswerPreview :question="bankDetail" label="题库答案" :title="`题库 · 第 ${bankDetail.question_number || bankDetail.id} 题`" />
+                <QuestionAnswerPreview :question="bankDetail" label="题库答案" caption="题库答案" :title="`题库 · 第 ${bankDetail.question_number || bankDetail.id} 题`" />
               </template>
             </section>
           </div>
 
-          <QuestionAnswerPreview v-if="item.kind === 'answer_conflict'" label="对照两份答案" :title="`${question.question_id} · 答案对照`">
+          <QuestionAnswerPreview v-if="item.kind === 'answer_conflict'" label="对照两份答案" caption="对照两份答案" :title="`${question.question_id} · 答案对照`">
             <div class="dup-compare__answers">
               <div>
                 <strong>本卷答案</strong>

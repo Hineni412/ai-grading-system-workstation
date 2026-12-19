@@ -17,7 +17,7 @@ import { useSessionStore } from '../stores/session'
 import { useWorkbenchStore } from '../stores/workbench'
 import { useJobStore } from '../stores/jobs'
 import { examPickerKey } from '../composables/useSessionSwitch'
-import { dockPanel } from '../composables/workspace-dock'
+import { basketSummary, dockPanel } from '../composables/workspace-dock'
 
 const StudentStuckChainDialog = defineAsyncComponent(() => import('../components/students/StudentStuckChainDialog.vue'))
 const route = useRoute()
@@ -29,6 +29,12 @@ const draftStore = useReviewDraftStore()
 const configStore = useConfigWorkspaceStore()
 const curriculumScope = useCurriculumScopeStore()
 const jobs = useJobStore()
+// 首屏没有任务、试卷篮或通知时不用创建浮窗。首次启用后保留位置和焦点状态。
+const dockMounted = ref(false)
+watch(() => route.path !== '/workbench' || !!dockPanel.value || !!basketSummary.value
+  || jobs.references.size > 0, needed => {
+  if (needed) dockMounted.value = true
+}, { immediate: true })
 const SIDEBAR_PINNED_KEY = 'zhiheng.sidebar.pinned'
 const hydratingWorkspace = ref(true)
 let hydratedConfigSession: number | null = null
@@ -51,7 +57,8 @@ async function hydrateConfigWorkspace(): Promise<void> {
 }
 const navigationOpen = ref(false)
 watch(dockPanel, panel => { if (panel) navigationOpen.value = false })
-const narrowNavigation = ref(false)
+const navigationMediaQuery = window.matchMedia('(max-width: 900px)')
+const narrowNavigation = ref(navigationMediaQuery.matches)
 const paletteOpen = ref(false)
 const examPicker = ref(false)
 provide(examPickerKey, examPicker)
@@ -59,7 +66,6 @@ watch(examPicker, open => { if (open && narrowNavigation.value) navigationOpen.v
 /* 桌面默认自动收起，悬停展开不挤动正文；仅固定状态保存在浏览器。 */
 const sidebarPinned = ref(readLocalPreference(SIDEBAR_PINNED_KEY) === '1')
 const sidebarPreview = ref(false)
-let navigationMediaQuery: MediaQueryList | null = null
 const sidebarOpen = computed(() => !narrowNavigation.value || navigationOpen.value)
 const sidebarMode = computed<'expanded' | 'rail' | 'drawer'>(() => {
   if (narrowNavigation.value) return 'drawer'
@@ -103,7 +109,6 @@ watch(
 )
 
 onMounted(() => {
-  navigationMediaQuery = window.matchMedia('(max-width: 900px)')
   syncNavigationMode(navigationMediaQuery)
   navigationMediaQuery.addEventListener('change', syncNavigationMode)
   window.addEventListener('beforeunload', onBeforeUnload)
@@ -166,7 +171,7 @@ watch(
 
 watch(() => route.path, path => {
   void hydrateConfigWorkspace()
-  // 刷新配置、阅卷页后第一次返回工作台，也提前备好“看成绩”所需的页面和只读数据。
+  // 从其他入口第一次返回工作台时，准备配置和成绩页的代码。
   if (path === '/workbench' && !hydratingWorkspace.value) scheduleWarmup(router, true)
 })
 
@@ -183,7 +188,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
-  navigationMediaQuery?.removeEventListener('change', syncNavigationMode)
+  navigationMediaQuery.removeEventListener('change', syncNavigationMode)
   window.removeEventListener('beforeunload', onBeforeUnload)
 })
 </script>
@@ -191,7 +196,12 @@ onBeforeUnmount(() => {
 <template>
   <div
     class="app-shell"
-    :class="[`app-shell--${sidebarMode}`, { 'app-shell--peek': !narrowNavigation && !sidebarPinned && sidebarPreview, 'is-navigation-open': navigationOpen, 'app-shell--question-workspace': questionWorkspace }]"
+    :class="[`app-shell--${sidebarMode}`, {
+      'app-shell--peek': !narrowNavigation && !sidebarPinned && sidebarPreview,
+      'is-navigation-open': navigationOpen,
+      'app-shell--question-workspace': questionWorkspace,
+      'app-shell--workbench': route.path === '/workbench',
+    }]"
     data-testid="app-shell"
   >
     <a class="app-topbar__skip-link" href="#main-workspace">跳到主要工作区</a>
@@ -206,14 +216,15 @@ onBeforeUnmount(() => {
       @open-palette="paletteOpen = true"
     />
     <AppTopbar
+      v-if="narrowNavigation"
       :navigation-open="navigationOpen"
       @toggle-navigation="navigationOpen = !navigationOpen"
     />
-    <TaskCenterDock />
+    <TaskCenterDock v-if="dockMounted" />
     <main id="main-workspace" class="main-workspace" tabindex="-1">
       <p v-if="!route.matched.length && sessionStore.loadState === 'loading'" class="workspace-startup" role="status">正在读取工作台…</p>
       <RouterView v-slot="{ Component }">
-        <Transition name="page" :css="!['/workbench', '/results', '/grading'].includes(route.path)">
+        <Transition name="page" :css="!['/workbench', '/sessions', '/results', '/grading'].includes(route.path)">
           <component
             :is="Component"
             v-if="Component"

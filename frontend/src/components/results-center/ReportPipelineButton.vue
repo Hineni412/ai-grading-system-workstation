@@ -232,7 +232,7 @@ defineExpose({ openDialog })
           role="alert"
           data-testid="pipeline-not-configured"
         >
-          未配置内容生成模型，请在“设置 → AI 与数据”中绑定。
+          未配置通用模型，请在“设置 → AI 与数据”中绑定。
         </p>
         <p v-if="noModelNeeded" class="excel-settings-dialog__explanation" data-testid="pipeline-no-model-needed">
           本场只按作答选项整理选择题错因，不调用模型；导入的考试不生成个人报告。
@@ -254,14 +254,14 @@ defineExpose({ openDialog })
           <section aria-live="polite">
             <template v-if="selectedScope === 'causes'">
               <h3>单题讲评</h3>
-              <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '每道有独立失分证据的解答题调用一次。选择、填空和跨考统计均在本地完成。' }}</p>
+              <p>{{ importSession ? '按作答选项整理已关联题库的选择题错因。' : '每道有独立失分证据的解答题调用一次。选择、填空和标准动作统计在本地完成。' }}</p>
               <p v-if="status.causes.pending_question_ids.length" data-testid="pipeline-cause-questions">
                 本次题目 {{ status.causes.pending_question_ids.join('、') }}
               </p>
             </template>
-            <template v-else-if="selectedScope === 'reports'"><h3>生成个人报告</h3><p>先生成个人报告。直接使用本地失误机制统计，无需等待讲评。</p></template>
+            <template v-else-if="selectedScope === 'reports'"><h3>个人报告与跨场卡点</h3><p>每人最多调用一次。至少两场有独立失分证据时自动归并，证据不变就复用。已有报告可单独补齐跨场卡点。</p></template>
             <p v-if="importSession" data-testid="pipeline-breakdown">单题讲评 {{ status.causes.pending_questions }} 题；导入的考试不生成个人报告。</p>
-            <p v-else data-testid="pipeline-breakdown">讲评 {{ status.causes.pending_questions }} 题 · 个人报告 {{ status.personal_reports.pending }} 人，其中 {{ status.personal_reports.cache_hits }} 份复用已生成内容。</p>
+            <p v-else data-testid="pipeline-breakdown">讲评 {{ status.causes.pending_questions }} 题 · 个人报告与卡点待整理 {{ status.personal_reports.pending }} 人 · 复用 {{ status.personal_reports.cache_hits }} 人</p>
           </section>
         </div>
         <p class="report-ai-usage" aria-label="整理内容概览" aria-live="polite">

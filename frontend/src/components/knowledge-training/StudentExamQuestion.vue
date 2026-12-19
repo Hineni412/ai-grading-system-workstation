@@ -61,12 +61,12 @@ const reason = computed(() => record.value?.deduction_reason || props.row.deduct
 </script>
 
 <template>
-  <div class="student-exam-question">
+  <div class="student-exam-question question-reading">
     <StatePanel v-if="questionState === 'loading'" kind="loading" compact title="正在读取原题…" />
     <StatePanel v-else-if="questionState === 'error'" kind="error" compact title="原题暂时无法读取" retry-label="重试" @retry="retryQuestion++" />
     <template v-else-if="question">
       <QuestionContentRenderer :blocks="question.rich_content.question_blocks" :fallback="question.question_text" :supplemental-image-urls="extraStemImages(question)" />
-      <QuestionAnswerPreview :question="question" :title="`${row.session_name} · ${row.question_id}`"
+      <QuestionAnswerPreview caption="答案" :question="question" :title="`${row.session_name} · ${row.question_id}`"
         :load-question="signal => questionBankApi.getAnswerPreview(row.bank_question_id, signal, question ?? undefined)" />
     </template>
     <section class="student-exam-question__work">

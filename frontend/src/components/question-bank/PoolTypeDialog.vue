@@ -277,7 +277,7 @@ watch(() => publishJob.value?.status, status => {
       <p class="qb-repair-sub">AI 提出 {{ proposalTypes.length }} 个新题型；勾选要发布的，其余留在储备。{{ unassignedCount ? `${unassignedCount} 题 AI 未归入，留在储备。` : '' }}</p>
       <div class="qb-focus-layout">
         <nav class="qb-focus-nav" aria-label="本批题型建议" @keydown="moveChoice">
-          <button v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" :aria-pressed="activeType?.type_id === entry.type_id" @click="activeTypeId = entry.type_id">
+          <button class="app-choice-mark" v-for="entry in proposalTypes" :key="entry.type_id" :class="{ 'is-active': activeType?.type_id === entry.type_id }" :aria-pressed="activeType?.type_id === entry.type_id" @click="activeTypeId = entry.type_id">
             <span>{{ entry.name }}</span><small>{{ entry.question_count }} 题{{ checked.has(entry.type_id) ? ' · 已勾选' : '' }}</small>
           </button>
         </nav>

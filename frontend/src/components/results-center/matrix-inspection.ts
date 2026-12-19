@@ -11,12 +11,16 @@ export function itemHeatStyle(item: ResultsCenterItem | null) {
   return item?.score_status === 'ai_review' ? undefined : heatStyle(resolvedItemRate(item))
 }
 
+export function scoreHeatBackground(rate: number): string {
+  const bounded = Math.max(0, Math.min(1, rate))
+  const end = bounded < 0.5 ? 'var(--yz-score-zero)' : 'var(--yz-score-full)'
+  return `color-mix(in srgb, ${end} ${Math.abs(2 * bounded - 1) * 100}%, var(--yz-score-partial))`
+}
+
 export function heatStyle(rate: number | null): Record<string, string> | undefined {
   if (rate === null) return undefined
-  const bounded = Math.max(0, Math.min(1, rate))
-  const end = bounded < 0.5 ? 'var(--score-low)' : 'var(--score-high)'
   return {
-    backgroundColor: `color-mix(in srgb, ${end} ${Math.abs(2 * bounded - 1) * 100}%, var(--score-mid))`,
+    backgroundColor: scoreHeatBackground(rate),
     color: 'var(--color-text-primary)',
   }
 }

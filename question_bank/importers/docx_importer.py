@@ -124,6 +124,7 @@ def import_docx(
     asset_root_is_output_dir: bool = False,
     answer_document: bool = False,
     use_page_layout: bool = False,
+    keep_original_equations: bool = False,
     register_created_file: Callable[[Path], None] | None = None,
     write_created_file: Callable[[Path, bytes], None] | None = None,
 ) -> ExtractedDocument:
@@ -141,7 +142,8 @@ def import_docx(
     )
     saved_images: dict[str, str] = {}
     drawing_positions = read_drawing_positions(document, answer_document=answer_document) if use_page_layout else {}
-    state: dict = {"counters": {}, "mathtype": read_equations(document), "drawing_positions": drawing_positions}
+    state: dict = {"counters": {}, "mathtype": {} if keep_original_equations else read_equations(document),
+                   "drawing_positions": drawing_positions}
     rich_paragraphs = [
         record
         for record in _iter_document_records(
@@ -160,7 +162,14 @@ def import_docx(
         rich_paragraphs = _move_floating_image_paragraphs_to_following_question(rich_paragraphs)
     rich_paragraphs = warn_ambiguous_floating_images(rich_paragraphs)
     paragraphs = [str(record["text"]) for record in rich_paragraphs]
-    image_paths = list(saved_images.values())
+    image_paths = list(dict.fromkeys(saved_images.values()))
+    equations = state["mathtype"]
+    objects = [node.get(qn("r:id")) for node in document.element.body.iter(
+        "{urn:schemas-microsoft-com:office:office}OLEObject") if node.get(qn("r:id")) in equations]
+    converted = sum(bool(equations[key]) for key in objects)
+    summary = f"旧公式 {len(objects)} 个，已转换为 Word 公式 {converted} 个" if objects else ""
+    if len(objects) > converted:
+        summary += f"，其余 {len(objects) - converted} 个优先保留原图"
     has_images = bool(image_paths) or bool(document.inline_shapes) or any(
         "image" in str(relationship.target_ref).lower()
         for relationship in document.part.rels.values()
@@ -174,6 +183,7 @@ def import_docx(
         needs_image_review=False,
         image_paths=image_paths,
         rich_paragraphs=rich_paragraphs,
+        formula_summary=summary,
     )
 
 
@@ -188,6 +198,20 @@ def _paragraph_record(
     write_created_file: Callable[[Path, bytes], None] | None = None,
 ) -> dict[str, object]:
     display_element = deepcopy(paragraph._element)
+    # Word may carry both an unsupported DrawingML choice and a working
+    # VML preview. Select one branch for both extraction and later export.
+    for alternate in list(display_element.iter("{http://schemas.openxmlformats.org/markup-compatibility/2006}AlternateContent")):
+        fallback = next((branch for branch in alternate if _local_name(branch) == "Fallback"), None)
+        choices = [branch for branch in alternate if _local_name(branch) == "Choice"]
+        if fallback is None or not choices:
+            continue
+        def available(branch):
+            images = [el for el in branch.iter() if _local_name(el) in ("blip", "imagedata")]
+            return images and all(_image_relationship_id(el) in document.part.related_parts for el in images)
+        if available(fallback) and not any(available(branch) or any(
+                _local_name(node) in ("oMath", "txbxContent") for node in branch.iter()) for branch in choices):
+            for branch in choices:
+                alternate.remove(branch)
     display_paragraph = Paragraph(display_element, paragraph._parent)
     image_relationships: dict[str, str] = {}
     floating_paths: list[str] = []
@@ -201,7 +225,13 @@ def _paragraph_record(
         nonlocal image_count
         relationship_id = _image_relationship_id(element)
         if not relationship_id:
-            return ""
+            # Legacy Word vector lines contain empty v:imagedata placeholders.
+            if _local_name(element) == "imagedata" and _local_name(element.getparent()) in {
+                "line", "polyline", "rect", "arc", "oval", "curve"
+            }:
+                return ""
+            warnings.append("有一张配图缺少图片引用，请核对原卷。")
+            return "[图片未能读取]"
         try:
             image_path = _save_related_image(
                 document,
@@ -364,7 +394,7 @@ def _image_relationship_id(element) -> str | None:
     if _local_name(element) == "blip":
         return element.get(_IMAGE_REL_ATTR)
     if _local_name(element) == "imagedata":
-        return element.get(qn("r:id"))
+        return element.get(qn("r:id")) or element.get("{urn:schemas-microsoft-com:office:office}relid")
     return None
 
 
@@ -701,7 +731,12 @@ def _save_related_image(
             picture_image.save(output, format="PNG")
             blob = output.getvalue()
             suffix = ".png"
-    saved_images[cache_key] = _save_image_bytes(
+    # Compare after cropping so distinct variants stay separate.
+    content_key = "sha256:" + hashlib.sha256(blob).hexdigest()
+    if content_key in saved_images:
+        saved_images[cache_key] = saved_images[content_key]
+        return saved_images[cache_key]
+    saved_images[content_key] = saved_images[cache_key] = _save_image_bytes(
         image_dir, relationship_id, bytes(blob), suffix,
         register_created_file=register_created_file, write_created_file=write_created_file,
     )

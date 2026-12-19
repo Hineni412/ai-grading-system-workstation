@@ -664,7 +664,7 @@ class ResultRepository:
                 key: detail.get(key) for key in (
                     "need_review", "answer_is_blank_or_no_valid_work", "answer_discarded_by_smudge",
                     "step_assessments", "recognized_answer", "answer_only_correct",
-                    "needs_human_review", "prompt_injection_detected",
+                    "needs_human_review", "prompt_injection_detected", "clerical_slip",
                 ) if key in detail
             } if isinstance(detail, dict) else {}
             teacher_reviews = teacher_reviews_by_result.get(row["result_id"], {})

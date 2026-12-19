@@ -222,7 +222,7 @@ export function sortStudentChips(
 export const STANDING_TIER_META: Record<StandingTier, { label: string; color: string }> = {
   top: { label: '培优', color: 'var(--color-success)' },
   upper: { label: '中上', color: 'var(--color-info)' },
-  lower: { label: '中下', color: 'var(--color-warning)' },
+  lower: { label: '中下', color: 'var(--color-warning-mark)' },
   support: { label: '辅导', color: 'var(--color-danger)' },
 }
 

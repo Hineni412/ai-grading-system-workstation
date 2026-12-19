@@ -26,6 +26,8 @@ def record_predicted_patterns(
     conn: sqlite3.Connection,
     question_id: int,
     patterns: Iterable[dict[str, Any]],
+    *,
+    replace_candidates: bool = True,
 ) -> int:
     """整题重打时替换无实证的预测候选，返回新增行数。
 
@@ -61,11 +63,12 @@ def record_predicted_patterns(
         " AND source=? AND status='candidate' AND occurrences_json <> '[]'",
         (qid, PREDICTED_SOURCE),
     )
-    conn.execute(
-        f"DELETE FROM {_PATTERN_TABLE} WHERE question_id=? AND source=?"
-        " AND status='candidate' AND occurrences_json='[]'",
-        (qid, PREDICTED_SOURCE),
-    )
+    if replace_candidates:
+        conn.execute(
+            f"DELETE FROM {_PATTERN_TABLE} WHERE question_id=? AND source=?"
+            " AND status='candidate' AND occurrences_json='[]'",
+            (qid, PREDICTED_SOURCE),
+        )
     inserted = 0
     for item in patterns or []:
         if not isinstance(item, dict):

@@ -1,17 +1,6 @@
 /* 仅由 PersonalReportReader 加载在在线阅读器里，沿用报告自身的打印样式。 */
 :root {
-  --ink:#202943;
-  --muted:#5d6a85;
-  --bg:#f3f5fa;
-  --line:#dfe5f1;
-  --accent:#5153c5;
-  --accent-soft:#eef0ff;
-  --good:#207858;
-  --good-soft:#e1f4e9;
-  --warn:#946115;
-  --warn-soft:#fbf2d9;
-  --bad:#b34440;
-  --bad-soft:#fbe5e2;
+  /* 颜色由 PersonalReportReader 按当前主题注入。 */
   scrollbar-width:thin;
   scrollbar-color:#bfc7db transparent;
 }

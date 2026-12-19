@@ -118,7 +118,7 @@ watch([() => props.mechanism, groups], ([name]) => {
         </div>
       </header>
 
-      <div class="grid-row headings">
+      <div class="grid-row headings app-choice-heading">
         <span class="label">失误机制</span>
         <span class="legend">
           <span><i />只错一次</span>
@@ -132,7 +132,7 @@ watch([() => props.mechanism, groups], ([name]) => {
         </button>
       </div>
       <div v-if="visible.length" class="rows">
-        <button v-for="(t, i) in visible" :key="t.key" class="grid-row entry" type="button"
+        <button v-for="(t, i) in visible" :key="t.key" class="grid-row entry app-choice-mark" type="button"
           :aria-pressed="t === current" :aria-label="`${t.theme}，涉及 ${t.student_count} 人，反复 ${t.repeat_count} 人`"
           @click="select(t)">
           <span class="index">{{ String(start + i + 1).padStart(2, '0') }}</span>
@@ -175,7 +175,7 @@ watch([() => props.mechanism, groups], ([name]) => {
 <style scoped>
 .chart-layout {
   --once-color: color-mix(in srgb, var(--color-chart-medium) 91%, var(--color-bg-surface));
-  --repeat-color: #f3a357;
+  --repeat-color: var(--color-warning-mark);
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(350px, 1fr);
   gap: var(--space-5);
@@ -209,6 +209,7 @@ h2 { margin: 0 auto 0 0; color: var(--color-text-primary); font-size: var(--font
   align-items: center;
 }
 .headings, footer { font-size: var(--font-size-caption); color: var(--color-text-muted); }
+.headings { padding-inline-end: 10px; }
 .label { grid-column: 2; }
 .legend { gap: var(--space-1) var(--space-3); }
 .legend i { width: 9px; height: 9px; background: var(--once-color); border-radius: 2px; }

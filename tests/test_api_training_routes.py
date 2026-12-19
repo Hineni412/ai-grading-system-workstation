@@ -89,16 +89,22 @@ class personalized_papers_SyntheticLatexCompiler:
     def available(self) -> bool:
         return True
 
-    def compile(self, tex_source: str, output_pdf: Path) -> None:
+    def compile(self, tex_source: str, output_pdf: Path, *, auxiliary_directory=None, offline=False,
+                validate_layout=False, measure_only=False) -> None:
         if self.fail:
             raise LatexRenderError("synthetic latex failure")
+        import re
+        markers = re.findall(r"\\LayoutPosition\{(Q:question-(\d+):0:end)\}", tex_source)
+        assert auxiliary_directory and offline and validate_layout and markers
+        (auxiliary_directory / "paper.positions").write_text(
+            "".join(f"{label}|{i}\n" for i, (label, _) in enumerate(markers, 1)), encoding="utf-8")
         document = fitz.open()
         try:
-            for page_number in range(1, self.pages + 1):
+            for _, number in markers:
                 page = document.new_page(width=595, height=842)
                 page.insert_text(
                     fitz.Point(72, 96),
-                    f"Synthetic latex page {page_number}",
+                    f"{number}. Synthetic latex question",
                     fontsize=14,
                 )
             document.save(output_pdf)
@@ -674,6 +680,17 @@ def test_shuffled_pages_group_by_page_identity_and_survive_restart(
     assert batch_instance.status_code == 201, batch_instance.text
     batch_original = batch_instance.json()
     wrong_docx = download_client.get(batch_original["downloads"]["review_docx"]).content
+    # Both student artifacts must preserve the same question anchors as the
+    # basket. A successful fallback conversion alone does not establish this.
+    from docx import Document
+    from docx.oxml.ns import qn
+    from question_bank.personalized_papers.rendering import question_positions
+
+    numbers = list(range(1, batch_original["question_count"] + 1))
+    anchors = [node.get(qn("w:name")) for node in Document(BytesIO(wrong_docx)).element.body.iter(qn("w:bookmarkStart"))]
+    assert [name for name in anchors if name.startswith("Question_")] == [f"Question_{n}" for n in numbers]
+    frozen_path, _ = paper.artifact_path(batch_original["paper_instance_id"], "frozen-pdf")
+    assert list(question_positions(frozen_path, len(numbers))) == numbers
     instance = training_submissions__freeze(paper, draft, download_client, monkeypatch, wrong_docx)
     from backend.api.dependencies import get_training_assessment_module
     from backend.training_assessment import FakeTrainingAssessmentGateway, TrainingAssessmentModule

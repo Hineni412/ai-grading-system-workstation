@@ -134,7 +134,17 @@ export function decodeStepDiagnosisSummary(value: unknown): StepDiagnosisSummary
 }
 
 export type TraceTone = 'hot' | 'warn' | 'ok' | 'check'
+export interface LossSource {
+  student_id: string
+  session_id: number
+  question_id: string
+  key: string
+  mechanism: string
+  pattern?: string
+  repeated: boolean
+}
 export interface TraceNode extends KeyStep {
+  causes?: LossSource[]
   chapter: string
   volume: number
   independent: number
@@ -162,6 +172,11 @@ export function decodeStepTrace(value: unknown): StepTrace | undefined {
       || typeof node.chapter !== 'string' || !isStringArray(node.parents)
       || ![node.volume, node.observed, node.independent, node.met, node.carried, node.uncertain, node.blank].every(isNonnegativeInteger)
       || (node.process_count != null && !isNonnegativeInteger(node.process_count))
+      || (node.causes != null && (!Array.isArray(node.causes) || !node.causes.every(c =>
+        isRecord(c) && typeof c.student_id === 'string' && isNonnegativeInteger(c.session_id)
+        && typeof c.question_id === 'string' && typeof c.key === 'string' && c.key.startsWith('sk_')
+        && typeof c.mechanism === 'string' && (c.pattern === undefined || typeof c.pattern === 'string')
+        && typeof c.repeated === 'boolean')))
       || !Array.isArray(node.repeated_students) || !node.repeated_students.every(isKeyStepRepeatedStudent)
       || !isRecord(node.mechanisms) || !Object.values(node.mechanisms).every(isNonnegativeInteger)
       || !Array.isArray(node.questions) || !node.questions.every(q => isRecord(q)

@@ -175,7 +175,7 @@
 /* 题目与满分大表 */
 .import-scores .import-map-table :is(th, td) { padding-block: var(--space-2); }
 .import-scores .import-map-table tr.is-attention > :is(th, td) { background: var(--color-warning-subtle); }
-.import-scores .import-map-table tr.is-attention > th { box-shadow: inset 3px 0 0 var(--color-warning); }
+.import-scores .import-map-table tr.is-attention > th { box-shadow: inset 3px 0 0 var(--color-warning-mark); }
 .import-scores .import-map-table .import-basis { font-size: var(--font-size-caption); color: var(--color-text-secondary); white-space: normal; }
 .import-scores .import-map-table .import-basis p { margin: 0 0 var(--space-1); }
 .import-scores .import-map-table tfoot td { background: var(--color-bg-subtle); font-weight: var(--font-weight-medium); }

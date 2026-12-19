@@ -147,7 +147,15 @@ def repair_preview(service: QuestionBankReadService, kind: str,
     """全部试卷的补齐清单：指定题目时现场核对，否则读取已保存的逐题结论。"""
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
-    if question_ids is not None:
+    if response_mode == 'reserve':
+        # Only explicit historical reserve reads need the legacy classification rows.
+        if question_ids is None:
+            with _read_connection(service.db_path) as conn:
+                question_ids = list(_repair_row_tokens(conn))
+        preview = _compute_repair_preview(service, kind, question_ids, legacy=True)
+        preview['criteria_review'] = stored_repair_preview(service, response_mode='page',
+            lane='criteria', page_size=max(1, len(question_ids)))['criteria_review']
+    elif question_ids is not None:
         preview = _compute_repair_preview(service, kind, question_ids)
     else:
         preview = stored_repair_preview(service, kind=kind, response_mode=response_mode,
@@ -160,7 +168,7 @@ def repair_preview(service: QuestionBankReadService, kind: str,
 # 逐题补齐结论存在 cache/question_projection.db：题目版本或所属试卷资料变化
 # 只重算该题；知识标准、本规则或实际已发布字段候选变化时重算补齐结论。
 # 词表观察变化不等于候选变化。付费前仍由任务现场核对。
-REPAIR_ROW_RULES = 15
+REPAIR_ROW_RULES = 16
 _REPAIR_SCHEMA = """
 DROP TABLE IF EXISTS repair_row_state;
 DROP TABLE IF EXISTS repair_rows_state;
@@ -550,43 +558,6 @@ def manual_skill_points(item: dict[str, Any]) -> set[tuple[str, str]]:
             if not p.get('prerequisite_skill_linked') and not reasons.get(p['point_id'])}
 
 
-def _manual_skill_page(service: QuestionBankReadService, preview: dict[str, Any]) -> None:
-    # Existing stored rows number steps across the whole question. The review
-    # panel numbers them within each part, so join by ID, never by position.
-    gaps = {item['id']: points for item in preview['items'] if (points := manual_skill_points(item))}
-    if not gaps:
-        return
-    with _read_connection(service.db_path) as conn:
-        profiles = load_profiles(service.db_path, list(gaps), connection=conn, data_root=service.data_root)
-        for item in preview['items']:
-            qid = item['id']
-            profile = profiles.get(qid)
-            if (not profile or not profile.get('available')
-                    or profile['evidence_version_id'] != item['evidence_version_id']):
-                continue
-            locations = [
-                {'part_id': part['part_id'], 'point_id': point['evidence_point_id'],
-                 'part_number': part_no, 'point_number': point_no}
-                for part_no, part in enumerate(profile['evidence']['parts'], 1)
-                for point_no, point in enumerate(part['evidence_points'], 1)
-                if (part['part_id'], point['evidence_point_id']) in gaps[qid]]
-            if locations:
-                item['manual_skill_gaps'] = locations
-                first = locations[0]
-                location = f"第 {first['part_number']} 问第 {first['point_number']} 个判定点"
-                if len(locations) > 1:
-                    location += f"等 {len(locations)} 处"
-                item['attention_reason'] = location + '缺少关键步骤'
-        rows = conn.execute(
-            "SELECT n.release_id,n.stable_key,n.display_name FROM knowledge_graph_node_profiles n "
-            "JOIN knowledge_graph_releases r ON n.release_id=r.release_id "
-            "WHERE r.status='active' AND n.status='active' AND substr(n.stable_key,1,3)='sk_' "
-            "ORDER BY n.display_name,n.stable_key").fetchall()
-        if rows:
-            preview['skill_catalog'] = {'release_id': rows[0][0], 'options': [
-                {'key': key, 'label': name} for _, key, name in rows]}
-
-
 def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all',
                           response_mode: str = 'full', lane: str | None = None,
                           page: int = 1, page_size: int = 20, step: str | None = None) -> dict[str, Any]:
@@ -636,8 +607,6 @@ def stored_repair_preview(service: QuestionBankReadService, *, kind: str = 'all'
                 preview['criteria_review'].append(value['review'])
             if response_mode == 'full' and not conditions:
                 preview['completion_by_question'][int(qid)] = value['completion']
-    if response_mode == 'page' and lane in ('manual', 'source'):
-        _manual_skill_page(service, preview)
     return preview
 
 
@@ -654,8 +623,79 @@ def _preview_kind(preview: dict[str, Any], kind: str) -> dict[str, Any]:
             'criteria_review': preview.get('criteria_review', [])}
 
 
+def _material_preview(service, kind, ids, states, snapshot, volumes, entrance_ids, training_ready,
+                      rows, missing_answers, advanced):
+    """Question readiness and optional catalogue enrichment have separate consumers."""
+    db = service.db_path
+    root = service.data_root or db.parent.parent
+    failures = {}
+    inputs = {q.question_id: q for q in load_inputs_by_volume(
+        db, root, ids, load_failures=failures, entrance_ids=entrance_ids)}
+    items, completion, enrichment = [], {}, []
+    for qid in ids:
+        state, row = states[qid], rows[qid]
+        question = inputs.get(qid)
+        stem = (question.tagging_context.question_text or '').strip() if question else ''
+        version = snapshot['profiles'].get(qid, {}).get('evidence_version_id')
+        missing = []
+        if not state['evidence_ready'] or not snapshot['point_counts'].get(qid):
+            missing.append('evidence')
+        if not state['criteria_ready'] or state.get('criteria_needs_review'):
+            missing.append('criteria')
+        reason = ''
+        if qid in failures:
+            reason = INPUT_FAILURE_MESSAGES.get(failures[qid], INPUT_VALIDATION_MESSAGE)
+        elif not stem:
+            reason = '请核对题干'
+        elif not question.has_required_images:
+            reason = '请核对题目配图'
+        elif qid in missing_answers:
+            reason = '请核对参考答案'
+        ready = not reason and not missing
+        has_type = qid in snapshot.get('primary_types', {})
+        completion[qid] = {
+            'workflow': 'complete' if ready else 'needs_attention',
+            'basic': 'source_review' if reason else 'complete' if ready else 'incomplete',
+            'training': 'blocked' if not ready else 'ready' if qid in training_ready else 'missing_target',
+            'diagnostics': 'linked' if snapshot['by_question'].get(qid) else 'not_required',
+            'classification': 'matched' if has_type else 'unmatched',
+        }
+        identity = {'id': qid, 'curriculum_volume_id': volumes.get(qid), 'evidence_version_id': version}
+        if ready:
+            fields = []
+            if not has_type or qid in advanced:
+                fields.append('types')
+            if (not snapshot.get('knowledge_coverage_by_question', {}).get(qid)
+                    or snapshot['point_counts'].get(qid, 0) > 1):
+                # Coverage is question-wide. B checks the individual points
+                # and skips the send when each point is already accounted for.
+                fields.append('knowledge_points')
+            if fields:
+                enrichment.append({**identity, 'missing': fields, 'blocked_reason': ''})
+            continue
+        blocked_kind = 'source' if reason else ''
+        if not reason and state.get('criteria_needs_review'):
+            reason, blocked_kind = '请核对已退回的判定点', 'review'
+        revision = [dict(row), version, question.source_content_hash if question else '', missing, reason]
+        items.append({**identity, 'completion': completion[qid], 'missing': missing,
+            'paper_title': row['paper_title'], 'question_number': str(row['question_number']),
+            'stem_preview': _stem_preview(stem), 'blocked_reason': reason, 'blocked_kind': blocked_kind,
+            **({'blocked_reason_code': failures[qid]} if qid in failures else {}),
+            'attention_reason': reason or ('需补齐解题证据' if 'evidence' in missing else '需补齐判定点'),
+            'no_match': {}, 'skill_gap_points': [], 'skill_point_reasons': {},
+            'knowledge_point_reasons': {}, 'attribute_no_match': {}, 'classification_states': [],
+            'type_pending_reason': '', 'type_scope': 'volume', 'legacy_unclassified': False,
+            'revision': sha256(json.dumps(revision, sort_keys=True, default=str).encode()).hexdigest()})
+    preview = _preview(kind, items, len(ids), completion_by_question=completion)
+    preview['enrichment'] = enrichment
+    return preview
+
+
+
 def _compute_repair_preview(service: QuestionBankReadService, kind: str,
-                            question_ids) -> dict[str, Any]:
+                            question_ids, *, legacy=False) -> dict[str, Any]:
+    if kind == 'skills' and not legacy:
+        return _preview(kind, [], 0)
     if kind not in {'skills', 'analysis', 'all'}:
         raise ValueError('请选择有效的补齐范围')
     from question_bank.services.question_projection import analysis_states, load_snapshot
@@ -676,8 +716,7 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
         # 关键步骤只属于学期试卷所在册；中考题不报关键步骤缺口。
         skill_capable = {qid for qid in scoped if qid not in entrance_ids
                          and volumes.get(qid) in key_step_volumes}
-        # Readiness and skill links come from the stored projection; question
-        # content is loaded below only for questions that land in the gap list.
+        # The legacy reserve also needs step coverage from the saved projection.
         snapshot = load_snapshot(conn, db, service.data_root, sorted(scoped), inventory=inventory)
         # Earlier learned skills are valid step associations. Keep their role
         # for diagnosis/training; only truly unassociated steps need filling.
@@ -705,12 +744,32 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                 training_ready.add(int(qid))
     if not ids:
         return _preview(kind, [], 0)
-    _, tag_complete, _ = load_tagging_candidates(db, ids, require_difficulty=True)
-    tags_ready = set(tag_complete)
     with connect(db) as conn:
         marks = ','.join('?' for _ in ids)
         rows = {int(row['id']): dict(row) for row in conn.execute(
             f'SELECT q.*,p.title AS paper_title FROM questions q JOIN papers p ON p.id=q.paper_id WHERE q.id IN ({marks})', ids)}
+        advanced = {int(r[0]) for r in conn.execute(
+            f"SELECT question_id FROM question_tags WHERE question_id IN ({marks}) "
+            "AND tag_type='teaching_progress_floor' AND source='ai'", ids)}
+    missing_answers = {qid for qid in ids if not str(rows[qid]['answer_text'] or '').strip()}
+    # At this write-side calculation, inspect only answerless questions. Older
+    # evidence may contain targets without answers; readiness alone is not proof.
+    answer_profiles = load_profiles(db, [qid for qid in missing_answers if states[qid]['evidence_ready']],
+                                   data_root=root, verify_source=True) if missing_answers else {}
+    for qid, profile in answer_profiles.items():
+        parts = (profile.get('evidence') or {}).get('parts') or []
+        if profile.get('available') and parts and all(
+                str(part.get('canonical_answer' if part.get('response_mode') == 'exact_objective'
+                             else 'full_answer') or '').strip() for part in parts):
+            missing_answers.discard(qid)
+    if not legacy:
+        return _material_preview(service, kind, ids, states, snapshot, volumes, entrance_ids, training_ready,
+                                 rows, missing_answers, advanced)
+
+    # Archived classification decisions are available only to explicit legacy reads.
+    _, tag_complete, _ = load_tagging_candidates(db, ids, require_difficulty=True)
+    tags_ready = set(tag_complete)
+    with connect(db) as conn:
         teacher = {str(row[0]) for row in conn.execute(
             f"SELECT DISTINCT evidence_version_id FROM own_evidence_point_knowledge_links WHERE question_id IN ({marks}) AND source_kind='teacher'", ids)}
         type_reviews = {}
@@ -733,17 +792,6 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
     items = []
     completion = {}
     pending: dict[int, list[str]] = {}
-    missing_answers = {qid for qid in ids if not str(rows[qid]['answer_text'] or '').strip()}
-    # At this write-side calculation, inspect only answerless questions. Older
-    # evidence may contain targets without answers; readiness alone is not proof.
-    answer_profiles = load_profiles(db, [qid for qid in missing_answers if states[qid]['evidence_ready']],
-                                   data_root=root, verify_source=True) if missing_answers else {}
-    for qid, profile in answer_profiles.items():
-        parts = (profile.get('evidence') or {}).get('parts') or []
-        if profile.get('available') and parts and all(
-                str(part.get('canonical_answer' if part.get('response_mode') == 'exact_objective'
-                             else 'full_answer') or '').strip() for part in parts):
-            missing_answers.discard(qid)
     junior_type_count = 0
     profiles_all = snapshot['profiles']
     scanned_count = len(ids)
@@ -1039,8 +1087,9 @@ def _compute_repair_preview(service: QuestionBankReadService, kind: str,
                             type_reviews.get(qid, ())]
                 item['revision'] = sha256(json.dumps(revision, sort_keys=True, default=str).encode()).hexdigest()
                 items.append(item)
-    return _preview(kind, items, scanned_count, key_step_volume_ids=sorted(key_step_volumes),
-                    junior_type_candidate_count=junior_type_count, completion_by_question=completion)
+    preview = _preview(kind, items, scanned_count, key_step_volume_ids=sorted(key_step_volumes),
+                       junior_type_candidate_count=junior_type_count, completion_by_question=completion)
+    return preview
 
 
 def _preview(kind: str, items: list[dict[str, Any]], scanned_count: int, *,
@@ -1094,7 +1143,7 @@ def missing_link_question_ids(items, *, failed_ids: set[int] | None = None) -> l
     failed = failed_ids or set()
     return [item['id'] for item in items if not item['blocked_reason']
             and any(part in item['missing'] and part not in item.get('no_match', {})
-                    for part in ('skills', 'knowledge_points', 'types', 'attributes'))
+                    for part in ('knowledge_points', 'types'))
             and not set(item['missing']) & {'tags', 'evidence', 'criteria'}
             and item['id'] not in failed]
 

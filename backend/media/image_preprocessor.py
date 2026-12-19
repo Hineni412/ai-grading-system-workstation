@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
+import re
+import threading
+from functools import lru_cache
 from pathlib import Path
 from uuid import uuid4
 
@@ -18,6 +22,71 @@ def is_standard_pdf_page(path: Path) -> bool:
     if page_dir.parent.name != "_pdf_pages":
         return False
     return (page_dir / "source_manifest.json").is_file()
+
+
+_RENDER_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=32)
+def _source_digest(path: Path, size: int, modified: int, inode: int) -> str:
+    # 仅缓存文件指纹，不保留卷面或已打开的 PDF。
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha1").hexdigest()
+
+
+def _original_v6_page(path: Path) -> Image.Image | None:
+    """只在原 PDF 能重现这张历史增白页时换用原像素。"""
+    match = re.fullmatch(r"page_([0-9]{3,8})\.jpg", path.name)
+    if not match or not is_standard_pdf_page(path):
+        return None
+    manifest = json.loads((path.parent / "source_manifest.json").read_text(encoding="utf-8-sig"))
+    if not isinstance(manifest, dict) or manifest.get("enhance_images") is not True or manifest.get("enhancer_version") != "v6":
+        return None
+    name = manifest.get("source_pdf_name")
+    if not isinstance(name, str) or Path(name).name != name or ":" in name or Path(name).suffix.lower() != ".pdf":
+        return None
+    folder = path.parents[2].resolve()
+    pdf = (folder / name).resolve()
+    if pdf.parent != folder or path.resolve().parent != path.parent or not pdf.is_file():
+        return None
+    stat = pdf.stat()
+    if (stat.st_size != manifest.get("source_pdf_size")
+            or _source_digest(pdf, stat.st_size, stat.st_mtime_ns, stat.st_ino) != manifest.get("source_pdf_sha1")):
+        return None
+    index = int(match[1]) - 1
+    scale = float(manifest["render_scale"])
+    quality = int(manifest["page_quality"])
+    if not 0 < scale <= 4 or not 1 <= quality <= 100:
+        return None
+    import fitz
+
+    with Image.open(path) as stored, _RENDER_LOCK, fitz.open(pdf) as doc:
+        if doc.page_count != manifest.get("page_count") or not 0 <= index < doc.page_count:
+            return None
+        page = doc[index]
+        matrix = fitz.Matrix(scale, scale)
+        rect = (page.rect * matrix).irect
+        if (rect.width, rect.height) != stored.size:
+            return None
+        pixels = page.get_pixmap(matrix=matrix, alpha=False)
+        raw = Image.frombytes("RGB", stored.size, pixels.samples)
+    # 同尺寸不能证明是同一份卷。核对页码、文件归属及历史处理结果，防止错页。
+    with restore_legacy_enhanced_page(raw) as replica, io.BytesIO() as buf:
+        replica.save(buf, format="JPEG", quality=quality, optimize=True)
+        if buf.getvalue() != path.read_bytes():
+            raw.close()
+            return None
+    return raw
+
+
+def open_grading_page(path: Path) -> Image.Image:
+    """仅用于本次组图。无可验证的原件时仍使用冻结页，不写回文件。"""
+    path = Path(path).absolute()
+    try:
+        original = _original_v6_page(path)
+    except (ImportError, OSError, RuntimeError, TypeError, KeyError, ValueError, OverflowError):
+        original = None
+    return original if original is not None else Image.open(path)
 
 
 def enhance_image_file(

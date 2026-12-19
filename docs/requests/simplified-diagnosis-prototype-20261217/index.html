@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>阅知 · 教学诊断</title>
+  <link rel="stylesheet" href="../../../frontend/src/styles/tokens.css">
+  <link rel="stylesheet" href="../../../frontend/src/styles/roles.css">
+  <link rel="stylesheet" href="../../../frontend/src/styles/yuezhi-theme.css">
+  <link rel="stylesheet" href="../../../frontend/src/styles/yuezhi-shared.css">
+  <link rel="stylesheet" href="../../../frontend/src/styles/yuezhi-analysis.css">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body class="app-shell">
+  <aside class="rail" aria-label="阅知导航">
+    <div class="brand">
+      <img width="36" height="36" src="../../../frontend/src/assets/brand-mark.svg" alt="">
+      <span>阅知</span>
+    </div>
+    <nav aria-label="功能区">
+      <button data-page="diagnosis" aria-label="教学诊断"><i data-icon="chart"></i><span>教学诊断</span></button>
+      <button data-page="bank" aria-label="题库"><i data-icon="books"></i><span>题库</span></button>
+      <button data-action="lesson" aria-label="课堂讲评" hidden><i data-icon="board"></i><span>课堂讲评</span></button>
+    </nav>
+    <button data-action="about" aria-label="原型说明"><i data-icon="info"></i><span>原型说明</span></button>
+  </aside>
+  <main class="main-workspace">
+    <header class="page-header">
+      <h1>教学诊断</h1>
+      <nav class="tabs" aria-label="诊断视图">
+        <button data-page="diagnosis"><i data-icon="chart"></i>错因分析</button>
+        <button data-page="trace"><i data-icon="fork"></i>失分溯源</button>
+        <button data-page="bank"><i data-icon="books"></i>新考法归并盒</button>
+      </nav>
+      <div class="header-actions">
+        <button class="quiet" data-action="about"><i data-icon="flask"></i>模拟数据</button>
+        <button class="btn small" data-action="lesson" hidden><i data-icon="board"></i>课堂讲评 <span id="lesson-count"></span></button>
+      </div>
+    </header>
+    <div id="view"></div>
+    <div class="sr" id="status" role="status"></div>
+  </main>
+  <div id="help" class="app-help-tooltip__content" role="tooltip" hidden></div>
+  <dialog class="app-dialog" aria-labelledby="dialog-title"></dialog>
+</body>
+</html>

@@ -1,38 +1,49 @@
 from __future__ import annotations
+
+import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
+
+import pandas
 import pytest
 from fastapi.testclient import TestClient
-from backend.repositories.grading_database import open_grading_repositories
-import json
-
-from pathlib import Path
-import pandas
-from backend.repositories.db_manager import DBManager
-from backend.reporting.report import ReportGenerator
-
 
 from backend.report_results import PersonalReportStore, resolve_result_state
+from backend.reporting.report import ReportGenerator
+from backend.repositories.db_manager import DBManager
+from backend.repositories.grading_database import open_grading_repositories
 
 
 @pytest.fixture
 def api_report_jobs_personal_api(tmp_path):
-    from tests.test_api_review_routes import analysis_report__seed_analysis_session as _seed_analysis_session, analysis_report__add_personal_report_scans as _add_personal_report_scans
     from backend.api.app import create_app
-    from backend.api.dependencies import get_grading_db, get_job_manager, get_reports_dir, get_job_file_service, get_ops_write_service
+    from backend.api.dependencies import (
+        get_grading_db,
+        get_job_file_service,
+        get_job_manager,
+        get_ops_write_service,
+        get_reports_dir,
+    )
+    from backend.files.service import JobFileService
     from backend.jobs.manager import JobManager
     from backend.jobs.store import JobStore
-    from backend.files.service import JobFileService
+    from tests.test_api_review_routes import (
+        analysis_report__add_personal_report_scans as _add_personal_report_scans,
+    )
+    from tests.test_api_review_routes import (
+        analysis_report__seed_analysis_session as _seed_analysis_session,
+    )
     db = open_grading_repositories(tmp_path / "databases" / "grading.db")
     db.initialize()
     sid = _seed_analysis_session(db, tmp_path)
     papers = _add_personal_report_scans(db, sid, tmp_path)
     reports = tmp_path / "reports"
     manager = JobManager(JobStore(tmp_path / "jobs.db"), max_workers=1)
-    manager.register("report_export", lambda _c: dict(generated=1, failed=0, skipped=0))
+    manager.register("report_export", lambda _c: {"generated": 1, "failed": 0, "skipped": 0})
     def bundle_handler(context):
         target = reports / "test-personal-download.html"
-        return dict(file_path=str(target), filename=target.name, generated=1, failed=0, skipped=0)
+        return {"file_path": str(target), "filename": target.name, "generated": 1, "failed": 0, "skipped": 0}
     manager.register("personal_report_bundle", bundle_handler)
     from types import SimpleNamespace
 
@@ -54,7 +65,9 @@ def api_report_jobs_personal_api(tmp_path):
 
 def test_saved_personal_report_can_open_and_export_without_current_grade_or_model(api_report_jobs_personal_api, monkeypatch):
     from backend.report_results import PersonalReportStore
-    from tests.test_api_review_routes import analysis_report_PERSONAL_NARRATIVE as PERSONAL_NARRATIVE
+    from tests.test_api_review_routes import (
+        analysis_report_PERSONAL_NARRATIVE as PERSONAL_NARRATIVE,
+    )
     client, db, sid, papers, reports, manager = api_report_jobs_personal_api
     student_id = papers[0]['student_id']
     store = PersonalReportStore(reports)
@@ -66,13 +79,14 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert next(row for row in state if row['student_id'] == student_id)['status'] == 'current'
 
     # 掌握度每次渲染都读后台发布；学情肖像读发布行，渲染不做按时间的现算。
+    import pickle
+
     from backend.reporting import analysis_report_exporter as exporter_module
+    from backend.session_analysis import infer_data_root
     from integration.diagnosis_profile_service import DiagnosisProfileService
     from question_bank.database.schema import initialize_database
     from question_bank.stored_json import encode_stored_blob
     from tests.current_knowledge_support import install_current_knowledge
-    import pickle
-    from backend.session_analysis import infer_data_root
     qb_path = infer_data_root(db.db_path) / "databases" / "question_bank.db"
     qb_path.parent.mkdir(parents=True, exist_ok=True)
     initialize_database(qb_path)
@@ -142,7 +156,9 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     import zipfile
     from io import BytesIO
     from types import SimpleNamespace
+
     from PIL import Image
+
     from backend.personal_reports import render_personal_report
     from backend.session_analysis import infer_data_root
     present_id = next(p['student_id'] for p in papers if p['student_id'] != student_id)
@@ -186,7 +202,10 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     assert client.get(f'/api/sessions/{sid}/personal-reports/{student_id}/shots/Q1').status_code == 404
 
     # ZIP 打包同一物理页只落一个资源文件，解包搬到新目录后仍可显示。
-    from backend.reporting.analysis_report_exporter import _write_personal_zip, _personal_image_inputs
+    from backend.reporting.analysis_report_exporter import (
+        _personal_image_inputs,
+        _write_personal_zip,
+    )
     single = reports.parent / 'report-one.html'
     single.write_text(offline_html, encoding='utf-8')
     target_zip = reports.parent / 'TEST-personal.zip'
@@ -248,8 +267,8 @@ def test_saved_personal_report_can_open_and_export_without_current_grade_or_mode
     from backend import learning_portrait as lp
     from backend.cause_themes import student_profile
     from backend.class_analysis import ClassAnalysisStateStore
-    from backend.session_analysis import assemble_session_analysis
     from backend.mechanism_analysis import mechanism_index
+    from backend.session_analysis import assemble_session_analysis
     rebuilds = []
     real_project = lp.project_exam
     def project(*args, **kwargs):
@@ -379,7 +398,10 @@ def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None
     from backend.analytics.service import score_type_maps_from_rubric
     from backend.grading_workflow import rubric_scoring_item_scores
     from backend.review.service import _load_scoring_item_map
-    from backend.scan_grading.ai_batch_grading_service import build_major_question_specs, _detail_full_score
+    from backend.scan_grading.ai_batch_grading_service import (
+        _detail_full_score,
+        build_major_question_specs,
+    )
     from backend.scan_grading.grading_completeness import GradingCompletenessChecker
     from backend.scan_grading.solution_answer_guard import rubric_question_meta
     from backend.session_analysis import assemble_session_analysis
@@ -402,12 +424,13 @@ def test_manual_only_session_exports_with_empty_ai_track(tmp_path: Path) -> None
     assert 7 in scores.values
 
     from openpyxl import Workbook
+
     from backend.session_analysis import _score_distribution
 
     sheet = Workbook().active
     students = pandas.DataFrame([
-        dict(class_name="A", student_id=i, student_code=str(i), student_name=str(i),
-             student_score=score, total_score=110)
+        {"class_name": "A", "student_id": i, "student_code": str(i), "student_name": str(i),
+             "student_score": score, "total_score": 110}
         for i, score in enumerate([66, 94, 94, 65], 1)
     ])
     ReportGenerator(db_path, tmp_path / "reports")._write_class_score_sheet(sheet, "合成考试", students)
@@ -457,7 +480,9 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
     from backend.jobs.manager import JobManager
     from backend.jobs.store import JobStore
     from backend.repositories.grading_database import open_grading_repositories
-    from tests.test_api_review_routes import analysis_report__seed_analysis_session as _seed_analysis_session
+    from tests.test_api_review_routes import (
+        analysis_report__seed_analysis_session as _seed_analysis_session,
+    )
 
     db = open_grading_repositories(tmp_path / "databases" / "grading.db")
     db.initialize()
@@ -508,10 +533,14 @@ def test_personal_report_export_reuses_pipeline_content_without_model_calls(
 
     # Production generation picks only students with current usable grades.
     # Saved bodies continue to read even if their current grades have disappeared.
-    from backend.report_pipeline import build_report_pipeline_status, generate_pending_personal_reports
+    from types import SimpleNamespace
+
+    from backend.report_pipeline import (
+        build_report_pipeline_status,
+        generate_pending_personal_reports,
+    )
     from backend.reporting import analysis_report_exporter as report_exporter
     from tests.test_api_review_routes import analysis_report_PERSONAL_NARRATIVE
-    from types import SimpleNamespace
 
     reports = tmp_path / "reports"
     store = PersonalReportStore(reports)
@@ -600,7 +629,7 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         with pytest.raises(ValueError):
             store.save(1, 2, narrative=None)
         with pytest.raises(ValueError):
-            lesson.save(1, dict(modules=[], items={}))
+            lesson.save(1, {"modules": [], "items": {}})
     else:
         original = results.os.replace
         def fail_selected(source, target):
@@ -666,9 +695,19 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
 
     from dataclasses import replace
     from types import SimpleNamespace
-    from backend.class_analysis import ClassAnalysisStateStore, assemble_cause_data, build_cause_inputs
-    from backend.class_analysis import run_cause_analysis, apply_cause_results, apply_answer_distribution
-    from backend.reporting.analysis_report_exporter import build_analysis_preflight, plan_cause_calls
+
+    from backend.class_analysis import (
+        ClassAnalysisStateStore,
+        apply_answer_distribution,
+        apply_cause_results,
+        assemble_cause_data,
+        build_cause_inputs,
+        run_cause_analysis,
+    )
+    from backend.reporting.analysis_report_exporter import (
+        build_analysis_preflight,
+        plan_cause_calls,
+    )
 
     client, db, sid, papers, reports, _manager = api_report_jobs_personal_api
     session = db.sessions.get_grading_session(sid)
@@ -701,12 +740,18 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
     assert estimate["cause_call_count"] == scoped_estimate["cause_call_count"] == 0
     assert standalone["call_count"] == 1 and standalone["pending_question_ids"] == ["Q2"]
     from backend.cause_history import rerun_history, run_history_batch
-    from backend.error_causes import MECHANISMS, CAUSE_CATEGORIES, UNKNOWN, BLANK, retain_mechanisms
+    from backend.cause_themes import build_cause_overview, student_profile
+    from backend.class_analysis import _index_saved_error_records, student_error_map
+    from backend.error_causes import (
+        BLANK,
+        CAUSE_CATEGORIES,
+        MECHANISMS,
+        UNKNOWN,
+        retain_mechanisms,
+    )
     from backend.mechanism_analysis import mechanism_index, spectrum
     from backend.question_summary import summary_prompt, summary_result
     from backend.session_analysis import _independently_failed_steps
-    from backend.class_analysis import _index_saved_error_records, student_error_map
-    from backend.cause_themes import build_cause_overview, student_profile
 
     assert len(MECHANISMS) == 17 and {v[0] for v in MECHANISMS.values()} == set(CAUSE_CATEGORIES)
     from backend.error_causes import PORTRAIT_DIMENSIONS
@@ -724,8 +769,8 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
     }
     assert omissions <= MECHANISMS.keys()
     for evidence, impact in [("", "unknown"), ("", "local"), ("TEST-原式", "unknown")]:
-        checked = [dict(achievement="none", missing_or_error="TEST-缺少依据",
-                        student_evidence=evidence, learning_impact=impact) for _ in MECHANISMS]
+        checked = [{"achievement": "none", "missing_or_error": "TEST-缺少依据",
+                        "student_evidence": evidence, "learning_impact": impact} for _ in MECHANISMS]
         retain_mechanisms(checked, raw)
         assert [s["mechanism"] for s in checked] == [k if k in omissions else UNKNOWN for k in MECHANISMS]
     no_detail = [{"achievement": "none", "missing_or_error": "  ", "student_evidence": "TEST-原式"}]
@@ -830,9 +875,10 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             assert profile["spectrum"][0]["count"] == 10
             events = profile["timelines"][0]["events"]
             assert len(events) == 4 and events[-1]["previous"] and not events[0]["previous"]
+            from types import SimpleNamespace
+
             from backend.reporting import analysis_report_exporter as exporter
             from backend.reporting.personal_portrait import learning_portrait_html
-            from types import SimpleNamespace
 
             arithmetic = {**steps[0], "mechanism": "代入/回代失误"}
             unknown = {**steps[1], "mechanism": UNKNOWN}
@@ -854,7 +900,10 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
                               question_assessments={"Q2": {"computation": 1, "reasoning": 1, "solo": 3},
                                                     "Q3": {"computation": 0}})
             # 成绩总览只能返回当前班级、当前最终分对应的证据，不能把历史作答泄露给其他班。
-            from backend.overview_findings import build_overview_findings, project_findings
+            from backend.overview_findings import (
+                build_overview_findings,
+                project_findings,
+            )
 
             rubric = {"questions": [{"question_id": "Q2", "source_evidence_version_id": "TEST-v1",
                       "parts": [{"part_id": "Q2", "steps": [{"step_id": arithmetic["step_id"],
@@ -877,7 +926,9 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             assert finding["facts"][0]["skill"] == {"key": "sk_test", "label": "TEST-代入"}
             assert not finding["facts"][1]["skill"]
             # 其他学生、其他步骤、考试前的证据和相互冲突的最新判定不能改写跟进名单。
-            from datetime import datetime as dt, timezone as tz
+            from datetime import datetime as dt
+            from datetime import timezone as tz
+
             from backend.workbench.follow_up import training_follow_up
             from question_bank.mastery.current import TrainingEvidence
 
@@ -1024,12 +1075,12 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
                 paper = replace(current, session_id=number, students=[who])
                 questions, events = {}, []
                 for q, score, status in results:
-                    questions[q] = {"steps": [dict(
-                        step_id="S1", state=status, score_awarded=score, max_score=10,
-                        key_steps=[dict(key="sk_test", name="移项")], explicit_step=True)]}
-                    events.append(dict(uid=who.student_id, exam=number, q=q, step="S1", state=status,
-                                       skill="sk_test", name="移项", goal="移项", source="teacher",
-                                       kind="符号处理", note="核对符号"))
+                    questions[q] = {"steps": [{
+                        "step_id": "S1", "state": status, "score_awarded": score, "max_score": 10,
+                        "key_steps": [{"key": "sk_test", "name": "移项"}], "explicit_step": True}]}
+                    events.append({"uid": who.student_id, "exam": number, "q": q, "step": "S1", "state": status,
+                                       "skill": "sk_test", "name": "移项", "goal": "移项", "source": "teacher",
+                                       "kind": "符号处理", "note": "核对符号"})
                 return ExamWork(paper, who, questions, events, {})
 
             failed = replace(work, question_id="Q2", score=4, max_score=10)
@@ -1039,7 +1090,7 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
             owned = {10: past, 2: report_exam_work(2, successful, [("Q2", 10, "met")]),
                      3: report_exam_work(3, peer, [("Q2", 0, "independent")]),
                      4: report_exam_work(4, earlier, [("Q5", 4, "independent")])}
-            timeline = [dict(session_id=s, score=5) for s in (10, 3, 2)]
+            timeline = [{"session_id": s, "score": 5} for s in (10, 3, 2)]
             progress = summarize(current, successful, timeline, owned, None, {})
             assert set(progress["records"]) == {"10:Q2", "10:Q5", "2:Q2"}
             assert [x["ref"] for x in progress["gains"][0]["before"]] == ["10:Q2", "10:Q5"]
@@ -1096,10 +1147,13 @@ def test_unsuccessful_save_keeps_previous_success_and_leaves_no_temporary_file(
         local.students[0].records[0].answer_state = "blank"
         assert mechanism_index(local)["Q1"][1][0]["pattern"] == BLANK
     else:
-        from backend.report_pipeline import run_report_pipeline
         from backend.api.dependencies import get_scan_grading_workspace
+        from backend.report_pipeline import run_report_pipeline
         from backend.scan_grading.workspace import ScanGradingWorkspaceError
-        from tests.test_api_review_routes import analysis_report_PERSONAL_NARRATIVE, analysis_report__patch_configured
+        from tests.test_api_review_routes import (
+            analysis_report__patch_configured,
+            analysis_report_PERSONAL_NARRATIVE,
+        )
 
         # 只读旧讲评。新个人报告即使 Q2 总结超时也先生成。
         legacy = {"questions": {"Q1": {"input": {k: v for k, v in q1.items() if k != "evidence_students"},
@@ -1163,6 +1217,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
     from base64 import b64decode
     from copy import deepcopy
     from io import BytesIO
+
     from PIL import Image
 
     from backend.api.dependencies import get_data_root, get_question_bank_db_path
@@ -1226,7 +1281,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         student = roster[str(student_id)]
         name, code = student["name"], student["code"]
         deck["classroom"]["praise"] = [{"label": "另解亮点", "item_id": first, "student_ids": [student_id]}]
-        topic = dict(key="cause-test", kind="cause", title="忽略条件", student_ids=[student_id])
+        topic = {"key": "cause-test", "kind": "cause", "title": "忽略条件", "student_ids": [student_id]}
         item = deck["cards"][first]["items"][0]
         for cid in (first, second):
             card = deck["cards"][cid]
@@ -1236,16 +1291,16 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
             card["items"][0]["parts"][0]["included"] = True
         answer = f"姓名：{name}；学号：{code}；合成错答"
         item["wrong_answers"] = {"frequent": [{"answer_html": answer, "count": 1, "student_ids": [student_id]}], "other": []}
-        marks = [dict(step=1, brief=f"{name} 忽略条件", box=dict(page="front", x=.4, y=.4, w=.2, h=.2))]
-        sample = dict(key="503:907", label=name, answer_html=answer, alternative=False, marks=marks)
+        marks = [{"step": 1, "brief": f"{name} 忽略条件", "box": {"page": "front", "x": .4, "y": .4, "w": .2, "h": .2}}]
+        sample = {"key": "503:907", "label": name, "answer_html": answer, "alternative": False, "marks": marks}
         item["lesson_samples"] = {"wrong": [sample, dict(sample, key="503:908")],
                                   "comparison": [dict(sample, key="504:907", alternative=True)]}
         part = item["parts"][0]
-        part["steps"] = [dict(id="S1", prompt_html="", hint_html="", task_html="", results_html=["规范步骤甲"],
-                              errors=[], keys=[], counts={"met": 1, "independent": 1}, first_loss_students=[student_id])]
+        part["steps"] = [{"id": "S1", "prompt_html": "", "hint_html": "", "task_html": "", "results_html": ["规范步骤甲"],
+                              "errors": [], "keys": [], "counts": {"met": 1, "independent": 1}, "first_loss_students": [student_id]}]
         item["distribution"] = {"total": 2, "correct": 1, "answer_html": "标准填空答案", "groups": [
-            dict(answer="C", answer_html="C", blank=False, count=1, matches_answer=False,
-                 note={"category": "审题错误", "pattern": "忽略符号条件", "explanation": "将负数直接开方"})]}
+            {"answer": "C", "answer_html": "C", "blank": False, "count": 1, "matches_answer": False,
+                 "note": {"category": "审题错误", "pattern": "忽略符号条件", "explanation": "将负数直接开方"}}]}
         proof = deck["cards"][second]["items"][0]
         proof["errors_unplaced"] = [_card("SYN-cause", source="整理错因", predicted=False,
                                           title=f"{name} 漏写边长依据", count=1, details=[f"{code} 直接列式"])]
@@ -1269,6 +1324,13 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
             101: {"A": "TEST-选项提示"}, 102: {"-2": "TEST-填空提示"},
         }
         deck["cards"][first]["bank_id"] = item["bank_id"] = 101
+        part["steps"][0].update(task_html="<b>保持等式成立</b>", title="配方")
+        part["steps"][0]["errors"] = [
+            _card("real-test", source="整理错因", predicted=False, title="遗漏等号成立条件", count=1),
+            _card("name-test", source="整理错因", predicted=False, title=f"{name} 漏减常数", count=1),
+            _card("code-test", source="整理错因", predicted=False, title=f"{code} 未配方", count=1),
+            _card("guess-test", source="题库预测", predicted=True, title="审题不完整", count=1),
+        ]
         item["type_key"] = "type-test"
         attach_variants(deck["cards"], bank_path, root)
         assert [v["id"] for v in deck["cards"][first]["variant_candidates"]] == [102]
@@ -1282,6 +1344,18 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         store.publish_source(draft["source_id"], deck, {})
         draft.update(plan=deepcopy(legacy), source_version=source_version(db, sid, reports, bank_path))
         write_json_atomic(store.path, draft)
+        selection = dict(source_id=draft["source_id"], item_id=item["id"], revision=draft["revision"])
+        assert client.post(route + "/generation-source", params={**selection, "revision":0}).status_code == 409
+        assert client.post(route + "/generation-source", params={**selection,"step_id":"S1","error_id":"name-test"}).status_code == 409
+        attached = client.post(route + "/generation-source", params={**selection,"step_id":"S1","error_id":"real-test"})
+        assert attached.status_code == 200, attached.text
+        cards = client.get("/api/question-generation/board").json()["cards"]
+        source_card = next(c for c in cards if c["id"] == attached.json()["card"])
+        assert [(t["label"], t["count"]) for t in source_card["targets"]] == [("遗漏等号成立条件", 1)]
+        target = source_card["targets"][0]
+        assert target["id"] == attached.json()["target"] and target["correct_requirement"] == "保持等式成立"
+        assert "配方" in target["target_step"] and "规范步骤甲" not in str(target)
+        assert "student_ids" not in str(source_card) and "合成错答" not in str(source_card)
 
         working = client.get(route).json()["deck"]
         assert working["settings"] == {"opening": True, "theme_names": True, "recap": True, "praise_names": False}
@@ -1302,8 +1376,8 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         canvas = BytesIO()
         with Image.new("RGB", (64, 64), "black") as img:
             img.save(canvas, format="JPEG")
-        layout = [dict(page="front", x=0, y=0, w=1, h=1, left=0, top=0, width=1, height=1,
-                       identity_masks=[dict(page="front", x=0, y=0, w=1, h=.18)])]
+        layout = [{"page": "front", "x": 0, "y": 0, "w": 1, "h": 1, "left": 0, "top": 0, "width": 1, "height": 1,
+                       "identity_masks": [{"page": "front", "x": 0, "y": 0, "w": 1, "h": .18}]}]
         crops = []
         scoped.setattr(ReviewMediaService, "detail_crop_layout", lambda *_args, **_kwargs: layout)
 
@@ -1317,8 +1391,8 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         public = projected.json()
         assert public["blocks"][0]["cards"] == [second, first]
         topic = public["theme_diagnosis"]["themes"][0]
-        assert topic == dict(title="忽略条件", questions=["1", "2"], count=1,
-                             names=[f"{name}（{student['class_name']}）" if student["class_name"] else name])
+        assert topic == {"title": "忽略条件", "questions": ["1", "2"], "count": 1,
+                             "names": [f"{name}（{student['class_name']}）" if student["class_name"] else name]}
         assert "themes" not in public["opening"] and "themes" not in public["recap"]
         assert [row["question"] for row in public["recap"]["corrections"]] == ["2", "1"]
         assert name not in json.dumps(public["cards"], ensure_ascii=False)
@@ -1331,7 +1405,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
             assert masked.getpixel((20, 50)) == (0, 0, 0)
         taught = public["cards"][first]["items"][0]
         assert taught["solution"][0]["html"] == ["规范步骤甲"]
-        assert taught["distribution"][0] == dict(answer_html="答对", count=1, correct=True, blank=False)
+        assert taught["distribution"][0] == {"answer_html": "答对", "count": 1, "correct": True, "blank": False}
         assert taught["distribution"][1]["tag"] == "忽略符号条件"
         assert public["cards"][first]["variants"][0]["answer_html"] == "<div class=\"pb\">变式答案</div>"
         short = public["cards"][second]["items"][0]
@@ -1347,7 +1421,7 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         job_id = client.post(route + "/exports", json={"revision": revision}).json()["id"]
         manager.wait(job_id, timeout=20)
         job = manager.get(job_id)
-        assert job.status == "succeeded" and job.result["model_calls"] == 0 and job.payload["layout_version"] == 5
+        assert job.status == "succeeded" and job.result["model_calls"] == 0 and job.payload["layout_version"] == 6
         document = client.get(f"{route}/exports/{job_id}/html").text
         payload = document.split('id="lesson-data">', 1)[1].split("</script>", 1)[0]
         assert json.loads(payload) == public
@@ -1369,6 +1443,62 @@ def report_results__check_classroom(api, root, monkeypatch, question_bank_databa
         masked_html = client.get(f"{route}/exports/{masked_job}/html").text
         assert masked_job != job_id and name not in masked_html and f"学号：{code}" not in masked_html
         assert json.loads(masked_html.split('id="lesson-data">', 1)[1].split("</script>", 1)[0]) == degraded
+
+        # Opening a compatible parent draft must not overwrite it or lose teacher revisions.
+        parent_store = LessonStore(reports, sid, "TEST-legacy")
+        parent_store.publish_source(draft["source_id"], deck, {})
+        write_json_atomic(parent_store.legacy_path, draft)
+        assert parent_store.load() == draft
+        assert not parent_store.path.exists()
+        for card_plan in legacy["cards"].values():
+            for old_item in card_plan["items"].values():
+                old_item.pop("teaching", None)
+        from backend.api.schemas.review_lessons import LessonPlan
+        LessonPlan.model_validate(legacy)
+
+        teaching = working["cards"][first]["items"][0]["teaching"]
+        teaching.update(included=True, countdown=90, variantIds=[102], sampleIds=[])
+        teaching["plugins"]["paper"] = False
+        plan["cards"][first]["items"][item["id"]]["teaching"] = teaching
+        body = {"revision": saved["revision"], "plan": plan}
+        for invalid in ({"countdown": 0}, {"sampleIds": ["bogus"]}, {"displayMode": "compare"},
+                        {"variantIds": [102, 102]}, {"plugins": {"unknown": True}}):
+            bad = deepcopy(body)
+            bad["plan"]["cards"][first]["items"][item["id"]]["teaching"].update(invalid)
+            assert client.put(route, json=bad).status_code == 422
+        updated = client.put(route, json=body)
+        assert updated.status_code == 200
+        revision = updated.json()["draft"]["revision"]
+        assert client.get(route).json()["deck"]["cards"][first]["items"][0]["teaching"] == teaching
+        preview = client.post(route + "/stage", params={"source_id": draft["source_id"]},
+                              json={**body, "revision": revision, "question": item["id"]})
+        assert preview.status_code == 200
+        documents = {}
+        for mode in ("classroom", "share"):
+            request = {"revision": revision, "exportMode": mode}
+            job_id = client.post(route + "/exports", json=request).json()["id"]
+            manager.wait(job_id, timeout=20)
+            result = manager.get(job_id)
+            assert result.status == "succeeded" and result.result["model_calls"] == 0
+            assert client.post(route + "/exports", json=request).json()["id"] == job_id
+            html = client.get(f"{route}/exports/{job_id}/html").text
+            documents[mode] = html
+            data = json.loads(html.split('id="lesson" type="application/json">')[1].split("</script>")[0])
+            assert data["private"] is (mode == "classroom")
+            question = next(q for q in data["questions"] if q["id"] == item["id"])
+            assert question["countdown"] == 90 and question["variants"][0]["id"] == 102
+            assert "font/woff2;base64" in html and "connect-src 'none'" in html
+            if mode == "share":
+                # Short numeric codes can also occur inside embedded font metrics.
+                assert name not in html and f'学号：{code}' not in html
+                assert f'"{code}"' not in json.dumps(data, ensure_ascii=False)
+                assert "audience" not in data and all(set(g) == {"count"} for g in data["groups"])
+                for key in ("profiles", "losses", "people", "score", "student_id", "sampleIds", "roster"):
+                    assert f'"{key}":' not in json.dumps(data)
+            else:
+                assert name in html and data["audience"]["roster"]
+                assert all(len(set(g["people"])) == g["count"] for g in data["groups"])
+        assert documents["classroom"] != documents["share"]
 
 
 def report_results__write_legacy_results(root: Path, style: str, session_id: int = 7) -> dict[int, dict]:

@@ -163,7 +163,7 @@ def request_read(
 
     settings = _active_llm_settings()
     if settings is None or not settings.config_model:
-        raise ConfigSourceParseError("whole_paper_read", "请先在模型设置中配置内容生成模型。")
+        raise ConfigSourceParseError("whole_paper_read", "请先在模型设置中配置通用模型。")
     parts = [("text", _PROMPT)]
     input_bytes = 0
     for role, doc in (("paper", paper), ("answer", answer)):

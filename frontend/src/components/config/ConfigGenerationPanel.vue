@@ -356,7 +356,8 @@ const intakeLinkPlan = computed(() => {
   return (value && typeof value === 'object') ? value as Record<string, number> : null
 })
 const intakeFailedSourceRefs = computed(() => {
-  const value = job.value?.result.exam_intake_failed_source_refs
+  const pending = job.value?.result.classification_pending_source_refs
+  const value = Array.isArray(pending) && pending.length ? pending : job.value?.result.exam_intake_failed_source_refs
   if (Array.isArray(value)) {
     return value.filter((id): id is string => typeof id === 'string' && /^Q?\d+$/.test(id))
   }
@@ -557,6 +558,7 @@ const importDetailsVisible = computed(() => {
   return (
     (terminal.value && !!questionBankSyncCopy.value && !intakeBlocked.value && !completeSuccess.value)
     || supplementalNotes.value.length > 0
+    || canResumeIntake.value
     || !!chapterTypeSummary.value
     || intakeBlocked.value
     || localJsonRepairs.value.length > 0
@@ -1089,11 +1091,14 @@ watch(
         正在后台补分类，可继续{{ importLayout ? '导入成绩' : '本场赋分' }}。
       </p>
       <p v-else-if="(scoringDraftAvailable || completeSuccess) && intakeFailedSourceRefs.length" class="app-notice" role="status">
-        {{ intakeFailedSourceRefs.join('、') }} 的分类待补，可在题库补齐。
+        {{ intakeFailedSourceRefs.join('、') }} 的分类记录待核对，不影响{{ importLayout ? '导入成绩' : '赋分和批改' }}。
+        <span v-for="row in intakeNotes.filter(note => ['invalid', 'uncertain', 'saved', 'unsent'].includes(note.kind))" :key="row.question_id">
+          {{ row.question_id }} · {{ row.reason }}
+        </span>
         <AppButton v-if="canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)" name="补齐入库资料"
           variant="secondary" size="small" :disabled="submitting || workspacePending"
           @click="completeIntakeMaterials()">补齐入库资料</AppButton>
-        <AppButton v-else-if="canResumeIntake" name="核对本地记录" variant="secondary" size="small"
+        <AppButton v-if="canResumeIntake" name="核对本地记录" variant="secondary" size="small"
           :disabled="submitting || workspacePending" @click="retrySelected(true)">核对本地记录（免费）</AppButton>
       </p>
       <div v-else-if="intakeBlocked" class="config-generation__partial config-generation__intake-alert" role="alert">
@@ -1366,14 +1371,14 @@ watch(
           @click="startGeneration()"
         >开始分析并入库</AppButton>
         <AppButton
-          v-else-if="canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)"
+          v-else-if="!completeSuccess && canResumeIntake && (intakeLinkPlan || uncertainLinkPlan)"
           name="补齐入库资料"
           variant="primary"
           :disabled="submitting || workspacePending"
           @click="completeIntakeMaterials()"
         >补齐入库资料</AppButton>
         <AppButton
-          v-else-if="canResumeIntake"
+          v-else-if="!completeSuccess && canResumeIntake"
           name="继续保存入库资料"
           variant="primary"
           :disabled="submitting || workspacePending"

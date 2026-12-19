@@ -1,38 +1,22 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
-import { GripVertical } from '@lucide/vue'
-import AppButton from '../design-system/AppButton.vue'
-import StatePanel from '../design-system/StatePanel.vue'
-import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { nextTick, ref, watch } from 'vue'
 import type { LessonBlock, LessonCard, LessonDeck } from '../../api/review-lessons'
 
 const props = defineProps<{
   blocks: { block: LessonBlock; cards: LessonCard[] }[]
   view: LessonDeck['view']
   selectedId: string | null
-  onSelect(type: 'block' | 'card', id: string): void
-  onCycleTier(cardId: string): void
-  onArrange(cardId: string, value: boolean): void
-  onBatch(tier: '精讲' | '略讲'): void
+  focusItem?: string
+  priorities: string[]
+  onSelect(id: string, cardId: string): void
+  onBatch(mode: 'all' | 'errors' | 'default' | 'toggle', id?: string): void
   onMove(view: LessonDeck['view'], blockId: string, cardId: string, anchorId: string | null, before: boolean): void
-  onPart(itemId: string, partKey: string, value: boolean): void
+
 }>()
 
 const dragId = ref<string | null>(null)
 const outline = ref<HTMLElement | null>(null)
-const showSkipped = ref(false)
-const pct = (r: number | null) => r == null ? '—' : Math.round(r * 100) + '%'
-const outlineCards = computed(() => props.blocks.flatMap(({ cards }) => cards))
-const skippedCount = computed(() => outlineCards.value.filter(card => card.tier === '不讲').length)
-const visibleBlocks = computed(() => props.blocks.flatMap(({ block, cards }) => {
-  const visible = cards.filter(card => showSkipped.value || card.tier !== '不讲' || card.id === props.selectedId)
-  return visible.length ? [{ block, cards: visible }] : []
-}))
-const tierStat = (t: '精讲' | '略讲') => {
-  const all = outlineCards.value.filter(c => c.tier === t)
-  return { n: all.filter(c => c.arranged).length, total: all.length }
-}
-const partCount = (c: LessonCard) => c.items.reduce((n, i) => n + i.parts.length, 0)
+const loss = (rate: number | null) => rate === null ? '暂无成绩' : `失分 ${Math.round((1-rate)*100)}%`
 
 function focusAdjacent(event: KeyboardEvent) {
   if (event.defaultPrevented || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
@@ -45,13 +29,14 @@ function focusAdjacent(event: KeyboardEvent) {
     index + (event.key === 'ArrowUp' ? -1 : 1)
   const id = buttons[next]?.closest<HTMLElement>('[data-cid]')?.dataset.cid
   if (id) {
-    props.onSelect('card', id)
+    props.onSelect(buttons[next]!.dataset.item!, id)
     void nextTick(() => buttons[next]?.focus({ preventScroll: true }))
   }
 }
-watch([() => props.selectedId, () => props.view], async () => {
+watch([() => props.selectedId, () => props.focusItem, () => props.view], async () => {
   await nextTick()
-  outline.value?.querySelector('.rl-card-sel')?.scrollIntoView({ block: 'nearest' })
+  const selected = outline.value?.querySelector('.rl-card-sel')
+  ;(selected?.querySelector('.rl-part-focus') ?? selected)?.scrollIntoView({ block: 'nearest' })
 }, { immediate: true })
 
 function dragstart(e: DragEvent, card: LessonCard) {
@@ -107,62 +92,33 @@ function dragend(e: DragEvent) {
 </script>
 
 <template>
-  <div v-if="blocks.length" ref="outline" class="rl-outline" @keydown="focusAdjacent">
+  <aside ref="outline" class="rl-outline" aria-label="讲评选题" @keydown="focusAdjacent">
     <div class="rl-batchbar">
-      <TCheckbox v-for="t in (['精讲', '略讲'] as const)" :key="t" class="rl-batch"
-        :checked="tierStat(t).n > 0 && tierStat(t).n === tierStat(t).total"
-        :indeterminate="tierStat(t).n > 0 && tierStat(t).n < tierStat(t).total"
-        :disabled="!tierStat(t).total" @change="props.onBatch(t)">
-        {{ t }} 已选 {{ tierStat(t).n }}/{{ tierStat(t).total }}
-      </TCheckbox>
-      <AppButton v-if="skippedCount" variant="disclosure" size="small" :aria-expanded="showSkipped"
-        @click="showSkipped = !showSkipped">{{ showSkipped ? '收起不讲题' : '显示不讲题' }}（{{ skippedCount }}）</AppButton>
+      <button @click="onBatch('all')">全选</button>
+      <button title="得分率低于 75% 的题目" @click="onBatch('errors')">仅选高频错题</button>
+      <button @click="onBatch('default')">恢复默认</button>
     </div>
-    <StatePanel v-if="!visibleBlocks.length" compact kind="empty" title="全部题卡已设为不讲">
-      <template #actions><AppButton size="small" @click="showSkipped = true">查看不讲题</AppButton></template>
-    </StatePanel>
-    <div v-for="{ block, cards } in visibleBlocks" :key="block.id" class="rl-block">
-      <button type="button" class="rl-block-head app-text-action" @click="props.onSelect('block', String(block.id))">
-        {{ block.title }}<span class="rl-block-rate">{{ pct(block.rate) }}</span>
-      </button>
-      <div class="rl-main" @dragover="dragover" @drop="drop($event, block)">
-        <div v-for="(card, index) in cards" :key="card.id" class="rl-card"
-          :class="{ 'rl-card-sel': selectedId === card.id, 'rl-card-off': !card.arranged }"
-          draggable="true" :data-cid="card.id" @dragstart="dragstart($event, card)" @dragend="dragend">
-          <div class="rl-card-head">
-            <GripVertical class="rl-grip" :size="15" aria-hidden="true" />
-            <TCheckbox :checked="card.arranged" title="安排进讲评" :aria-label="`安排第 ${card.label} 题进讲评`"
-              @change="checked => props.onArrange(card.id, checked)" />
-            <button type="button" class="rl-card-label app-text-action" :aria-pressed="selectedId === card.id"
-              title="上下方向键切换题卡" @click="props.onSelect('card', card.id)">第 {{ card.label }} 题</button>
-            <button type="button" class="rl-tier" :class="'rl-tier-' + card.tier"
-              :aria-label="`第 ${card.label} 题，${card.tier}，切换讲法`"
-              :title="card.tier_estimated ? '参考分档（无得分率），点击切换' : '点击切换讲法'"
-              @click="props.onCycleTier(card.id)">{{ card.tier }}</button>
-            <span class="rl-card-rate">{{ pct(card.rate) }}</span>
-            <span v-if="card.not_full" class="rl-card-nf">未满分 {{ card.not_full }} 人</span>
-          </div>
-          <div v-if="selectedId === card.id || partCount(card) > 1" class="rl-card-body">
-            <template v-if="partCount(card) > 1">
-              <template v-for="item in card.items" :key="item.id">
-                <TCheckbox v-for="part in item.parts" :key="part.key" class="rl-part"
-                  :checked="part.included"
-                  @change="checked => props.onPart(item.id, part.key, checked)">
-                  包含{{ part.label ? ' ' + part.label : '该问' }}
-                  <span class="rl-part-rate">{{ pct(item.rate) }}</span>
-                </TCheckbox>
-              </template>
-            </template>
-            <div v-if="selectedId === card.id && cards.length > 1" class="rl-order">
-              <button type="button" class="app-text-action" :disabled="index === 0"
-                @click="props.onMove(view, block.id, card.id, cards[index - 1]?.id ?? null, true)">上移</button>
-              <button type="button" class="app-text-action" :disabled="index === cards.length - 1"
-                @click="props.onMove(view, block.id, card.id, cards[index + 1]?.id ?? null, false)">下移</button>
-            </div>
+    <div class="rl-scroll">
+      <section v-for="{ block, cards } in blocks" :key="block.id" class="rl-main"
+        @dragover="dragover" @drop="drop($event, block)">
+        <h4>{{ block.title }}</h4>
+        <div v-for="card in cards" :key="card.id" :data-cid="card.id" class="rl-card"
+          :class="{ 'rl-card-sel': selectedId === card.id }" draggable="true"
+          @dragstart="dragstart($event, card)" @dragend="dragend">
+          <div v-for="item in card.items" :key="item.id" class="rl-row"
+            :class="{ 'rl-part-focus': item.id === focusItem }">
+            <input type="checkbox" :checked="item.teaching.included" :aria-label="'纳入 ' + item.id"
+              @change="onBatch('toggle', item.id); onSelect(item.id, card.id)">
+            <button class="rl-card-label" :data-item="item.id" :aria-pressed="item.id === focusItem"
+              @click="onSelect(item.id, card.id)">
+              <strong>{{ item.id.replace(/\(P(\d+)\)/, '($1)') }}</strong>
+              <span v-if="priorities.includes(item.id) || item.studio?.focus" class="rl-key">重点</span>
+              <span class="rl-part-rate">{{ loss(item.rate) }}</span>
+              <small v-if="item.studio?.cause || item.topics?.length">{{ item.studio?.cause || item.topics?.[0]?.title }}</small>
+            </button>
           </div>
         </div>
-      </div>
+      </section>
     </div>
-  </div>
-  <StatePanel v-else compact kind="empty" title="当前视图没有题卡" />
+  </aside>
 </template>

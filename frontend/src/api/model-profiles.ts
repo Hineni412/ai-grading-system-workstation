@@ -14,8 +14,8 @@ export const MODEL_PROFILE_LIMITS = {
 
 export type RequestSpeedMode = 'automatic' | 'conservative' | 'custom'
 export type ModelTaskKey =
-  | 'content_generation'
-  | 'grading'
+  | 'question_generation'
+  | 'general'
 
 export const REASONING_EFFORT_LABELS = {
   none: '关闭（none）',
@@ -58,8 +58,8 @@ export function copyModelTaskBindings(
   bindings: ModelTaskBindings,
 ): ModelTaskBindings {
   return {
-    content_generation: { ...bindings.content_generation },
-    grading: { ...bindings.grading },
+    question_generation: { ...bindings.question_generation },
+    general: { ...bindings.general },
   }
 }
 
@@ -87,6 +87,7 @@ export interface ModelProfilesState {
   active_profile_name: string | null
   active_profile: ModelProfile | null
   task_bindings: ModelTaskBindings
+  math_generation_enabled: boolean
   openai_reasoning_efforts: Record<string, ReasoningEffort[]>
   provider_presets: Record<string, ProviderPreset>
 }
@@ -273,12 +274,14 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
       'active_profile_name',
       'active_profile',
       'task_bindings',
+      'math_generation_enabled',
       'openai_reasoning_efforts',
       'provider_presets',
     ])
     || !Array.isArray(value.profiles)
     || !value.profiles.every(isModelProfile)
     || !(value.active_profile === null || isModelProfile(value.active_profile))
+    || typeof value.math_generation_enabled !== 'boolean'
     || !isModelTaskBindings(value.task_bindings)
     || !isReasoningEffortMap(value.openai_reasoning_efforts)
     || !isProviderMap(value.provider_presets)
@@ -319,6 +322,7 @@ export function decodeModelProfilesState(value: unknown): ModelProfilesState {
     active_profile_name: activeProfileName,
     active_profile: activeProfile === null ? null : { ...activeProfile },
     task_bindings: copyModelTaskBindings(value.task_bindings as ModelTaskBindings),
+    math_generation_enabled: value.math_generation_enabled,
     openai_reasoning_efforts: value.openai_reasoning_efforts,
     provider_presets: value.provider_presets,
   }
@@ -348,7 +352,7 @@ function isProviderMap(value: unknown): value is Record<string, ProviderPreset> 
 
 function isModelTaskBindings(value: unknown): value is ModelTaskBindings {
   if (!isRecord(value) || !hasExactKeys(value, [
-    'content_generation', 'grading',
+    'question_generation', 'general',
   ])) return false
   return Object.values(value).every((binding) => (
     isRecord(binding)
@@ -677,9 +681,10 @@ export const modelProfilesApi = {
     bindings: ModelTaskBindings,
     signal?: AbortSignal,
   ): Promise<ModelProfilesState> {
-    for (const binding of Object.values(bindings)) {
+    for (const [role, binding] of Object.entries(bindings)) {
+      if (role === 'question_generation' && !binding.profile_name && !binding.model && !binding.reasoning_effort) continue
       if (!binding.profile_name || !binding.model.trim()) {
-        throw new ModelProfileInputError('请为每项任务选择服务账号并填写模型名称。')
+        throw new ModelProfileInputError('请选择通用模型，并补全已分配的命题模型名称。')
       }
     }
     return apiClient.request('/api/model-profiles/routing/task-bindings', {

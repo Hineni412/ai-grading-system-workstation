@@ -185,8 +185,7 @@
 }
 
 .review-rubric-point--active {
-  border-inline-start-color: var(--color-accent);
-  box-shadow: inset 2px 0 0 var(--color-accent);
+  background: var(--color-bg-selected);
 }
 
 .review-rubric-point__header {

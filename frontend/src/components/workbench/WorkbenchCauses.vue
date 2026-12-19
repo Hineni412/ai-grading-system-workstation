@@ -1,55 +1,74 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
-import { Check, ChevronRight, CircleHelp, Plus, Presentation } from '@lucide/vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import { Check, ChevronRight, Plus } from '@lucide/vue'
 import type { Finding } from '../../api/overview-findings'
+import { useResultsCenterStore } from '../../stores/results-center'
 import AppButton from '../design-system/AppButton.vue'
-import AppDialog from '../design-system/AppDialog.vue'
+import AppHelpTooltip from '../design-system/AppHelpTooltip.vue'
 import FindingComparison from '../results-center/FindingComparison.vue'
 import { classDisplayLabel } from '../results-center/results-overview'
-import { groupBy, stateNames, studentIds, usable } from '../results-center/finding-groups'
-import { candidateMinimum, questionLabel, repeatMinimum, singleMinimum, type Cause, type Highlights } from './workbench-report'
+import { groupBy, usable } from '../results-center/finding-groups'
+import { candidateMinimum, causeKey, questionLabel, repeatMinimum, singleMinimum, type Cause, type EvidencePosition, type Highlights } from './workbench-report'
 
 const props = defineProps<{ data: Highlights; session: number; lessonTarget?: HTMLElement }>()
+const scores = useResultsCenterStore()
 const emit = defineEmits<{ open: [path: string] }>()
 const chosen = defineModel<Cause[]>('chosen', { required: true })
-const dialog = defineModel<'people' | 'spread' | 'lesson' | 'rules' | null>('dialog', { required: true })
-const active = shallowRef<Cause>()
-const example = ref(0)
-const fact = computed(() => active.value?.examples[example.value])
+const position = defineModel<EvidencePosition>('position', { required: true })
+const active = computed(() => {
+  const options = [...props.data.suggested, props.data.small].filter((c): c is Cause => !!c)
+  return options.find(c => causeKey(c) === position.value.cause) ?? options[0]
+})
+const fact = computed(() => active.value?.examples.find(f => f.question_id === position.value.question)
+  ?? active.value?.examples.find(usable) ?? active.value?.examples[0])
 const included = computed(() => active.value && chosen.value.includes(active.value))
 const spread = computed(() => props.data.spread)
-const known = computed(() => {
-  const records = props.data.scope.byItem.get(spread.value?.id ?? '') ?? []
-  return [...groupBy(records, f => f.title || [f.skill?.label, f.kind].filter(Boolean).join(' · '))]
-    .map(([label, facts]) => ({ label, count: studentIds(facts).length })).sort((a, b) => b.count - a.count)
-})
-const labels = { people: '失分证据', spread: '失分分布', lesson: '本次讲评重点', rules: '筛选依据' }
-function select(c?: Cause) {
-  active.value = c
-  example.value = Math.max(0, c?.examples.findIndex(usable) ?? 0)
+const people = computed(() => groupBy(active.value?.rows ?? [], f => f.student_id))
+const rows = computed(() => position.value.student && active.value && causeKey(active.value) === position.value.cause
+  ? people.value.get(position.value.student) : undefined)
+const roster = ref<HTMLElement>()
+const records = ref<HTMLElement>()
+watch([roster, records, () => position.value.student], async () => {
+  await nextTick()
+  const list = roster.value
+  if (records.value) records.value.scrollTop = position.value.recordsTop ?? 0
+  if (list && position.value.listTop) list.scrollTop = position.value.listTop
+  const selected = list?.querySelector<HTMLElement>('[aria-pressed=true]')
+  if (list && selected) {
+    const { top, bottom } = selected.getBoundingClientRect()
+    const bounds = list.getBoundingClientRect()
+    list.scrollTop += Math.min(0, top - bounds.top) + Math.max(0, bottom - bounds.bottom)
+  }
+}, { immediate: true, flush: 'post' })
+function select(c: Cause) {
+  if (c !== active.value) position.value = { cause: causeKey(c) }
 }
-watch(() => props.data, data => { select(data.suggested[0] ?? data.small) }, { immediate: true })
 function toggle() {
   const c = active.value
   if (c) chosen.value = included.value ? chosen.value.filter(x => x !== c) : [...chosen.value, c]
 }
-const person = ref<number>()
-const people = computed(() => groupBy(active.value?.rows ?? [], f => f.student_id))
-const rows = computed(() => person.value ? people.value.get(person.value) : [])
-function showPeople() {
-  person.value = active.value?.repeat[0] ?? fact.value?.student_id
-  dialog.value = 'people'
+function showPeople(student?: number) {
+  if (!active.value || student === position.value.student) return
+  position.value = { cause: causeKey(active.value), question: fact.value?.question_id, student,
+    expanded: position.value.expanded, listTop: roster.value?.scrollTop }
+}
+function expandRecord(index: number, expanded: boolean) {
+  const open = new Set(position.value.openRecords)
+  if (expanded) open.add(index)
+  else open.delete(index)
+  position.value = { ...position.value, openRecords: [...open] }
 }
 function identity(id: number) {
   const s = props.data.scope.studentsById.get(id)!
   return [classDisplayLabel(s.class_name ?? ''), s.student_name, s.student_code].filter(Boolean).join(' · ')
 }
-function openQuestion(question: string, tab = 'analysis') {
-  emit('open', '/results?tab=' + tab + '&session=' + props.session + '&question=' + encodeURIComponent(question))
+function openQuestion(question: string) {
+  emit('open', '/results?tab=analysis&session=' + props.session + '&question=' + encodeURIComponent(question))
 }
 function review(f: Finding) {
   const item = props.data.scope.studentsById.get(f.student_id)?.items.find(i => i.question_id === f.question_id)
   if (!item) return
+  scores.setReviewNavigation({ sessionId: props.session, studentIds: [...people.value.keys()] })
   const params = new URLSearchParams({ session: String(props.session), question: f.question_id,
     item: item.review_item_id, student: String(f.student_id), scope: 'all', entry: 'results' })
   emit('open', '/grading?' + params)
@@ -59,15 +78,18 @@ function review(f: Finding) {
   <aside class="workbench-panel workbench-side causes">
     <header class="workbench-panel-heading">
       <h2>本场错因</h2>
-      <AppButton variant="ghost" size="small" @click="dialog = 'rules'">
-        <CircleHelp :size="15" />筛选依据
-      </AppButton>
+      <AppHelpTooltip label="筛选依据">
+        <p><b>重点讲</b>　至少 {{ repeatMinimum }} 人在两道或更多题的同一关键步骤犯同类错误，反复人数超过按各班各题失分名单估算的随机重叠人数加两倍标准差。</p>
+        <p><b>简短提醒</b>　同题、同一步骤和同一归类至少 {{ singleMinimum }} 人出现相同错因。优先展示有更多作答可对照的错因。</p>
+        <p><b>候选讲评</b>　没有上述推荐时，选一组 {{ candidateMinimum }}～{{ singleMinimum - 1 }} 人的共同错因，至少一半人有作答可对照。需手动加入讲评。</p>
+        <p>最多预选两处，每组按学生去重。其他共同错法可单列跟进。空白、未做完、原因不明或记录不全的作答不推断错因。</p>
+      </AppHelpTooltip>
     </header>
-    <button v-for="(c, i) in data.suggested" :key="i" type="button" class="choice" :aria-pressed="active === c" @click="select(c)">
+    <button v-for="(c, i) in data.suggested" :key="i" type="button" class="choice app-choice-mark" :aria-pressed="active === c" @click="select(c)">
       <span class="line">
         <span v-if="c === data.candidate" class="tag candidate">候选讲评</span>
         <span v-else class="tag" :class="{ brief: !c.repeat.length }">{{ c.repeat.length ? '重点讲' : '简短提醒' }}</span>
-        <span>第 {{ c.questions.map(questionLabel).join('、') }} 题</span><ChevronRight :size="16" />
+        <span>第 {{ c.questions.map(questionLabel).join('、') }} 题</span>
       </span>
       <strong>{{ c.title }}</strong>
       <span class="line counts">
@@ -81,34 +103,63 @@ function review(f: Finding) {
     <div v-if="spread" class="spread">
       <div class="line">
         <strong>第 {{ questionLabel(spread.id) }} 题 · 失分分布</strong>
-        <AppButton size="small" variant="ghost" @click="dialog = 'spread'">看分布<ChevronRight :size="14" /></AppButton>
+        <AppButton id="workbench-spread" size="small" variant="ghost" @click="openQuestion(spread.id)">查看本题分析<ChevronRight :size="14" /></AppButton>
       </div>
       <div class="meter"><i :style="{ width: spread.known / spread.total * 100 + '%' }" /></div>
       <div class="line counts"><span>{{ spread.total }} 人失分</span><span>明确错因 {{ spread.known }} 人</span>
         <span>难以判断 {{ spread.unknown }} 人</span></div>
     </div>
-    <button v-if="data.small" class="small-group" :aria-pressed="active === data.small" type="button" @click="select(data.small)">
+    <button v-if="data.small" class="small-group app-choice-mark" :aria-pressed="active === data.small" type="button" @click="select(data.small)">
       <span class="tag">{{ chosen.includes(data.small) ? '已选' : '小组跟进' }}</span>
-      <span>{{ data.small.students.length }} 人 · {{ data.small.title }}</span><ChevronRight :size="15" />
+      <span>{{ data.small.students.length }} 人 · {{ data.small.title }}</span>
     </button>
     <div class="all">
-      <AppButton variant="ghost" size="small" @click="emit('open', '/results?tab=causes')">全部错因分析<ChevronRight :size="15" /></AppButton>
+      <AppButton id="workbench-causes" variant="ghost" size="small" @click="emit('open', '/results?tab=causes&session=' + session)">全部错因分析<ChevronRight :size="15" /></AppButton>
     </div>
   </aside>
   <Teleport v-if="active && fact && lessonTarget" :to="lessonTarget">
     <section class="workbench-panel lesson-detail">
       <header class="workbench-panel-heading">
         <h2>{{ active.title }}</h2>
-        <div class="questions">
-          <AppButton v-for="(q, i) in active.questions" :key="q" size="small"
-            :variant="example === i ? 'secondary' : 'ghost'" :aria-pressed="example === i"
-            @click="example = i">第 {{ questionLabel(q) }} 题</AppButton>
+        <span v-if="!rows && active.questions.length === 1" class="single-question">第 {{ questionLabel(fact.question_id) }} 题</span>
+        <div v-else-if="!rows" class="questions">
+          <AppButton v-for="q in active.questions" :key="q" size="small"
+            :variant="fact.question_id === q ? 'secondary' : 'ghost'" :aria-pressed="fact.question_id === q"
+            @click="position = { cause: causeKey(active), question: q }">第 {{ questionLabel(q) }} 题</AppButton>
         </div>
       </header>
-      <FindingComparison :fact="fact" />
+      <div v-if="rows" id="workbench-evidence" class="evidence">
+        <div ref="roster" class="people" role="group" aria-label="选择学生" @scroll="position.listTop = roster?.scrollTop">
+          <button v-for="[id] in people" :key="id" type="button" class="app-choice-mark" :title="identity(id)" :aria-label="identity(id)"
+            :aria-pressed="position.student === id" @click="showPeople(id)">
+            <small>{{ classDisplayLabel(data.scope.studentsById.get(id)?.class_name ?? '') }}</small>
+            <b>{{ data.scope.studentsById.get(id)?.student_name }}</b>
+          </button>
+        </div>
+        <div :key="position.student" ref="records" class="records" aria-label="失分证据" role="region"
+          @scroll="position.recordsTop = records?.scrollTop">
+          <article v-for="(f, i) in rows" :key="i">
+            <div class="line">
+              <strong>第 {{ questionLabel(f.question_id) }} 题</strong>{{ f.score }} / {{ f.max_score }} 分
+              <div class="record-actions">
+                <AppButton v-if="rows.length > 1" :id="'workbench-question-' + i" variant="ghost" size="small"
+                  @click="openQuestion(f.question_id)">查看本题分析<ChevronRight :size="14" /></AppButton>
+                <AppButton :id="'workbench-paper-' + i" variant="ghost" size="small" @click="review(f)">查看作答<ChevronRight :size="14" /></AppButton>
+              </div>
+            </div>
+            <FindingComparison :fact="f" :expanded="position.openRecords?.includes(i) ?? false"
+              @update:expanded="expandRecord(i, $event)" />
+          </article>
+        </div>
+      </div>
+      <FindingComparison v-else v-model:expanded="position.expanded" :fact="fact" />
       <footer>
-        <AppButton variant="ghost" size="small" @click="showPeople">查看 {{ active.students.length }} 人的证据<ChevronRight :size="15" /></AppButton>
-        <AppButton variant="ghost" size="small" @click="openQuestion(fact.question_id)">查看本题</AppButton>
+        <AppButton id="workbench-show-evidence" variant="disclosure" size="small" :aria-expanded="!!rows"
+          @click="showPeople(rows ? undefined : active.repeat[0] ?? fact.student_id)">
+          {{ rows ? '收起证据' : '查看 ' + active.students.length + ' 人的证据' }}
+        </AppButton>
+        <AppButton v-if="!rows || rows.length === 1" id="workbench-question" variant="ghost" size="small"
+          @click="openQuestion(rows?.[0]?.question_id ?? fact.question_id)">查看本题分析<ChevronRight :size="14" /></AppButton>
         <AppButton size="small" :variant="included ? 'secondary' : 'primary'" :aria-pressed="included"
           :title="included ? '从本次讲评重点移出' : '加入本次讲评重点'" @click="toggle">
           <Check v-if="included" :size="15" /><Plus v-else :size="15" />{{ included ? '已加入讲评' : '加入讲评' }}
@@ -116,49 +167,5 @@ function review(f: Finding) {
       </footer>
     </section>
   </Teleport>
-  <AppDialog :open="!!dialog" :title="dialog ? labels[dialog] : ''" @update:open="!$event && (dialog = null)">
-    <div v-if="dialog === 'rules'" class="rules">
-      <p><b>重点讲</b>　至少 {{ repeatMinimum }} 人在两道或更多题的同一关键步骤犯同类错误，且反复人数明显高于随机重叠的预期。</p>
-      <p>按各班每道题的失分名单和这类错因的人数，估算随机分配错因时会有几人反复出错。实际人数超过预期加两倍估算标准差，才列为重点。</p>
-      <p><b>简短提醒</b>　同一道题至少 {{ singleMinimum }} 人有相同错因，按评分步骤和已有归类分开统计。优先展示有更多学生作答可与本步参考写法对照的错因。</p>
-      <p><b>候选讲评</b>　没有以上推荐时，从 {{ candidateMinimum }}～{{ singleMinimum - 1 }} 人的共同错因中选一组，至少一半人有作答可对照。点击「加入讲评」才会选中。</p>
-      <p>最多预选两处，其他共同错法可单列为小组跟进。每组按学生去重。空白、未做完、原因不明或缺少有效记录的作答不推断错因。</p>
-    </div>
-    <template v-if="dialog === 'people' && active">
-      <p>{{ active.title }} · {{ active.students.length }} 人</p>
-      <div class="people">
-        <button v-for="[id, items] in people" :key="id" type="button" :aria-pressed="person === id" @click="person = id">
-          {{ identity(id) }} · 第 {{ [...new Set(items.map(r => questionLabel(r.question_id)))].join('、') }} 题
-        </button>
-      </div>
-      <div v-for="(f, i) in rows" :key="i">
-        <div class="line"><b>第 {{ questionLabel(f.question_id) }} 题 · {{ f.score }} / {{ f.max_score }} 分</b>
-          <AppButton variant="ghost" size="small" @click="review(f)">查看作答</AppButton></div>
-        <FindingComparison :fact="f" />
-      </div>
-    </template>
-    <template v-if="dialog === 'spread' && spread">
-      <p>第 {{ questionLabel(spread.id) }} 题共 {{ spread.total }} 人失分，其中 {{ spread.known }} 人有明确错因。</p>
-      <div v-if="known.length" class="state-row">
-        <p v-for="item in known" :key="item.label">{{ item.label }} · {{ item.count }} 人</p>
-        <small v-if="known.length > 1">同一学生可能涉及多种错因，各项人数不能相加。</small>
-      </div>
-      <div v-for="[key, members] in spread.states" :key="key" class="state-row">
-        <b>{{ stateNames[key] }} · {{ members.length }} 人</b>
-        <p>{{ members.map(s => s.student_name).join('、') }}</p>
-      </div>
-      <AppButton @click="openQuestion(spread.id)">查看本题分析</AppButton>
-    </template>
-    <template v-if="dialog === 'lesson'">
-      <p>已选 {{ chosen.length }} 处，涉及 {{ studentIds(chosen.flatMap(c => c.rows)).length }} 人。选择题号定位到课堂讲评，本次选择仅在当前首页有效。</p>
-      <div v-for="(c, i) in chosen" :key="i" class="state-row">
-        <b>{{ i + 1 }}. {{ c.title }}</b>
-        <div class="questions">
-          <AppButton v-for="q in c.questions" :key="q" size="small" @click="openQuestion(q, 'lesson')">第 {{ questionLabel(q) }} 题<ChevronRight :size="14" /></AppButton>
-        </div>
-      </div>
-      <AppButton variant="primary" @click="openQuestion(chosen[0]!.questions[0]!, 'lesson')"><Presentation :size="16" />从第一处开始讲评</AppButton>
-    </template>
-  </AppDialog>
 </template>
 <style scoped src="./workbench-causes.css"></style>

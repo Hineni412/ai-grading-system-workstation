@@ -1,7 +1,7 @@
 .score-review{
   --iris:var(--color-accent);--ink:var(--color-text-primary);--muted:var(--color-text-secondary);
   --line:var(--color-border-default);--soft:var(--color-border-subtle);--lilac:var(--color-accent-subtle);
-  --forest:#1e7355;--rose:#9e4b43;--gray:#6a7088;--dim:#777d94;--fade:#f7f8fc;--hair:#eaecf4}
+  --forest:var(--color-success-ink);--rose:var(--color-danger-ink);--gray:#6a7088;--dim:#777d94;--fade:#f7f8fc;--hair:#eaecf4}
 .score-review button.nbtn{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:0;min-width:0;
   border:0;padding:0;background:none;color:inherit;box-shadow:none;cursor:pointer;line-height:1.5;

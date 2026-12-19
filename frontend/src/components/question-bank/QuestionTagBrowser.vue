@@ -398,14 +398,14 @@ onBeforeUnmount(() => {
             <button v-for="type in sourceTypes" :key="type" type="button" class="qb-filter-chip" :class="{ 'is-active': selectedSourceTypes.includes(type) }" :aria-pressed="selectedSourceTypes.includes(type)" @click="toggleSourceType(type)"><i v-if="type === '中考'" class="qb-entrance-swatch" aria-hidden="true"></i>{{ type === '中考' ? '中考真题' : type }}</button>
             <details ref="sourcePopover" class="qb-label-popover qb-source-filter fx-disclosure-popover" @toggle="onSourceToggle"><summary :title="sourcePaper ? paperFullTitle(sourcePaper) : undefined"><span class="qb-source-summary">{{ sourceSummary }}</span><ChevronDown class="qb-caret" aria-hidden="true" /></summary><div>
               <input ref="sourceSearchInput" v-model="sourceSearch" type="search" class="app-input" aria-label="筛选来源" placeholder="筛选来源">
-              <button type="button" class="qb-source-row" :class="{ 'is-active': !hasSourceFilter }" @click="chooseSource(null)">全部来源</button>
+              <button type="button" class="qb-source-row app-choice-mark" :class="{ 'is-active': !hasSourceFilter }" :aria-pressed="!hasSourceFilter" @click="chooseSource(null)">全部来源</button>
               <StatePanel v-if="bank.papersState === 'loading' && !sourcePapers.length" compact kind="loading" title="正在读取来源…" />
               <StatePanel v-else-if="bank.papersState === 'error'" compact kind="error" title="试卷来源暂时无法读取" retry-label="重试" @retry="bank.loadPapers()" />
               <StatePanel v-else-if="!filteredSourcePapers.length" compact kind="empty" :title="sourceSearch ? '没有匹配的试卷' : '当前范围没有试卷'">
                 <template v-if="sourceSearch" #actions><AppButton variant="ghost" size="small" @click="resetSourceSearch">清空搜索</AppButton></template>
               </StatePanel>
               <div v-else class="qb-source-list">
-                <button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row"
+                <button v-for="paper in filteredSourcePapers" :key="paper.id" type="button" class="qb-source-row app-choice-mark"
                   :class="{ 'is-active': sourcePaperId === paper.id }" :aria-pressed="sourcePaperId === paper.id"
                   :title="paperFullTitle(paper)" :aria-label="`${paperFullTitle(paper)} · ${paper.question_count} 题`" @click="chooseSource(paper.id)">
                   <span class="qb-source-row__name">{{ paperShortName(paper) }}</span><PaperTags :paper="paper" /><small>{{ paper.question_count }} 题</small>
@@ -428,7 +428,7 @@ onBeforeUnmount(() => {
           <AppButton v-else-if="cleared" variant="ghost" size="small" @click="undoClear">撤销清空</AppButton>
           <span class="qb-result-total" role="status">
             <template v-if="bank.listState === 'ready' || bank.listState === 'empty'">
-              {{ hasFilters ? '筛选结果' : '本册试卷及相关中考题' }}
+              {{ hasFilters ? '筛选结果' : '本册试题及相关变式、中考题' }}
               · 共 <b>{{ bank.total }}</b> 题<small v-if="filters.collapse && duplicateCount"> · 本页已折叠 {{ duplicateCount }} 道重复题</small>
             </template>
             <template v-else-if="bank.listState === 'loading'">正在更新题目…</template>

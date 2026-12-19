@@ -29,6 +29,7 @@ import AppIconButton from '../design-system/AppIconButton.vue'
 import { matchingPages, type PageCommand } from './navigation-target'
 
 const open = defineModel<boolean>('open', { default: false })
+const activated = ref(open.value)
 
 const router = useRouter()
 const sessionStore = useSessionStore()
@@ -118,6 +119,7 @@ function onGlobalKeydown(event: KeyboardEvent): void {
 
 watch(open, (value) => {
   if (!value) return
+  activated.value = true
   const active = document.activeElement
   opener = active instanceof HTMLElement && active !== document.body ? active : null
   query.value = ''
@@ -128,7 +130,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onGlobalKeydown))
 </script>
 
 <template>
-  <DialogRoot v-model:open="open">
+  <DialogRoot v-if="activated" v-model:open="open">
     <DialogPortal>
       <DialogOverlay class="command-palette__overlay fx-overlay" />
       <DialogContent class="command-palette fx-dialog" :aria-describedby="undefined"

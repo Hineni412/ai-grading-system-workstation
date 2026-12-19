@@ -107,10 +107,13 @@ export function buildQuestionInsight(
     if (stepState !== 'ready' || !inputs.keyStepStats) {
       steps = { state: stepState === 'ready' ? 'no-data' : stepState, rows: [] }
     } else {
-      const wanted = new Set(skillKeys)
-      const stepRows = (inputs.keyStepStats.types[primaryKey] ?? [])
-        .filter(stat => wanted.has(stat.key) && stat.observed > 0)
-        .map(stat => ({
+      // 题目按判定点首次关联的顺序给出步骤。重复关联仍只统计一次。
+      const byKey = new Map((inputs.keyStepStats.types[primaryKey] ?? []).map(stat => [stat.key, stat]))
+      const stepRows: InsightStepRow[] = []
+      for (const key of new Set(skillKeys)) {
+        const stat = byKey.get(key)
+        if (!stat || stat.observed <= 0) continue
+        stepRows.push({
           key: stat.key,
           name: stat.name,
           independent: stat.independent,
@@ -118,8 +121,8 @@ export function buildQuestionInsight(
           rate: stat.rate,
           repeated: stat.repeated_students.length,
           common: stat.common,
-        }))
-        .sort((a, b) => b.rate - a.rate)
+        })
+      }
       steps = stepRows.length ? { state: 'ready', rows: stepRows } : { state: 'no-data', rows: [] }
     }
   }

@@ -456,6 +456,11 @@ class CurrentKnowledgeResolver:
         return self._ordered_nodes
 
     @property
+    def unambiguous_term_names(self) -> tuple[str, ...]:
+        """Current fine terms resolving to exactly one published node."""
+        return tuple(name for key, name in self._term_names.items() if len(self._targets[key]) == 1)
+
+    @property
     def relations(self) -> tuple[CurrentKnowledgeRelation, ...]:
         return self._relations
 

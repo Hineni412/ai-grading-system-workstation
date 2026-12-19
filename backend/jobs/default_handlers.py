@@ -10,14 +10,12 @@ from backend.reporting.analysis_report_exporter import (
     ANALYSIS_REPORT_TYPES,
     AnalysisReportGenerator,
 )
-from backend.llm.api_profiles import get_api_profile_store, resolve_profile_for_task
-from backend.llm.policy import policy_overrides_from_profile
 from backend.model_profiles.content_generation import (
     resolve_content_generation_settings,
 )
 from backend.repositories.access import GradingRepositoryAccess
 from backend.repositories.grading_database import open_grading_repositories
-from backend.llm.llm_client import LLMClient, LLMSettings, normalize_openai_base_url
+from backend.llm.llm_client import LLMClient, LLMSettings
 from backend.reporting.original_paper_exporter import OriginalPaperExporter
 from question_bank.document_pipeline import QuestionDocumentPipeline
 from question_bank.services.ai_tagging_service import AITaggingService
@@ -121,9 +119,14 @@ def register_default_job_handlers(
     knowledge_link_gateway_factory: Callable[[], Any] | None = None,
     taxonomy_governance: Any | None = None,
     tagging_ai_service_factory: Callable[[], Any] = AITaggingService,
+    generation_model: Any | None = None,
     llm_client_factory: Callable[[], Any] | None = None,
 ) -> None:
     base_data_root = Path(data_root) if data_root is not None else _infer_data_root(Path(db_path))
+    from backend.jobs.question_generation import register as register_generation
+    register_generation(manager, Path(question_bank_db_path) if question_bank_db_path else
+                        base_data_root / "databases/question_bank.db", base_data_root, generation_model,
+                        grading_path=db_path)
     from backend.review_lessons.jobs import run_export as run_review_lesson_export
     manager.register("review_lesson_export", lambda context: run_review_lesson_export(
         context, db_path=Path(db_path), reports_dir=Path(reports_dir), data_root=base_data_root,
@@ -161,27 +164,6 @@ def register_default_job_handlers(
     resolved_link_gateway_factory = knowledge_link_gateway_factory or (
         lambda: build_knowledge_link_gateway(resolved_tagging_factory(), data_root=base_data_root)
     )
-    def submit_chapter_types(context, result):
-        if context.is_cancel_requested():
-            return result
-        authorization = context.payload.get('chapter_type_authorization')
-        if not isinstance(authorization, dict) or authorization.get('confirmed') is not True:
-            return result
-        if int(authorization.get('request_limit') or 0) <= 0:
-            return result
-        output = dict(result or {})
-        source_job_id = int(context.payload.get('analysis_source_job_id') or context.job_id)
-        try:
-            job = manager.store.find_latest_job_by_payload(
-                job_type='chapter_type_organize', payload_equals={'source_job_id': source_job_id})
-            if job is None:
-                job = manager.submit('chapter_type_organize', {
-                    'source_job_id': source_job_id, 'authorization': dict(authorization)})
-            output.update(chapter_type_job_id=job.id, chapter_type_state=job.status)
-        except (RuntimeError, ValueError):
-            output['chapter_type_state'] = 'submission_failed'
-        return output
-
     def tagging_with_type_completion(**kwargs):
         context = kwargs['context']
         result = dict(tagging_sync_runner(**kwargs) or {})
@@ -200,23 +182,12 @@ def register_default_job_handlers(
                 if job is None:
                     job = manager.submit('knowledge_link', {'question_ids': ids, 'mode': 'missing_links',
                         'source_job_id': int(context.job_id), 'analysis_source_job_id': int(context.job_id),
-                        'chapter_type_authorization': context.payload.get('chapter_type_authorization'),
                         'authorization': dict(authorization)})
                 result.update(link_job_id=job.id, link_state=job.status)
                 return result
             except (RuntimeError, ValueError):
                 result['link_state'] = 'submission_failed'
-        return submit_chapter_types(context, result)
-
-    def knowledge_link_with_type_completion(**kwargs):
-        result = dict(knowledge_link_runner(**kwargs) or {})
-        completion = result.get('classification_completion') or {}
-        if result.get('outcome') != 'partial' and not result.get('stop_category') and not completion.get('stop_category'):
-            return submit_chapter_types(kwargs['context'], result)
         return result
-
-    def sync_with_type_completion(**kwargs):
-        return submit_chapter_types(kwargs['context'], question_bank_sync_runner(**kwargs))
 
     def chapter_type_handler(context):
         from .chapter_types import run_chapter_type_job
@@ -398,7 +369,7 @@ def register_default_job_handlers(
         _build_knowledge_link_handler(
             question_bank_db_path=resolved_question_bank_db,
             data_root=base_data_root,
-            knowledge_link_runner=knowledge_link_with_type_completion,
+            knowledge_link_runner=knowledge_link_runner,
             gateway_factory=resolved_link_gateway_factory,
             taxonomy_governance=resolved_taxonomy_governance,
         ),
@@ -429,7 +400,7 @@ def register_default_job_handlers(
             db_path=Path(db_path),
             question_bank_db_path=resolved_question_bank_db,
             data_root=base_data_root,
-            question_bank_sync_runner=sync_with_type_completion,
+            question_bank_sync_runner=question_bank_sync_runner,
             question_import_runner=question_import_runner,
             tagging_sync_runner=tagging_with_type_completion,
             ai_service_factory=resolved_tagging_factory,
@@ -1051,28 +1022,4 @@ def _optional_str(value: object) -> str | None:
 
 
 def _active_llm_settings() -> LLMSettings | None:
-    store = get_api_profile_store()
-    profile = resolve_profile_for_task(store, "grading")
-    content_profile = resolve_profile_for_task(store, "content_generation")
-    api_key = str(profile.get("api_key") or os.getenv("LLM_API_KEY") or "").strip()
-    if not api_key:
-        return None
-    base_url = normalize_openai_base_url(
-        str(profile.get("base_url") or os.getenv("LLM_BASE_URL") or "https://api.openai.com/v1"), profile
-    )
-    grading_model = str(profile.get("grading_model") or os.getenv("LLM_GRADING_MODEL") or "gpt-4o")
-    return LLMSettings(
-        api_key=api_key,
-        base_url=base_url,
-        ocr_model=str(profile.get("ocr_model") or os.getenv("LLM_OCR_MODEL") or grading_model),
-        grading_model=grading_model,
-        config_model=str(content_profile.get("config_model") or os.getenv("LLM_CONFIG_MODEL") or grading_model),
-        config_api_key=str(content_profile.get("config_api_key") or content_profile.get("api_key") or os.getenv("LLM_CONFIG_API_KEY") or api_key),
-        config_base_url=normalize_openai_base_url(
-            str(content_profile.get("config_base_url") or content_profile.get("base_url") or os.getenv("LLM_CONFIG_BASE_URL") or base_url), content_profile
-        ),
-        policy_profile=policy_overrides_from_profile(profile),
-        config_policy_profile=policy_overrides_from_profile(content_profile),
-        grading_reasoning_effort=profile.get("reasoning_effort"),
-        config_reasoning_effort=content_profile.get("reasoning_effort"),
-    )
+    return resolve_content_generation_settings()

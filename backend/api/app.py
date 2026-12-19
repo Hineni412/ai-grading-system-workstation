@@ -99,6 +99,7 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
         get_ops_write_service,
     )
     from backend.schema_migrations import ensure_application_schema
+    from backend.api.page_publisher import publish_exam_pages
 
     manager = None
     ops_service = None
@@ -162,7 +163,8 @@ async def _lifespan(api: FastAPI) -> AsyncIterator[None]:
             )
         if ops_service is not None:
             api.state.ops_write_service = ops_service
-        yield
+        async with publish_exam_pages(api, paths, manager):
+            yield
     finally:
         if mastery_updates is not None:
             mastery_updates.stop()
@@ -227,6 +229,10 @@ def create_app(
             try:
                 response = await call_next(request)
                 status_code = response.status_code
+                if request.method in {"POST", "PUT", "PATCH", "DELETE"} and status_code in (200, 201, 204):
+                    publisher = getattr(api.state, "exam_publisher", None)
+                    if publisher is not None:
+                        await publisher.after_write(request)
             finally:
                 elapsed_ms = (time.perf_counter() - started) * 1000
                 LOGGER.info(
@@ -360,10 +366,13 @@ def create_app(
         workbench_router,
     )
 
+    # The entry requests run on every navigation. Match them before the
+    # large question bank and training route sets.
+    api.include_router(workbench_router)
+    api.include_router(config_router)
     api.include_router(ai_diagnostics_router)
     api.include_router(analytics_router)
     api.include_router(assembly_router)
-    api.include_router(config_router)
     api.include_router(files_router)
     api.include_router(grading_router)
     api.include_router(graph_router)
@@ -372,6 +381,8 @@ def create_app(
     api.include_router(model_profiles_router)
     api.include_router(ops_router)
     api.include_router(question_bank_router)
+    from backend.api.routers.question_generation import router as generation_router
+    api.include_router(generation_router)
     api.include_router(reports_router)
     api.include_router(results_center_router)
     api.include_router(review_router)
@@ -381,7 +392,6 @@ def create_app(
     api.include_router(students_router)
     api.include_router(templates_router)
     api.include_router(training_router)
-    api.include_router(workbench_router)
 
     return api
 

@@ -46,7 +46,6 @@ describe('assembly draft save queue', () => {
         })),
       resolveQuestions: vi.fn(async () => ({ items: [], missing_question_ids: [] })),
       listRecords: vi.fn(async () => ({ items: [], total: 0 })),
-      submitExport: vi.fn(assemblyApi.submitExport),
       restoreRecord: vi.fn(assemblyApi.restoreRecord),
     }
     const store = useAssemblyStore()
@@ -87,12 +86,11 @@ describe('assembly draft save queue', () => {
       created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
       started_at: null, finished_at: null,
     }
-    api.submitExport.mockResolvedValueOnce(queuedExport)
-    expect(await store.submitExport('docx')).toEqual(queuedExport)
-    expect(api.submitExport).toHaveBeenCalledWith('rev-c', 'docx')
+    expect(store.canExport).toBe(true)
 
     // 收起暂停提醒只能改变本机索引。导出回执仍需更新原草稿，且索引不保存资料。
     const jobs = useJobStore()
+    jobs.track(queuedExport)
     jobs.track({ ...queuedExport, status: 'paused' })
     jobs.setMuted([queuedExport.id], true)
     const refs = JSON.parse(localStorage.getItem(JOB_STORAGE_KEY) ?? '[]')
@@ -135,10 +133,9 @@ describe('assembly draft save queue', () => {
     expect(store.saveState).toBe('conflict')
     expect(store.message).toBe('组卷草稿已经被另一个窗口更新，请重新加载后再保存。')
     expect(await store.whenSaved()).toBe(false)
-    expect(await store.submitExport('docx')).toBeNull()
-    expect(api.submitExport).toHaveBeenCalledTimes(1)
+    expect(store.canExport).toBe(false)
 
-    // 首次加入班级候选题时复用已加载的题面，慢保存期间仍能打开试卷篮。
+    // 首次加入班级候选题时复用已加载的题面，慢保存期间仍能打开组卷篮。
     getDraft.mockResolvedValueOnce(serverDraft('rev-empty', []))
     await store.load({ api })
     expect(store.draft.revision).toBe('rev-empty')
@@ -148,7 +145,8 @@ describe('assembly draft save queue', () => {
       question_text: '测试题面', answer_text: null, difficulty: '3', paper_title: null,
       tags: [], asset_urls: [], score_value: 3,
     }
-    const firstAdd = store.save({ ...serverDraft('rev-empty', [9]), practice_rules: defaultPaperRules() }, preview)
+    const firstAdd = store.saveClassDraft({ ...serverDraft('rev-empty', [9]), practice_rules: defaultPaperRules() }, preview)
+    expect(api.saveDraft).toHaveBeenLastCalledWith('rev-empty', expect.anything(), undefined, true)
     expect(store.draft.practice_rules).toMatchObject({ purpose: 'handout', question_count: 20 })
     expect(store.selectedQuestionCount).toBe(1)
     expect(store.orderedQuestions).toEqual([preview])
@@ -164,7 +162,7 @@ describe('assembly draft save queue', () => {
     expect(store.draft.practice_rules).toMatchObject({ purpose: 'handout', question_count: 10 })
     expect(store.saveState).toBe('error')
 
-    // 课堂讲评送来的变式被近期排除规则拒绝，已保存的空篮仍可继续选题。
+    // 班级组卷拒绝近期原题后，老师仍可从其他入口手动选入同一道题。
     const empty = { ...serverDraft('rev-lesson', []), practice_rules: defaultPaperRules() }
     getDraft.mockResolvedValue(empty)
     await store.load({ api })
@@ -174,7 +172,8 @@ describe('assembly draft save queue', () => {
       details: {}, requestId: 'req-rule', retryable: false,
     })
     api.saveDraft.mockRejectedValueOnce(rejected)
-    expect(await store.addQuestions([9])).toBe(false)
+    expect(await store.saveClassDraft({ ...empty, basket_ids: [10], order_ids: [10] })).toBe(false)
+    expect(api.saveDraft).toHaveBeenLastCalledWith('rev-lesson', expect.anything(), undefined, true)
     expect(store.message).toContain(reason)
     expect(store.selectedQuestionCount).toBe(0)
     expect(store.orderedQuestions).toEqual([])
@@ -182,6 +181,7 @@ describe('assembly draft save queue', () => {
     expect(await store.whenSaved()).toBe(true)
     api.saveDraft.mockResolvedValueOnce(serverDraft('rev-next', [10]))
     expect(await store.addQuestions([10])).toBe(true)
+    expect(api.saveDraft).toHaveBeenLastCalledWith('rev-lesson', expect.anything(), undefined, false)
     expect(store.draft.order_ids).toEqual([10])
     expect(store.message).toBe('')
 

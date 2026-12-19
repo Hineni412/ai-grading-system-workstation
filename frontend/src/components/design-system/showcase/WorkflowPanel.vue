@@ -72,6 +72,10 @@ const breakdown = [
           {{ inBasket ? '已加入试卷篮' : '加入试卷篮' }}
         </AppButton>
       </div>
+      <div class="question-heading">
+        <strong class="question-number">第 15 题</strong>
+        <span class="question-meta">解答题　难度 5.5</span>
+      </div>
       <QuestionHtmlBlock text="某商品的进价为每件 20 元，售价为 x 元时日销量为 (100 − 2x) 件。已知 20 ≤ x ≤ 32，求日利润最大时的售价和最大日利润。" wrap typeset-text />
       <div class="yz-line">
         <AppButton size="small" variant="secondary" :aria-expanded="answer" @click="answer = !answer">{{ answer ? '收起解析' : '展开解析' }}</AppButton>

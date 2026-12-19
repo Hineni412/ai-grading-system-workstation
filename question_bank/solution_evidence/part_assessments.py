@@ -314,6 +314,9 @@ def direct_targets(part: Mapping[str, Any], links: Mapping[str, Sequence[Any]]) 
 def exam_assessment_state(assessment: Mapping[str, Any], metadata: Mapping[str, Any], *, teacher_final: bool,
                           teacher_score: float | None = None) -> dict[str, Any]:
     result = dict(assessment)
+    # 这 1 分单列在数学步骤之外，不能据此给知识点增加一次失败。
+    if not teacher_final and metadata.get("clerical_slip") is True:
+        result["loss_scope"] = "local_only"
     if result.get("granularity") not in {"part", "step"}:
         return result
     if metadata.get("answer_is_blank_or_no_valid_work") is True and not (teacher_final and teacher_score is not None and teacher_score > 0):

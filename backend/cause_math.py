@@ -13,6 +13,11 @@ METHOD_NAMES = {SUBSTITUTE: "代入消元", ELIMINATE: "加减消元"}
 RADICAL = "sk_bnu24_math_g8_upper_2_3_102"
 TRANSPOSE = "sk_bnu24_math_g7_upper_5_2_202"
 EXPAND = "sk_bnu24_math_g7_upper_3_2_202"
+ADD = "sk_bnu24_math_g7_upper_2_2_201"
+SUBTRACT = "sk_bnu24_math_g7_upper_2_2_202"
+MULTIPLY = "sk_bnu24_math_g7_upper_2_3_201"
+DIVIDE = "sk_bnu24_math_g7_upper_2_3_202"
+POWER = "sk_bnu24_math_g7_upper_2_4_201"
 _EQUATION = r"(?:[①②③④⑤⑥]|\([1-6]\))"
 _COMBINE = re.compile(
     rf"{_EQUATION}(?:\*?\d{{1,3}})?[+-](?:\d{{1,3}}\*?)?{_EQUATION}(?:\*\d{{1,3}})?"
@@ -175,22 +180,132 @@ def _transpose(text):
     return False
 
 
+def _expansion(before):
+    group = re.fullmatch(r"(.*?)([+-]?)(\d{0,5})\*?\(([^()]+)\)([+-].+)?", before)
+    if not group:
+        return None
+    prefix, sign, factor, inner, suffix = group.groups()
+    left, middle, right = _terms(prefix), _terms(inner), _terms(suffix or "")
+    if (prefix and (not sign or not left)) or (suffix and not right) or len(middle) < 2:
+        return None
+    value = int(factor or 1) * (-1 if sign == "-" else 1)
+    if value:
+        return left + right, middle, value
+
+
 def _expand(text):
     for line in text:
         if line.count("=") != 1:
             continue
         before, after = line.split("=")
-        group = re.fullmatch(r"(.*?)([+-]?)(\d{0,5})\*?\(([^()]+)\)([+-].+)?", before)
+        group = _expansion(before)
         if not group:
             continue
-        prefix, sign, factor, inner, suffix = group.groups()
-        left, middle, right = _terms(prefix), _terms(inner), _terms(suffix or "")
-        if (prefix and (not sign or not left)) or (suffix and not right) or len(middle) < 2:
-            continue
-        value = int(factor or 1) * (-1 if sign == "-" else 1)
-        if value and Counter(left + [(x, n * value) for x, n in middle] + right) == Counter(_terms(after)):
+        outside, middle, value = group
+        if Counter(outside + [(x, n * value) for x, n in middle]) == Counter(_terms(after)):
             return True
     return False
+
+
+def initial_equation(rubric, part_id):
+    """只用本小问明确指定的原方程。多问共用的题干必须能按编号一一切分。"""
+    parts = rubric.get("parts") or []
+    ids = [p.get("part_id") for p in parts]
+    if not part_id or ids.count(part_id) != 1:
+        return ""
+    stem = parts[ids.index(part_id)].get("stem_summary")
+    if not stem:
+        stem = str(rubric.get("stem_summary") or "")
+        if len(stem) > 32000:
+            return ""
+        if len(parts) > 1:
+            pieces = re.split(r"[（(](\d{1,3})[）)]", stem)
+            if len(pieces) != len(ids) * 2 + 1 or any(
+                    not str(pid).endswith(f"(P{n})") for pid, n in zip(ids, pieces[1::2])):
+                return ""
+            stem = pieces[2 + 2 * ids.index(part_id)]
+    text = _clean(stem) if len(stem) <= 500 else ""
+    match = re.fullmatch(
+        r"(?:解(?:下列)?(?:一元一次)?方程[:：]?)?([0-9a-z+*()=-]{5,140})"
+        r"(?:[，,]写出(?:解题)?过程)?[。；;]?", text)
+    if (match and match[1].count("=") == 1 and all(match[1].split("="))
+            and "(" in match[1] and re.search("[a-z]", match[1])):
+        return match[1]
+    return ""
+
+
+def first_expansion(equation, ink):
+    """只认等号一侧保持不变、另一侧逐项展开的第一行，排除合步和另解。"""
+    if not equation or _NOT_WORK.search(ink) or _UNCONFIRMED.search(ink):
+        return None
+    line = _clean(re.split(r"[\n，,；;。→]", ink.strip(), maxsplit=1)[0])
+    line = re.sub(r"^(?:解[:：]?|去括号得|∴)", "", line)
+    if line.count("=") != 1:
+        return None
+    changed = [(a, b) for a, b in zip(equation.split("="), line.split("=")) if a != b]
+    if len(changed) != 1:
+        return None
+    old, new = changed[0]
+    group = _expansion(old)
+    actual = _terms(new)
+    if not group or not actual:
+        return None
+    outside, terms, factor = group
+    expected = Counter(outside + [(x, n * factor) for x, n in terms])
+    seen = Counter(actual)
+    if seen == expected:
+        return "met"
+    # 唯一一项保留原系数或漏变号，其余各项逐项完全吻合。
+    missing, extra = expected - seen, seen - expected
+    if sum(missing.values()) == sum(extra.values()) == 1:
+        x, n = next(iter(extra))
+        if factor < 0 and (x, -n) in missing and any((v, k * factor) == (x, -n) for v, k in terms):
+            return "去括号时漏变号"
+        if n and (x, n) in terms and (x, n * factor) in missing:
+            return "去括号时漏乘括号内的项"
+    return None
+
+
+_INT = r"[+-]?[0-9]{1,7}"
+_PAIR = re.compile(rf"({_INT}|\({_INT}\))([+*÷/-])([0-9]{{1,7}}|\({_INT}\))")
+_SQUARE = re.compile(r"(-?[0-9]{1,6}|\(-?[0-9]{1,6}\))\^2")
+
+
+def numeric_actions(ink):
+    """逐对核算明确写出的整数等式。仅凭结果、文字或平方和总数不推断中间运算。"""
+    if len(ink) > 1000 or _NOT_WORK.search(ink) or _UNCONFIRMED.search(ink):
+        return {}
+    work = _clean(ink.replace("²", "^2").replace("^{2}", "^2").replace("\n", "，")).replace(r"\div", "÷")
+    findings = {}
+
+    def observe(key, correct):
+        state = "met" if correct else "independent"
+        findings[key] = state if findings.get(key, state) == state else "uncertain"
+
+    for line in re.split(r"[，,。；;→:：]", work):
+        chain = re.sub(r"^(?:解|所以|故|∴|∵|得)", "", line).split("=")
+        for left, right in zip(chain, chain[1:]):
+            pair = _PAIR.fullmatch(left)
+            if pair and re.fullmatch(_INT, right):
+                a, b = int(pair[1].strip("()")), int(pair[3].strip("()"))
+                if pair[2] in "÷/":
+                    if b:
+                        observe(DIVIDE, a == int(right) * b)
+                    continue
+                key, value = {"+": (ADD, a + b), "-": (SUBTRACT, a - b), "*": (MULTIPLY, a * b)}[pair[2]]
+                observe(key, value == int(right))
+                continue
+            bases, values = left.split("+"), right.split("+")
+            if (1 <= len(bases) == len(values) <= 2 and all(_SQUARE.fullmatch(v) for v in bases)
+                    and all(re.fullmatch(_INT, v) for v in values)):
+                squares = [(-1 if v.startswith("-") else 1) * int(v[:-2].strip("()")) ** 2 for v in bases]
+                # 两项交换书写顺序也等价，不能逐个判为算错。
+                if sorted(squares) == sorted(map(int, values)):
+                    observe(POWER, True)
+                else:
+                    for expected, r in zip(squares, values):
+                        observe(POWER, expected == int(r))
+    return findings
 
 
 def _fraction_terms(side):
@@ -356,6 +471,8 @@ _ROOT_TERM = re.compile(r"([+-]?)(\d{0,6})\*?√(\d{1,7})(?=$|[+-])")
 
 def _root_sum(expr):
     """Compare sums exactly by collecting coefficients of square-free roots."""
+    if not expr:
+        return None
     terms = Counter()
     pos = 0
     while pos < len(expr):
@@ -374,6 +491,48 @@ def _root_sum(expr):
         terms[n] += -factor if m[1] == "-" else factor
         pos = m.end()
     return terms
+
+
+def same_root_value(ink):
+    """只核验整个等式中的单项根式，同号且根内因式相同才可比较系数。"""
+    def term(expr):
+        match = re.fullmatch(r"([+-]?)(?:(\d{1,6})\*?)?√(?:(\d{1,7})|\((\d{1,7})([a-z]{0,8})\))", expr)
+        if match and int(match[2] or 1) and int(match[3] or match[4]):
+            return match[1] == "-", int(match[2] or 1) ** 2 * int(match[3] or match[4]), match[5] or ""
+
+    parts = re.sub(r"√\{(\d+[a-z]*)\}", r"√(\1)", _clean(ink)).split("=")
+    if len(parts) != 2:
+        return False
+    left, right = map(term, parts)
+    return left is not None and left == right
+
+
+def root_action(ink, *, combine, state):
+    """只核对相邻两行的实际变形，防止把整式后面的错算归给前面的正确动作。"""
+    text = _clean(ink.replace("\n", "，"))
+    if _NOT_WORK.search(text) or _UNCONFIRMED.search(text):
+        return False
+    states = set()
+    for line in re.split(r"[，,。；;:→]|[\u4e00-\u9fff]+", text):
+        chain = line.split("=")
+        for before, after in zip(chain, chain[1:]):
+            lhs, rhs = _root_sum(before), Counter() if after == "0" else _root_sum(after)
+            if lhs is None or rhs is None:
+                continue
+            left, right = list(_ROOT_TERM.finditer(before)), list(_ROOT_TERM.finditer(after))
+            if combine:
+                # 要看见同类项和合并后的系数。仅出现两个不同根号不能证明做过合并。
+                if len(left) == len({t[3] for t in left}) or len(right) >= len(left):
+                    continue
+                states.add("met" if lhs == rhs else "independent")
+            elif len(left) == len(right) and (len(left) == 1 or lhs == rhs):
+                for a, b in zip(left, right):
+                    n, m = int(a[3]), int(b[3])
+                    if n > m > 1 and n % m == 0 and isqrt(n // m) ** 2 == n // m:
+                        if len(left) > 1 and _root_sum(a[0]) != _root_sum(b[0]):
+                            continue
+                        states.add("met" if _root_sum(a[0]) == _root_sum(b[0]) else "independent")
+    return states == {state}
 
 
 def _radical(lines):
@@ -421,6 +580,10 @@ def specific_error(skill, kind, ink, note):
         return ""
     sign = kind == "符号与变向失误"
     missing = kind == "漏项/漏乘/系数失误"
+    if (skill in (ADD, SUBTRACT, MULTIPLY, DIVIDE) and kind == "常规计算/化简失误"
+            and numeric_actions(ink).get(skill) == "independent"):
+        return {ADD: "加法求和错误", SUBTRACT: "减法求差错误",
+                MULTIPLY: "乘法求积错误", DIVIDE: "除法求商错误"}[skill]
     missed_sign = re.search(r"(漏|未|忘记|没有|没)(?:逐项|全部|正确)?变号|漏(?:掉|写|了)?负号|符号未变", why)
     if skill == ELIMINATE and "-" in work:
         subtract = "相减" in why and not re.search(r"相加|代入|移项|去括号", why)

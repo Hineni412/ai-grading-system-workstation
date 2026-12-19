@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 import re
 from collections.abc import Mapping
 from copy import deepcopy
@@ -15,44 +14,34 @@ from docx.enum.table import WD_ALIGN_VERTICAL
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
-from docx.shared import Inches, Pt, RGBColor
-from docx.text.paragraph import Paragraph
+from docx.shared import Inches, Pt
 from PIL import Image
 
 from question_bank.document_pipeline.contracts import FormulaFallback, MathExpression
 from question_bank.document_pipeline.legacy_exports import (
     PublishedMathMetadata,
     data_root_for_database,
-    published_math_metadata,
     save_validated_legacy_export,
 )
 from question_bank.document_pipeline.word_renderer import (
     SharedWordQuestionRenderer,
     WordStyleProfile,
-    _append_to_document_body,
-    add_answer_space,
     add_floating_picture,
-    answer_space_lines,
-    asks_to_plot,
     natural_image_width_inches,
-    reflow_word_calculation,
 )
 from question_bank.exporters.base_exporter import (
     _resolve_image_path,
     _visible_length,
     add_noborder_table,
-    apply_exporter_layout,
     extract_and_format_options,
 )
 from question_bank.exporters.export_config import ExportConfig
 from question_bank.services.assembly_basket_state import SectionSpec
 from question_bank.services.file_cache import cached_processed_image_digest
-from question_bank.services.question_read_service import QuestionBankReadService
 from question_bank.services.rich_content_service import (
     clean_question_blocks,
     strip_answer_question_echo,
 )
-from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 LOGGER = logging.getLogger(__name__)
 IMAGE_MARKER_PATTERN = re.compile(
@@ -83,394 +72,12 @@ def _section_index_label(index: int) -> str:
     return str(index + 1)
 
 
-def _render_question_body(
-    document: Document,
-    question: dict[str, Any],
-    index: int,
-    config: ExportConfig,
-    metadata_by_id: dict[int, PublishedMathMetadata],
-    data_root: Path,
-    fallbacks: list[FormulaFallback],
-    *,
-    trailing_blank: int = 0,
-    include_answer_space: bool = True,
-    answer_space_cap: int | None = None,
-    question_notes: Mapping[int, str] | None = None,
-    keep_question_together: bool = False,
-) -> None:
-    """渲染单个题目的正文（题号 + 富文本/纯文本 + 图片）。
-
-    抽出来供 sections 分支复用，消除原三段式里重复的渲染块。
-    """
-    question_start = _body_content_size(document)
-    note = (question_notes or {}).get(int(question['id']))
-    if note:
-        paragraph = document.add_paragraph()
-        paragraph.paragraph_format.keep_with_next = True
-        paragraph.paragraph_format.keep_together = True
-        run = paragraph.add_run(note)
-        run.font.size = Pt(9)
-        run.font.color.rgb = RGBColor.from_string('666666')
-    body_start = _body_content_size(document)
-    inline_prefix = _question_prefix(index)
-    minimum_lines = question.get('_answer_space_lines')
-    if minimum_lines is None:
-        minimum_lines = answer_space_lines(question.get("question_type"), question.get("question_text"))
-    if answer_space_cap is not None:
-        minimum_lines = min(minimum_lines, answer_space_cap)
-    style_profile = WordStyleProfile.from_export_config(config)
-    metadata = metadata_by_id[int(question["id"])]
-    rich_content = metadata.rich_content
-    appended, embedded_paths = _add_rich_blocks(
-        document,
-        clean_stem_blocks(_rich_blocks(rich_content, "question_blocks")),
-        inline_prefix=inline_prefix,
-        config=config,
-        compact_standalone_images_with_text=(minimum_lines == 0),
-        data_root=data_root,
-    )
-
-    all_image_paths = _dedupe_paths([
-        *(question.get("image_paths") or []),
-        *_image_paths_from_text(question.get("question_text") or "")
-    ])
-    resolved_all_paths = []
-    for p in all_image_paths:
-        rp = _resolve_image_path(p, data_root=data_root)
-        if rp:
-            resolved_all_paths.append(str(rp))
-    # Legacy image_paths also contains pictures from the answer. Their rich
-    # ownership is authoritative, even when this export hides answers.
-    if not appended:
-        # Keep the raw paths for marker deduplication, but never leak
-        # answer-owned pictures into the question body.
-        answer_owned_paths = embedded_paths | _answer_owned_image_paths(question, rich_content, data_root)
-        question_image_extras = [
-            str(p)
-            for p in (question.get("image_paths") or [])
-            if str(_resolve_image_path(p, data_root=data_root) or p)
-            not in answer_owned_paths
-        ]
-        _add_text_and_images(
-            document,
-            clean_stem_text(question.get("question_text") or ""),
-            extra_image_paths=question_image_extras,
-            config=config,
-            question_id=f"question-{int(question['id'])}",
-            expressions=metadata.expressions,
-            fallback_sink=fallbacks,
-            data_root=data_root,
-            inline_prefix=inline_prefix,
-        )
-    else:
-        missing_images = _unembedded_image_paths(resolved_all_paths, embedded_paths)
-        if missing_images:
-            missing_images = _unembedded_image_paths(
-                missing_images, _answer_owned_image_paths(question, rich_content, data_root),
-            )
-            if missing_images:
-                _add_images(document, missing_images)
-    reflow_word_calculation(
-        document.element.body[body_start:_body_content_size(document)],
-        stem=str(question.get("question_text") or ""), inline_prefix=inline_prefix, style=style_profile,
-        selected_parts=bool(question.get("_selected_part_count")),
-    )
-    content_end = _body_content_size(document)
-    if minimum_lines and include_answer_space:
-        # A plotting grid is itself a writing surface. A diagram for a word
-        # problem still needs the full writing area below it.
-        add_answer_space(
-            document,
-            question_paragraphs=[Paragraph(node, document) for node in document.element.body[body_start:content_end]
-                                 if node.tag == qn("w:p")],
-            minimum_lines=minimum_lines,
-            content_width_dxa=style_profile.content_width_dxa,
-            full_width=keep_question_together and not asks_to_plot(question.get("question_text")),
-        )
-    else:
-        for _ in range(trailing_blank):
-            document.add_paragraph("")
-    _reserve_floating_picture_space(document, body_start, style=style_profile)
-    if keep_question_together:
-        blocks = document.element.body[question_start:_body_content_size(document)]
-        # Include the paragraphs in data tables and figure cells. Word breaks
-        # the chain at any cell whose last paragraph lacks keepNext.
-        for block in blocks[:-1]:
-            for element in block.iter(qn("w:p")):
-                Paragraph(element, document).paragraph_format.keep_with_next = True
-        if blocks:
-            last = blocks[-1]
-            rows = last.findall(qn("w:tr"))
-            # Word honors the first cell's keepNext for the entire row. All
-            # cells of the last row must release the next question.
-            for element in last.iter(qn("w:p")):
-                Paragraph(element, document).paragraph_format.keep_with_next = False
-            if rows and content_end == _body_content_size(document):
-                for row in rows[:-1]:
-                    for element in row.iter(qn("w:p")):
-                        Paragraph(element, document).paragraph_format.keep_with_next = True
-
-
-def _render_answer_body(
-    document: Document,
-    question: dict[str, Any],
-    index: int,
-    config: ExportConfig,
-    metadata_by_id: dict[int, PublishedMathMetadata],
-    data_root: Path,
-    fallbacks: list[FormulaFallback],
-    *,
-    trailing_blank: int = 1,
-    strip_answer_echo: bool = False,
-) -> None:
-    """渲染单个题目的答案正文。"""
-    body_start = _body_content_size(document)
-    inline_prefix = _question_prefix(index)
-    metadata = metadata_by_id[int(question["id"])]
-    rich_content = metadata.rich_content
-    answer_blocks = [] if metadata.render_saved_answer_text else _rich_blocks(rich_content, "answer_blocks")
-    removed_images: set[str] = set()
-    if strip_answer_echo and answer_blocks:
-        answer_blocks = strip_answer_question_echo(
-            _rich_blocks(rich_content, "question_blocks"),
-            answer_blocks,
-            data_root=data_root,
-            removed_image_paths=removed_images,
-        )
-    appended, embedded_paths = _add_rich_blocks(
-        document,
-        answer_blocks,
-        strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
-        inline_prefix=inline_prefix,
-        config=config,
-        data_root=data_root,
-    )
-
-    all_image_paths = _dedupe_paths([*_image_paths_from_text(question.get("answer_text") or "")])
-    resolved_all_paths = []
-    for p in all_image_paths:
-        if p in removed_images:
-            continue
-        rp = _resolve_image_path(p, data_root=data_root)
-        if rp:
-            resolved_all_paths.append(str(rp))
-    missing_images = _unembedded_image_paths(resolved_all_paths, embedded_paths)
-
-    if not appended:
-        answer_text = str(question.get("answer_text") or "")
-        if strip_answer_echo:
-            answer_text = _strip_plain_answer_echo(
-                question, rich_content, answer_text, data_root, removed_images,
-            )
-        _add_text_and_images(
-            document,
-            answer_text or "暂无答案",
-            strip_leading_number=not question.get('_preserve_subquestion_numbers', False),
-            config=config,
-            question_id=f"question-{int(question['id'])}-answer",
-            fallback_sink=fallbacks,
-            data_root=data_root,
-            inline_prefix=inline_prefix,
-        )
-    elif missing_images:
-        _add_images(document, missing_images)
-    for _ in range(trailing_blank):
-        spacer = document.add_paragraph("").paragraph_format
-        spacer.line_spacing = Pt(3)
-        spacer.space_before = Pt(0)
-        spacer.space_after = Pt(0)
-    _reserve_floating_picture_space(
-        document,
-        body_start,
-        style=WordStyleProfile.from_export_config(config),
-    )
-
-
-def _add_answer_heading(document, text, level, *, keep_final_space=False):
-    if keep_final_space:
-        last = document.element.body[_body_content_size(document) - 1]
-        if last.tag == qn("w:tbl") and last.xpath("./w:tr/w:trPr/w:trHeight") and not last.xpath(
-            ".//w:t | .//m:oMath | .//w:drawing | .//w:pict"
-        ):
-            # Keep the final writing rows with their prompt before starting
-            # the separate answer section on a new page.
-            for row in last.findall(qn("w:tr"))[:-1]:
-                for element in row.iter(qn("w:p")):
-                    Paragraph(element, document).paragraph_format.keep_with_next = True
-    heading = document.add_heading(text, level=level)
-    heading.paragraph_format.space_before = Pt(6)
-    if level == 1:
-        heading.paragraph_format.page_break_before = True
-    heading.paragraph_format.space_after = Pt(3)
-    return heading
-
-
 def _body_content_size(document: Document) -> int:
     body = document.element.body
     count = len(body)
     if count and body[-1].tag == qn("w:sectPr"):
         count -= 1
     return count
-
-
-def _xml_int(value: object) -> int:
-    try:
-        return int(str(value))
-    except (TypeError, ValueError):
-        return 0
-
-
-def _text_width_units(element) -> float:
-    units = 0.0
-    for node in element.iter():
-        if node.tag not in (qn("w:t"), qn("m:t")) or not node.text:
-            continue
-        for char in node.text:
-            code = ord(char)
-            units += 1.0 if code >= 0x2E80 or 0xFF00 <= code <= 0xFFEF else 0.55
-    return units
-
-
-def _estimate_paragraph_height_pt(
-    element, *, style: WordStyleProfile, width_pt: float
-) -> float:
-    text_width = _text_width_units(element) * style.body_size_pt
-    lines = max(1, math.ceil(text_width / max(width_pt, 1.0)))
-    height = lines * style.body_size_pt * style.line_spacing * 1.2
-    for inline in element.iter(qn("wp:inline")):
-        extent = inline.find(qn("wp:extent"))
-        height = max(
-            height,
-            _xml_int(extent.get("cy") if extent is not None else 0) / 12700,
-        )
-    properties = element.find(qn("w:pPr"))
-    spacing = properties.find(qn("w:spacing")) if properties is not None else None
-    if spacing is not None:
-        height += sum(
-            _xml_int(spacing.get(qn(attr))) / 20
-            for attr in ("w:before", "w:after")
-        )
-    return height
-
-
-def _estimate_table_height_pt(
-    element, *, style: WordStyleProfile, width_pt: float
-) -> float:
-    total = 0.0
-    for row in element.findall(qn("w:tr")):
-        row_height = 0.0
-        row_properties = row.find(qn("w:trPr"))
-        specified = (
-            row_properties.find(qn("w:trHeight"))
-            if row_properties is not None
-            else None
-        )
-        if specified is not None:
-            row_height = _xml_int(specified.get(qn("w:val"))) / 20
-        cells = row.findall(qn("w:tc"))
-        fallback_width = width_pt / max(len(cells), 1)
-        cell_height = 0.0
-        for cell in cells:
-            cell_properties = cell.find(qn("w:tcPr"))
-            cell_width_element = (
-                cell_properties.find(qn("w:tcW"))
-                if cell_properties is not None
-                else None
-            )
-            cell_width = fallback_width
-            if cell_width_element is not None and cell_width_element.get(
-                qn("w:type"), "dxa"
-            ) == "dxa":
-                cell_width = _xml_int(cell_width_element.get(qn("w:w"))) / 20 or cell_width
-            cell_height = max(
-                cell_height,
-                sum(
-                    _estimate_paragraph_height_pt(
-                        paragraph, style=style, width_pt=cell_width
-                    )
-                    for paragraph in cell.findall(qn("w:p"))
-                ),
-            )
-        total += max(row_height, cell_height)
-    return total
-
-
-_ANCHOR_PARAGRAPH_RELATIVE = {"paragraph", "line"}
-
-
-def _reserve_floating_picture_space(
-    document: Document,
-    body_start: int,
-    *,
-    style: WordStyleProfile,
-) -> None:
-    """浮动图底边超出题面高度时补一段精确行高的空段，防止下一题与图重叠。"""
-    content_width_pt = style.content_width_dxa / 20
-    content_height = 0.0
-    image_bottom = 0.0
-    for element in list(document.element.body)[body_start:]:
-        if element.tag == qn("w:sectPr"):
-            continue
-        for anchor in element.iter(qn("wp:anchor")):
-            position_v = anchor.find(qn("wp:positionV"))
-            relative_from = (
-                position_v.get("relativeFrom") if position_v is not None else None
-            )
-            if relative_from not in _ANCHOR_PARAGRAPH_RELATIVE:
-                continue
-            anchor.set("allowOverlap", "0")
-            offset_emu = 0
-            if position_v is not None:
-                pos_offset = position_v.find(qn("wp:posOffset"))
-                if pos_offset is not None:
-                    offset_emu = _xml_int(pos_offset.text)
-            extent = anchor.find(qn("wp:extent"))
-            extent_cy = _xml_int(extent.get("cy") if extent is not None else 0)
-            image_bottom = max(
-                image_bottom, content_height + (offset_emu + extent_cy) / 12700
-            )
-        if element.tag == qn("w:p"):
-            content_height += _estimate_paragraph_height_pt(
-                element, style=style, width_pt=content_width_pt
-            )
-        elif element.tag == qn("w:tbl"):
-            content_height += _estimate_table_height_pt(
-                element, style=style, width_pt=content_width_pt
-            )
-    deficit = image_bottom - content_height + 2
-    if image_bottom <= 0 or deficit <= 2:
-        return
-    spacer = OxmlElement("w:p")
-    properties = OxmlElement("w:pPr")
-    spacing = OxmlElement("w:spacing")
-    spacing.set(qn("w:before"), "0")
-    spacing.set(qn("w:after"), "0")
-    spacing.set(qn("w:line"), str(round(deficit * 20)))
-    spacing.set(qn("w:lineRule"), "exact")
-    properties.append(spacing)
-    spacer.append(properties)
-    _append_to_document_body(document, spacer)
-
-
-def _add_choice_answer_table(document: Document, choice_questions: list[tuple[int, dict[str, Any]]]) -> None:
-    if not choice_questions:
-        return
-
-    document.add_paragraph("选择题答题区：")
-    num_cols = len(choice_questions)
-
-    table = document.add_table(rows=2, cols=num_cols + 1)
-    table.style = 'Table Grid'
-
-    table.cell(0, 0).paragraphs[0].text = "题号"
-    table.cell(1, 0).paragraphs[0].text = "答案"
-
-    for i, (index, _) in enumerate(choice_questions, start=1):
-        table.cell(0, i).paragraphs[0].text = str(index)
-        table.cell(1, i).paragraphs[0].text = ""
-
-    document.add_paragraph("")
-
 
 
 def export_question_paper_docx(
@@ -486,230 +93,40 @@ def export_question_paper_docx(
     sections: list[SectionSpec] | None = None,
     config: ExportConfig | None = None,
     include_answer_space: bool = True,
-    include_choice_answer_table: bool = True,
+    include_choice_answer_table: bool = False,
     answer_space_cap: int | None = None,
     include_student_fields: bool = True,
     page_header_text: str | None = None,
     question_notes: Mapping[int, str] | None = None,
     keep_question_together: bool = False,
-    strip_answer_echo: bool = False,
+    print_layout: dict | None = None,
+    strip_answer_echo: bool = True,
     prepared_questions: list[dict[str, Any]] | None = None,
     prepared_metadata: Mapping[int, PublishedMathMetadata] | None = None,
 ) -> Path:
-    questions = prepared_questions if prepared_questions is not None else QuestionBankReadService(Path(db_path)).get_questions_for_export(question_ids)
-    questions = [question for question in questions if question is not None]
-    if not questions:
-        raise ValueError("试题篮为空，无法导出 Word")
+    from .print_jobs import job_paper
+    from .print_word import word_document
 
-    output_path = _output_path(output_dir, title)
-    document = Document()
-    active_config = config or ExportConfig()
-    apply_exporter_layout(document, active_config)
-    data_root = data_root_for_database(db_path)
-    style_profile = WordStyleProfile.from_export_config(active_config)
-    metadata_by_id = {
-        int(question["id"]): prepared_metadata[int(question['id'])] if prepared_metadata is not None else published_math_metadata(
-            int(question["id"]),
-            data_root=data_root,
-            question_text=str(question.get("question_text") or ""),
-            answer_text=str(question.get("answer_text") or ""),
-            source_file=question.get("source_file") if include_answer else None,
-            question_number=str(question.get("question_number") or ""),
-        )
-        for question in questions
-    }
-    fallbacks: list[FormulaFallback] = []
-
-    if page_header_text:
-        document.sections[0].header.paragraphs[0].text = page_header_text
-
-    if header_text:
-        header_p = document.add_paragraph()
-        header_p.alignment = 1 # Center
-        hrun = header_p.add_run(header_text.strip())
-        hrun.font.size = Pt(14)
-        hrun.bold = True
-
-    document.add_heading(title.strip() or _default_title(), level=0)
-    if include_student_fields:
-        document.add_paragraph("姓名：________________    班级：________________    日期：________________")
-    document.add_paragraph("")
-
-
-    indexed_questions = list(enumerate(questions, start=1))
-
-    if sections:
-        # AI 智能分类编排：按外部传入的 sections 渲染
-        question_by_id_docx = {int(q["id"]): q for q in questions}
-        next_index = 1
-        # 为答案区准备：每个 section 的 [(index, question)] 列表
-        sections_indexed: list[tuple[str, list[tuple[int, dict[str, Any]]]]] = []
-
-        for sec_idx, sec in enumerate(sections):
-            sec_questions: list[tuple[int, dict[str, Any]]] = []
-            for qid in sec.question_ids:
-                q = question_by_id_docx.get(int(qid))
-                if not q:
-                    continue
-                sec_questions.append((next_index, q))
-                next_index += 1
-            if not sec_questions:
-                continue
-            heading = f"{_section_index_label(sec_idx)}、{sec.title.strip()}"
-            document.add_heading(heading, level=1)
-
-            # 选择题答题区表格：段内若含选择题则触发
-            choice_in_sec = [(idx, q) for idx, q in sec_questions if _canonical_type_group(q.get("question_type")) == "选择题"]
-            if choice_in_sec and include_answer_space and include_choice_answer_table:
-                _add_choice_answer_table(document, choice_in_sec)
-
-            for idx, q in sec_questions:
-                _render_question_body(
-                    document,
-                    q,
-                    idx,
-                    active_config,
-                    metadata_by_id,
-                    data_root,
-                    fallbacks,
-                    trailing_blank=0,
-                    include_answer_space=include_answer_space,
-                    answer_space_cap=answer_space_cap,
-                    question_notes=question_notes,
-                    keep_question_together=keep_question_together,
-                )
-
-            sections_indexed.append((sec.title.strip(), sec_questions))
-
-        # 答案区：同样按 sections 分段
-        if include_answer:
-            _add_answer_heading(document, "答案", level=1, keep_final_space=keep_question_together)
-            for sec_idx, (sec_title, sec_qs) in enumerate(sections_indexed):
-                heading = f"{_section_index_label(sec_idx)}、{sec_title} 答案"
-                _add_answer_heading(document, heading, level=2)
-                for idx, q in sec_qs:
-                    _render_answer_body(
-                        document,
-                        q,
-                        idx,
-                        active_config,
-                        metadata_by_id,
-                        data_root,
-                        fallbacks,
-                        trailing_blank=1,
-                        strip_answer_echo=strip_answer_echo,
-                    )
-
-        save_validated_legacy_export(
-            document,
-            output_path,
-            operation_namespace="ordinary-word",
-            question_ids=tuple(f"question-{int(item['id'])}" for item in questions),
-            content_revisions=tuple(
-                metadata_by_id[int(item["id"])].content_revision for item in questions
-            ),
-            style=style_profile,
-            fallbacks=fallbacks,
-        )
-        return output_path
-
-    if grouped_by_type:
-        choices, blanks, solutions = _group_indexed_questions(questions, active_config.numbering_mode)
-
-        if choices:
-            document.add_heading("一、选择题", level=1)
-            if include_answer_space and include_choice_answer_table:
-                _add_choice_answer_table(document, choices)
-            for index, question in choices:
-                _render_question_body(
-                    document, question, index, active_config,
-                    metadata_by_id, data_root, fallbacks, trailing_blank=0,
-                    include_answer_space=include_answer_space,
-                    answer_space_cap=answer_space_cap,
-                    question_notes=question_notes,
-                    keep_question_together=keep_question_together,
-                )
-
-        if blanks:
-            heading_title = "二、填空题" if choices else "一、填空题"
-            document.add_heading(heading_title, level=1)
-            for index, question in blanks:
-                _render_question_body(
-                    document, question, index, active_config,
-                    metadata_by_id, data_root, fallbacks, trailing_blank=0,
-                    include_answer_space=include_answer_space,
-                    answer_space_cap=answer_space_cap,
-                    question_notes=question_notes,
-                    keep_question_together=keep_question_together,
-                )
-
-        if solutions:
-            if choices and blanks:
-                heading_title = "三、解答题"
-            elif choices or blanks:
-                heading_title = "二、解答题"
-            else:
-                heading_title = "一、解答题"
-            document.add_heading(heading_title, level=1)
-            for index, question in solutions:
-                _render_question_body(
-                    document, question, index, active_config,
-                    metadata_by_id, data_root, fallbacks, trailing_blank=0,
-                    include_answer_space=include_answer_space,
-                    answer_space_cap=answer_space_cap,
-                    question_notes=question_notes,
-                    keep_question_together=keep_question_together,
-                )
-    else:
-        for index, question in indexed_questions:
-            _render_question_body(
-                document, question, index, active_config,
-                metadata_by_id, data_root, fallbacks, trailing_blank=0,
-                    include_answer_space=include_answer_space,
-                    answer_space_cap=answer_space_cap,
-                    question_notes=question_notes,
-                    keep_question_together=keep_question_together,
-            )
-
-    if include_answer:
-        _add_answer_heading(document, "答案", level=1, keep_final_space=keep_question_together)
-
-        if grouped_by_type:
-            choices, blanks, solutions = _group_indexed_questions(questions, active_config.numbering_mode)
-            for heading, group in (
-                ("选择题答案", choices),
-                ("填空题答案", blanks),
-                ("解答题答案", solutions),
-            ):
-                if not group:
-                    continue
-                _add_answer_heading(document, heading, level=2)
-                for index, question in group:
-                    _render_answer_body(
-                        document, question, index, active_config,
-                        metadata_by_id, data_root, fallbacks, trailing_blank=1,
-                        strip_answer_echo=strip_answer_echo,
-                    )
-        else:
-            for index, question in indexed_questions:
-                _render_answer_body(
-                    document, question, index, active_config,
-                    metadata_by_id, data_root, fallbacks,
-                    trailing_blank=1 if index < len(questions) else 0,
-                    strip_answer_echo=strip_answer_echo,
-                )
-
+    draft, spec, questions = job_paper(
+        db_path, title=title.strip() or _default_title(), question_ids=question_ids, header_text=header_text,
+        sections=sections, grouped_by_type=grouped_by_type, print_layout=print_layout,
+        include_answer=include_answer, include_answer_space=include_answer_space, answer_space_cap=answer_space_cap,
+        include_student_fields=include_student_fields, page_header_text=page_header_text,
+        include_choice_answer_table=include_choice_answer_table, question_notes=question_notes,
+        prepared_questions=prepared_questions, prepared_metadata=prepared_metadata, strip_answer_echo=strip_answer_echo)
+    fallbacks = []
+    for question in questions:
+        question["_fallbacks"] = fallbacks
+    document = word_document(draft, spec, questions, data_root_for_database(db_path), "student")
+    output_path = _output_path(output_dir, draft.title)
     save_validated_legacy_export(
-        document,
-        output_path,
-        operation_namespace="ordinary-word",
-        question_ids=tuple(f"question-{int(item['id'])}" for item in questions),
-        content_revisions=tuple(
-            metadata_by_id[int(item["id"])].content_revision for item in questions
-        ),
-        style=style_profile,
-        fallbacks=fallbacks,
-    )
+        document, output_path, operation_namespace="ordinary-word",
+        question_ids=tuple(f"question-{q['id']}" for q in questions),
+        content_revisions=tuple(q["_metadata"].content_revision for q in questions),
+        style=WordStyleProfile(body_size_pt=spec["fonts"][3] * .75,
+                               content_width_dxa=document.sections[0].page_width.twips
+                               - document.sections[0].left_margin.twips - document.sections[0].right_margin.twips),
+        fallbacks=fallbacks)
     return output_path
 
 
@@ -809,30 +226,6 @@ def _separate_inline_subquestions(paragraph) -> bool:
             line_break.addnext(cursor)
         changed = True
     return changed
-
-
-def _add_rich_blocks(
-    document: Document,
-    blocks: list[dict[str, object]],
-    *,
-    strip_leading_number: bool = False,
-    inline_prefix: str = "",
-    config: ExportConfig | None = None,
-    compact_standalone_images_with_text: bool = False,
-    data_root: Path | None = None,
-) -> tuple[bool, set[str]]:
-    renderer = SharedWordQuestionRenderer(
-        style=WordStyleProfile.from_export_config(config or ExportConfig()),
-        asset_resolver=lambda value: _resolve_image_path(value, data_root=data_root),
-    )
-    result = renderer.add_rich_blocks(
-        document,
-        blocks,
-        strip_leading_number=strip_leading_number,
-        inline_prefix=inline_prefix,
-        compact_standalone_images_with_text=compact_standalone_images_with_text,
-    )
-    return result.appended, set(result.embedded_assets)
 
 
 def _unembedded_image_paths(paths, embedded_paths) -> list[str]:
@@ -966,6 +359,10 @@ def _add_text_and_images(
 ) -> None:
     active_config = config or ExportConfig()
     raw_text = str(text or "")
+    # Keep the equation's row separators together when splitting prose into paragraphs.
+    if r"\begin{cases}" in raw_text:
+        raw_text = re.sub(r"\\begin\{cases\}.*?\\end\{cases\}",
+                          lambda match: " ".join(match[0].splitlines()), raw_text, flags=re.DOTALL)
     # 图片标记换成短哨兵，保住图片在行文中的原位置（避免全部堆到题末）。
     marker_entries = [
         (match.group("path").strip(), (match.group("caption") or "").strip())
@@ -1332,8 +729,4 @@ def _safe_filename(value: str) -> str:
     return re.sub(r'[<>:"/\\|?*\s]+', "_", str(value or "")).strip("._")
 
 
-def _question_prefix(index: int) -> str:
-    return f"{index}. "
-
-
-__all__ = ["export_question_paper_docx"]
+__all__ = ["export_question_paper_docx", "SectionSpec"]

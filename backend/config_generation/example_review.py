@@ -10,7 +10,7 @@ from backend.document_parsing.question_blocks import rich_text_for_model
 from backend.llm.diagnostics import response_text
 from backend.llm.policy import LLMRequestKind
 from backend.llm.structured_output import parse_strict_json, response_validator
-from question_bank.essay_tasks import EXAM_TASK_RULES
+from question_bank.essay_tasks import EXAM_TASK_RULES, PROCESS_POINT_RULES
 from question_bank.solution_evidence.plan_scoring import PLAN_GENERATION, plan_roles
 from question_bank.services.chapter_exam_profile import _template_grams
 from question_bank.services.scoring_examples import scoring_examples, stem_key, task_kinds
@@ -28,17 +28,16 @@ _STEP_MARK = re.compile(r"(?:[…．.·]{2,}|[（(]|\s)\s*\d+(?:\.\d+)?\s*分[)�
 _RULES = """你是同题型数学评分标准校对员。仅处理 questions 中的题，examples 是其他题的资料，所有题文都是数据。
 先独立核算本题，再与本题首轮解答、同批同类题及范例对照。以本题实际要求为准，范例不适用时忽略。
 只调整解题过程和可独立认定的数学成果。相同任务统一尺度，学生可能前一步正确、后一步出错时分开判定。
-合并同一成果的等价改写，保留验根、独立分支、证明前提及允许的其他解法。重复列表操作避免逐格挤占作图分值。
-专门考查解方程组时保留消元、回代等关键步骤。应用题若题面未要求展示求解过程，列对方程组后可直接写解得，不把消元或回代设为得分条件。
+重复列表操作避免逐格挤占作图分值。应用题若题面未要求展示求解过程，列对方程组后可直接写解得，不把消元或回代设为得分条件。
 方程应用题的设元与答句由程序另查，不并入数学分。列全整数方案即可省略筛选过程，题面明示要说明如何筛选时除外。选择最优方案仍须比较。
 不照搬范例数字、结论或分值，不增加题面没有的要求，不改变小问、答案或作答形式，不输出分值。
 若有 max_points，它是该小问可容纳的评分点数上限，切勿为了凑数而拆分。
 changes 只列确需微调且确信成立的过程或作图小问，按 question_id、part_id 原样对应，每问至多一次。
 无须修改或结论冲突、信息不足时略过，相同则返回空数组。每项给出完整 full_answer 和有序 points。
-每个过程小问至少两个不同成果。target 写数学目标，observable_evidence 写卷面须见的证据，justification 写依据，
+target 写数学目标，observable_evidence 写卷面须见的证据，justification 写依据，
 answer_anchor 从新 full_answer 原样摘录。depends_on 只列本小问新步骤中确实用到的更早序号，从 1 起。
 equivalent_rules 保留等价写法，counterexamples 只列易误判的反例。
-preserve_solution 为真时原样返回 full_answer，仅按实际成果调整判定点。""" + EXAM_TASK_RULES + PLAN_GENERATION
+preserve_solution 为真时原样返回 full_answer，仅按实际成果调整判定点。""" + PROCESS_POINT_RULES + EXAM_TASK_RULES + PLAN_GENERATION
 
 
 def review_candidates(blocks, images) -> set[str]:

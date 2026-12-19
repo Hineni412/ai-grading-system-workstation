@@ -532,7 +532,7 @@ function togglePreview(event: Event): void {
         </div>
         <ul ref="roster" class="cause-drawer__roster-list">
           <li v-for="entry in manifestation.students" :key="entry.student_id">
-            <button type="button" class="cause-drawer__roster-student" :aria-current="evidence?.studentId === entry.student_id ? 'true' : undefined" @click="selectRosterStudent(entry)">
+            <button type="button" class="cause-drawer__roster-student app-choice-mark" :aria-current="evidence?.studentId === entry.student_id ? 'true' : undefined" @click="selectRosterStudent(entry)">
               <span>{{ entry.student_name }}</span>
               <small>{{ classLabel(entry.class_name ?? '') }}<template v-if="entry.student_code"> · {{ entry.student_code }}</template></small>
             </button>

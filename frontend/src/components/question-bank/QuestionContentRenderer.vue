@@ -540,7 +540,7 @@ const tableMarkupByBlock = computed(() => {
   container-type: inline-size;
   display: flow-root;
   font-family: var(--font-family-document);
-  font-size: var(--font-size-dense);
+  font-size: var(--font-size-question);
   line-height: var(--line-height-question);
   min-width: 0;
 }

@@ -191,6 +191,360 @@ def test_question_delete_and_restore_routes(write_seed, monkeypatch) -> None:
     assert after_restore.status_code == 200
     assert [item["id"] for item in after_restore.json()["items"]] == [question_id]
     assert after_restore.json()["items"][0]["similarity_score"] == before.json()["items"][0]["similarity_score"]
+    _check_generation_recovery(client, service, question_id)
+
+
+def _check_generation_recovery(client, service, question_id):
+    import json
+    import time
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from question_bank.generation.board import Board, digest
+    from question_bank.generation.weduboard import Params, branch
+    from backend.api.dependencies import get_question_bank_db_path, get_data_root, get_job_manager
+    from backend.jobs.manager import JobManager
+    from backend.jobs.question_generation import GatewayModel, register
+    from backend.jobs.store import JobStore
+    from tests.api_e2e.math_model import MathModel
+
+    # Match the browser's curriculum-linked release (the legacy revision has no volume mapping).
+    install_current_knowledge(service.db_path, taxonomy_revision=7)
+    # Frozen full system + user messages for WeduBoard 7cdebf26, slot 2.
+    original = dict(type="解答", stem="求 $x^2-6x+5$ 的最小值。", level="中等",
+                    knowledgePoints=["配方法"], options=[], answer="TEST-private-answer")
+    options = Params(grade="九年级", type_mix={"解答":1, "单选":1}, modifiers=["reverse","parameter"], goal="保持等式成立")
+    assert digest(branch(original, options, 1, [original["stem"], "合成单选题"], 0)) == (
+        "0ad95cc90bd36025490a69caf8686f0edc5f31993db7ee1b951dd50204eb2caf"
+    )
+    # No SDK or network. The transport must preserve the original two messages.
+    wire = branch(original, options, 1, [original["stem"], "合成单选题"], 0)
+    transport = Mock(return_value={"output_text":"{}", "usage":{"input_tokens":30}})
+    stub = SimpleNamespace(config_gateway=SimpleNamespace(responses=transport), config_client=object())
+    reply, usage = GatewayModel(stub, "TEST-only", "v1").send("question", wire, "TEST-id", lambda: False)
+    assert reply == "{}" and usage["prompt_tokens"] == 30
+    assert transport.call_args.kwargs["kwargs"]["input"] == wire
+    assert transport.call_args.kwargs["allow_retry"] is False
+    from integration.data_generation import has_version_coverage
+    assert has_version_coverage(service.db_path)
+    from backend.jobs.generation_models import GenerationRoutes
+    from question_bank.generation.verification import matches, compare
+    from question_bank.generation.weduboard import verify
+    assert verify(original) == verify({**original, "answer":"TEST-other", "explanation":"TEST-secret"})
+    assert "TEST-" not in json.dumps(verify(original))
+    assert matches(dict(type="多选", answer="AC"), "C、A")
+    assert matches(dict(type="填空", answer="0.5"), r"$\frac{1}{2}$")
+    assert matches(dict(type="判断", answer="正确"), "√")
+    assert not matches(dict(type="解答", answer="x=2"), "y=2")
+    assert not matches(dict(type="填空", answer="2"), "1+1")
+    solution = dict(blindAnswer="B", blindSteps="独立求解", wellPosed=True, scopeClean=True, agrees=True)
+    assert not compare(dict(type="单选", answer="A"), solution)["passed"]
+    assert not compare(dict(type="单选", answer="B"), dict(solution, scopeClean=False))["passed"]
+    model = MathModel()
+    general = SimpleNamespace(profile="TEST-analysis", send=Mock(side_effect=lambda *args: model.send(*args)))
+    routes = GenerationRoutes(model, general)
+    manager = JobManager(JobStore(service.db_path.parent / "grading.db"), max_workers=1)
+    register(manager, service.db_path, service.data_root, routes)
+    client.app.dependency_overrides.update({get_question_bank_db_path: lambda: service.db_path,
+                                            get_data_root: lambda: service.data_root, get_job_manager: lambda: manager})
+    prefix = "/api/question-generation/"
+    def post(url, **body):
+        response = client.post(prefix + url, json=body)
+        assert response.status_code in (200, 202), response.text
+        return response.json()
+
+    def run(expected="done", **kwargs):
+        plan = post("plans", **kwargs)
+        first_call = len(model.calls)
+        token = {"id": plan["id"], "plan_hash": plan["plan_hash"]}
+        request = {**token, **post("confirm", **token), "submit_token": plan["id"]}
+        job = post("runs", **request)
+        assert post("runs", **request) == job
+        for _ in range(300):
+            state = client.get(prefix + "board").json()
+            if state["runs"][0]["status"] not in ("queued", "running"):
+                break
+            time.sleep(.02)
+        assert state["runs"][0]["status"] == expected, state["runs"][0]
+        if expected == "done" and not plan["attached"]:
+            assert model.calls[first_call][1] == [
+                {"role": "system", "content": plan["system"]}, {"role": "user", "content": plan["preview"]}]
+        return state["cards"]
+
+    try:
+        source = post("sources", id=question_id, x=50, y=90)
+        params = dict(grade="九年级", type_mix={"解答": 1, "单选": 1}, modifiers=["reverse", "parameter"])
+        assert client.post(prefix+"plans", json={**source, "version":1, "phase":"generate",
+                           "params":dict(params, modifiers=["rephrase","reverse"])}).status_code == 422
+        assert client.post(prefix+"plans", json={**source, "version":1, "phase":"generate",
+                           "params":dict(params, extra="学号：TEST-private")}).status_code == 422
+        assert not model.calls
+        board = Board(service.db_path, service.data_root)
+        assert board.source(question_id, 90, 90, [{"id":"TEST-local", "label":"配方漏减常数", "count":37,
+                       "target_step":"第2步 · 配方", "correct_requirement":"等号两侧同时补入相同常数"}]) == source["card"]
+        cards = run(**source, version=1, phase="generate", params=params, target="TEST-local")
+        assert len(cards) == 3 and len(model.calls) == 2
+        assert cards[1]["content"]["type"] == "单选"
+        first, second = [m[1][1]["content"] for m in model.calls]
+        assert "source_question" in first and "reference_answer" not in first
+        assert "配方漏减常数" in first and "TEST-local" not in first and '"count":37' not in first
+        assert "等号两侧同时补入相同常数" in first and "第2步 · 配方" in first and "learning_context" in first
+        # A lesson without mapped mistakes must not reuse the previous class's targets.
+        assert board.source(question_id, 90, 90, []) == source["card"]
+        assert client.post(prefix+"plans", json={**source, "version":1, "phase":"generate",
+                           "params":params, "target":"TEST-local"}).status_code == 409
+        assert len(model.calls) == 2
+        assert cards[1]["content"]["stem"] in second
+        draft = {"card":cards[2]["id"], "version":1}
+        post("decisions", **draft, action="review")
+        checked = run(**draft, phase="check")
+        assert checked[2]["result"]["passed"]
+        assert checked[2]["result"]["pending"] is False
+        assert [call.args[0] for call in general.send.call_args_list] == ["analysis", "links"]
+        assert set(json.loads(model.calls[2][1][1]["content"].splitlines()[1])["question"]) == {"type","stem","options"}
+        usage = client.get(prefix + "board").json()["runs"][0]["usage"]
+        assert [(u["role"], u["model"], u["calls"], u["tokens"]) for u in usage] == [
+            ("question_generation", model.profile, 1, 50), ("general", general.profile, 2, 100)]
+        history = client.get(prefix+"history/"+draft["card"]).json()
+        assert history["origin"]["model"] == model.profile
+        assert history["versions"][0]["review"]["models"] == routes.models
+        assert [stage for stage,_ in model.calls[2:]] == ["blind_verify", "analysis", "links"]
+        training = checked[2]["result"]["training"]
+        assert "抵消" in training["training_goal"] and training["mastery_criteria"] and not training["distractors"]
+        annotation = model.calls[3][1][1]["content"]
+        assert "第2步 · 配方" in annotation and "等号两侧同时补入相同常数" in annotation
+        assert "TEST-local" not in annotation and '"count":37' not in annotation
+        assert all("配方漏减常数" not in model.calls[i][1][1]["content"] for i in (2, 4))
+        post("decisions", **draft, action="edit", draft={**cards[2]["content"], "stem": cards[2]["content"]["stem"]+" 请说明理由。"})
+        assert client.get(prefix+"board").json()["cards"][2]["result"] is None
+        assert client.post(prefix+"publications", json=draft).status_code == 409
+        draft["version"] = 2
+        assert client.post(prefix+"publications", json=draft).status_code == 409
+        post("decisions", **draft, action="review")
+        revised = run(**draft, phase="check")
+        # Interrupt between durable response and local acceptance. Recovery cannot contact the model.
+        with sqlite3.connect(service.db_path) as db:
+            node = cards[2]["node_id"]
+            rid = db.execute("SELECT run_id FROM generation_checks WHERE node_id=? AND version=2", (node,)).fetchone()[0]
+            db.execute("DELETE FROM generation_checks WHERE run_id=?", (rid,))
+            db.execute("UPDATE generation_items SET status='pending' WHERE run_id=?", (rid,))
+            db.execute("UPDATE generation_runs SET status='failed' WHERE id=?", (rid,))
+        assert post(f"runs/{rid}/receive") == {"received":1}
+        assert len(model.calls) == 8
+        published = post("publications", **draft)
+        assert post("publications", **draft) == published
+        saved = client.get(f"/api/question-bank/questions/{published['id']}").json()
+        assert saved["generation_training"] == revised[2]["result"]["training"] == training
+        assert client.get(f"/api/question-bank/questions/{question_id}").json()["generation_training"] is None
+        def in_volume(volume):
+            response = client.get("/api/question-bank/questions", params={
+                "curriculum_volume_ids": volume, "question_ids": published["id"]})
+            assert response.status_code == 200, response.text
+            return [r for r in response.json()["items"] if r["id"] == published["id"]]
+
+        assert not in_volume("bnu24-math-g8-upper")
+        found = in_volume("bnu24-math-g9-upper")
+        assert found and found[0]["paper_id"] is None
+        assert len(model.calls) == 8
+        with sqlite3.connect(service.db_path) as db:
+            from question_bank.generation.training import published_training
+            assert published_training(db, saved) == training
+            assert published_training(db, {**saved, "answer_text": "TEST 修订"}) is None
+            assert db.execute("SELECT id,paper_id FROM questions WHERE origin_type='ai_variant'").fetchall() == [(published["id"],None)]
+            assert db.execute("SELECT count(*) FROM generation_attempts WHERE status='received'").fetchone()[0] == 8
+            formula, score = db.execute("""SELECT d.formula_difficulty, q.difficulty
+                       FROM question_part_difficulty_features d JOIN questions q ON d.question_id=q.id
+                       WHERE q.id=? AND d.is_active=1""", (published["id"],)).fetchone()
+            assert round(formula, 1) == float(score) == revised[2]["result"]["tags"]["difficulty"]
+        assert client.get(prefix+"history/"+draft["card"]).json()["origin"]["slot"] == 1
+        # A grandchild can use a retained, unpublished parent without publishing it.
+        parent = {"card":cards[1]["id"], "version":1}
+        post("decisions", **parent, action="keep")
+        mix = dict(params, type_mix={k:1 for k in ("解答", "填空", "判断", "多选", "单选")})
+        tree = run(**parent, phase="generate", params=mix)
+        assert [c["content"]["type"] for c in tree[-5:]] == ["单选", "多选", "填空", "判断", "解答"]
+        assert not tree[1]["question_id"] and all(c["parent_id"] == tree[1]["node_id"] for c in tree[-5:])
+        assert all('"source_depth":1' in m[1][1]["content"] for m in model.calls[-5:])
+        from question_bank.services.assembly_workspace_service import AssemblyWorkspaceService
+        basket = AssemblyWorkspaceService(service.data_root)
+        before = basket.load_draft()
+        basket.add_questions(expected_revision=before.revision, question_ids=[question_id])
+
+        def adopt_and_wait(c, token):
+            payload = dict(card=c["id"], version=c["version"], model=routes.profile, basket=True, submit_token=token*32)
+            job = post("adoptions", **payload)
+            manager.wait(job["job_id"], timeout=10)
+            assert post("adoptions", **payload) == job
+            state = client.get(prefix+"board").json()
+            return next(x for x in state["cards"] if x["id"]==c["id"])
+
+        start = len(model.calls)
+        adopted = adopt_and_wait(tree[-1], "a")
+        assert adopted["question_id"] and adopted["result"]["passed"] and adopted["reviewed"]
+        assert list(basket.load_draft().order_ids)[-2:] == [question_id,adopted["question_id"]]
+        assert len(model.calls) == start + 3
+        assert client.post(prefix+"adoptions", json=dict(card=adopted["id"], version=1, model=routes.profile,
+                           basket=True, submit_token="b"*32)).status_code == 409
+        bad = tree[-2]
+        post("decisions", card=bad["id"], version=1, action="edit", draft=dict(bad["content"],answer="错误"))
+        rejected = adopt_and_wait({**bad, "version":2}, "c")
+        assert not rejected["result"]["passed"] and not rejected["question_id"]
+        assert len(model.calls) == start + 4 and basket.load_draft().order_ids[-1] == adopted["question_id"]
+        # A malformed analysis must not consume a linking call or poison a retry of this version.
+        original_send = model.send
+        def bad_analysis(phase, *args):
+            result = original_send(phase, *args)
+            return ('{"parts":[]}', result[1]) if phase == "analysis" else result
+
+        model.send = bad_analysis
+        incomplete = adopt_and_wait(tree[-3], "d")
+        assert not incomplete["question_id"] and not incomplete["result"]
+        model.send = original_send
+        resumed = adopt_and_wait(tree[-3], "e")
+        assert resumed["question_id"] and resumed["result"]["passed"]
+        assert [s for s, _ in model.calls[start+4:]] == ["blind_verify", "analysis", "analysis", "links"]
+        # Never publish a correct option as a distractor. Retry only the failed stages.
+        def wrong_option(phase, *args):
+            reply, usage = original_send(phase, *args)
+            if phase == "analysis":
+                payload = json.loads(reply)
+                payload["training"]["distractors"][0]["label"] = "C"
+                reply = json.dumps(payload)
+            return reply, usage
+
+        model.send = wrong_option
+        before_option = len(model.calls)
+        invalid = adopt_and_wait(tree[-4], "f")
+        assert not invalid["question_id"] and not invalid["result"]
+        assert "干扰项" in client.get(prefix+"board").json()["runs"][0]["items"][0]["error"]
+        model.send = original_send
+        multiple = adopt_and_wait(tree[-4], "1")
+        assert multiple["question_id"] and multiple["content"]["answer"] == "CD"
+        assert [d["label"] for d in multiple["result"]["training"]["distractors"]] == ["A", "B"]
+        assert "training_context" in model.calls[before_option+1][1][1]["content"]
+        assert "配方漏减常数" not in model.calls[before_option+1][1][1]["content"]
+        assert [s for s, _ in model.calls[before_option:]] == ["blind_verify", "analysis", "analysis", "links"]
+        # A figure is part of the frozen question, including across redraw, adoption and export.
+        from question_bank.generation import figures
+        from question_bank.exporters.paper_docx_exporter import export_question_paper_docx
+        from zipfile import ZipFile
+        import base64
+        import hashlib
+        geom = dict(version=1, kind="geometry", points=[dict(id=k,at=v) for k,v in
+                    zip("ABC", [[0,0],[1,0],[1,1]])], items=[dict(type="angle",vertex="A",**{"from":"B","to":"C","right":True})])
+        with pytest.raises(figures.FigureError, match="直角"):
+            figures.render(original, "stem", geom)
+        with pytest.raises(figures.FigureError, match="题干"):
+            figures.render(original, "stem", {**geom, "items":[dict(type="segment",**{"from":"B","to":"C","label":"885"})]})
+        start = len(model.calls)
+        illustrated = run(**parent, phase="generate", params=dict(params, type_mix={"单选":1},
+                          stem_figure="required",explanation_figure="required"))[-1]
+        assert [p for p,_ in model.calls[start:]] == ["question","figure_stem","figure_explanation"]
+        drawn = illustrated["content"]["figures"]
+        assert drawn["explanation"]["reference"] == drawn["stem"]["sha"]
+        assert "previous_spec" in model.calls[-1][1][1]["content"]
+        card_id = illustrated["id"]
+        edited = run(card=card_id,version=1,phase="figure",figure_target="explanation",instruction="标出顶点")[-1]
+        assert edited["version"] == 2 and edited["node_id"] == illustrated["node_id"]
+        old = client.get(prefix+"history/"+card_id).json()["versions"]
+        assert len(old)==2 and old[1]["content"]["figures"] == drawn
+        drawn = edited["content"]["figures"]
+        images = {k: client.get(prefix+"figures/"+item["sha"]).content for k,item in drawn.items()}
+        assert images["stem"] != images["explanation"] and all(b.startswith(b"\x89PNG") for b in images.values())
+        start = len(model.calls)
+        with_image = adopt_and_wait(edited, "8")
+        assert with_image["question_id"] and with_image["result"]["passed"], client.get(prefix+"board").json()["runs"][0]
+        verify_stage, verify_input = model.calls[start]
+        assert verify_stage == "blind_verify"
+        text, pic = verify_input[1]["content"]
+        assert base64.b64decode(pic["image_url"]["url"].split(",")[1]) == images["stem"]
+        assert not any(word in text["text"] for word in ("spec", "answer", "explanation", "figure_conditions"))
+        qid = with_image["question_id"]
+        assert board.source(qid, 0, 0) == card_id
+        detail = client.get(f"/api/question-bank/questions/{qid}").json()
+        assert detail["generation_training"]
+        for group, role in (("question_blocks", "stem"), ("answer_blocks", "explanation")):
+            urls = [url for block in detail["rich_content"][group] for url in block["asset_urls"]]
+            assert len(urls) == 1 and client.get(urls[0]).content == images[role]
+        # An explanation-only task must remain text-only for the independent solve.
+        answer_only = run(**parent,phase="generate",params=dict(params,type_mix={"单选":1},
+                          stem_figure="off",explanation_figure="required"))[-1]
+        assert set(answer_only["content"]["figures"]) == {"explanation"}
+        before_solve = len(model.calls)
+        only = adopt_and_wait(answer_only, "7")
+        assert only["question_id"] and only["result"]["passed"]
+        assert model.calls[before_solve][0] == "blind_verify"
+        assert isinstance(model.calls[before_solve][1][1]["content"], str)
+        # Export from a reopened synthetic database using the installed data-root layout.
+        export_db = service.data_root / "databases" / "question_bank.db"
+        export_db.parent.mkdir(parents=True, exist_ok=True)
+        from contextlib import closing
+        with closing(sqlite3.connect(service.db_path)) as src, closing(sqlite3.connect(export_db)) as dst:
+            src.backup(dst)
+        for teacher in (False, True):
+            doc = export_question_paper_docx(export_db, [qid], service.data_root / "test_exams",
+                title=f"TEST-fig-{int(teacher)}", include_answer=teacher, ensure_previews=False)
+            with ZipFile(doc) as z:
+                hashes = {hashlib.sha256(z.read(key)).hexdigest() for key in z.namelist() if key.startswith("word/media/")}
+            assert drawn["stem"]["sha"] in hashes
+            assert (drawn["explanation"]["sha"] in hashes) == teacher
+            single = export_question_paper_docx(export_db, [only["question_id"]], service.data_root / "test_exams",
+                title=f"TEST-explanation-{int(teacher)}", include_answer=teacher, ensure_previews=False)
+            with ZipFile(single) as z:
+                media = [k for k in z.namelist() if k.startswith("word/media/")]
+                assert len(media) == int(teacher)
+                if teacher:
+                    assert hashlib.sha256(z.read(media[0])).hexdigest() == only["content"]["figures"]["explanation"]["sha"]
+        parent_preview = post("plans",card=card_id,version=2,phase="generate",params=dict(params,send_figure=True))
+        assert base64.b64decode(parent_preview["image"].split(",")[1]) == images["stem"]
+        # Missing mandatory drawings never reach grading. A failed drawing can be repaired on its own.
+        def invalid_drawing(stage, msgs, attempt_id, cancelled):
+            if stage == "figure_stem":
+                model.calls.append((stage,msgs))
+                return json.dumps({"spec":geom}), {}
+            return original_send(stage, msgs, attempt_id, cancelled)
+        model.send = invalid_drawing
+        invalid = run(**parent,phase="generate",params=dict(params,type_mix={"单选":1},stem_figure="required"))[-1]
+        assert "直角" in invalid["content"]["figureErrors"]["stem"] and not invalid["question_id"]
+        count = len(model.calls)
+        missing = dict(card=invalid["id"],version=1,model=routes.profile,basket=False,submit_token="9"*32)
+        assert client.post(prefix+"adoptions",json=missing).status_code == 422
+        assert len(model.calls)==count
+        model.send = original_send
+        redrawn = run(card=invalid["id"],version=1,phase="figure",figure_target="stem")[-1]
+        assert redrawn["version"]==2 and not redrawn["content"]["figureErrors"]
+        assert redrawn["content"]["figures"]["stem"]["target"] == "stem"
+        assert len(model.calls)==count+1
+        post("decisions",card=redrawn["id"],version=2,action="edit",
+             draft=dict(redrawn["content"],stem="如图，在新题面中求 m 的值。"))
+        assert "figures" not in client.get(prefix+"board").json()["cards"][-1]["content"]
+        assert client.post(prefix+"adoptions",json=dict(missing,version=3)).status_code==422
+        # New plans use one switch. Only the author decides if the solution needs an illustration.
+        def choose_explanation(stage, msgs, attempt_id, cancelled):
+            response, usage = original_send(stage, msgs, attempt_id, cancelled)
+            if stage == "question":
+                assert "needsExplanationFigure" in msgs[0]["content"]
+                response = json.dumps(dict(json.loads(response), needsFigure=False, needsExplanationFigure=True),
+                                      ensure_ascii=False)
+            return response, usage
+        model.send = choose_explanation
+        count = len(model.calls)
+        auto = run(**parent,phase="generate",params=dict(params,type_mix={"单选":1},figure_mode="auto"))[-1]
+        assert set(auto["content"]["figures"]) == {"explanation"}
+        assert [p for p,_ in model.calls[count:]] == ["question", "figure_explanation"]
+        model.send = original_send
+        disabled = post("plans", **parent, phase="generate", params=dict(params,type_mix={"单选":1},
+                        figure_mode="off",figure_instruction="不再提交的要求"))
+        assert disabled["limit"] == 1 and disabled["figure_plan"]["figure_instruction"] == ""
+        assert disabled["figure_plan"]["stem_figure"] == disabled["figure_plan"]["explanation_figure"] == "off"
+        # Simulate a provider disconnect after dispatch. Neither reopen nor receive can retry it.
+        model.send = Mock(side_effect=TimeoutError)
+        run(**parent, phase="generate", params=params, expected="unknown")
+        unknown = client.get(prefix+"board").json()["runs"][0]
+        assert unknown["calls"] == 1 and unknown["status"] == "unknown"
+        assert post(f"runs/{unknown['id']}/receive") == {"received":0}
+        model.send.assert_called_once()
+    finally:
+        manager.shutdown()
 
 
 def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_links(write_seed, monkeypatch):
@@ -355,7 +709,8 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
     with connect(service.db_path, data_root=service.data_root) as conn:
         conn.executemany("INSERT INTO questions (id, paper_id, question_number, question_text, question_type, answer_text) "
                          "VALUES (?, 1, ?, ?, '选择题', 'B')",
-                         [(member, str(member), f'TEST-选择题 {member}') for member in first_batch_ids])
+                         [(member, str(member), f'TEST-选择题 {member} 计算1+1=（ ） A.3 B.2 C.5 D.6')
+                          for member in first_batch_ids])
         conn.execute('UPDATE questions SET difficulty=? WHERE id=?', ('5', qid))
         conn.execute("INSERT INTO question_part_difficulty_features(question_id,part_id,features_json,"
                      "formula_difficulty,formula_version,source_content_hash) VALUES(?,'part-1','{}',5,'TEST',?)",
@@ -480,6 +835,85 @@ def test_teacher_type_edit_updates_all_current_point_copies_and_keeps_other_link
         assert tuple(conn.execute('SELECT formula_difficulty,is_active FROM question_part_difficulty_features '
                                   'WHERE question_id=?', (qid,)).fetchone()) == (5, 1)
 
+    _check_partial_intake(service, governance, first_questions)
+
+
+def _check_partial_intake(service, governance, questions):
+    """Classification gaps do not invalidate the solution or erase a previously checked dimension."""
+    import json
+    from dataclasses import replace
+    from types import SimpleNamespace
+    from question_bank.current_knowledge import CurrentFineTermResolver
+    from question_bank.database.schema import connect
+    from question_bank.models.tag_schema import predicted_pattern_categories
+    from question_bank.solution_evidence import SolutionEvidenceProjectionWriter, SolutionEvidenceRepository
+    from question_bank.training_criteria import (
+        CombinedAnalysisRepository, CombinedQuestionAnalysisModule, ExistingTagProjectionWriter,
+        OpenAICombinedAnalysisGateway, QuestionAnalysisWorkItem, TrainingCriterionModule,
+    )
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
+    from tests.test_api_config_editor import _exam_flow__a_item
+
+    db, root = service.db_path, service.data_root
+    contracts = governance.prompt_contracts({q.question_id: q.tagging_context.to_dict() for q in questions})
+    questions = [replace(q, taxonomy_contract=contracts[q.question_id]) for q in questions]
+    first = questions[0].question_id
+    with connect(db, data_root=root) as conn:
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,confidence,source) "
+                     "VALUES(?,'thought','TEST-保留',1.0,'ai')", (first,))
+        from question_bank.services.predicted_error_patterns import record_predicted_patterns
+        assert record_predicted_patterns(conn, first, [
+            dict(category=predicted_pattern_categories()[0], pattern="保留原错法",
+                 explanation="原有候选", trigger_kind="option", trigger_value="C"),
+        ]) == 1
+    sent = []
+
+    def respond(**options):
+        prompt = json.loads(options["kwargs"]["input"][-1]["content"][0]["text"])
+        results = []
+        for row in prompt["questions"]:
+            qid = row["question_id"]
+            sent.append(qid)
+            item = _exam_flow__a_item(qid)
+            item.pop("reference_assessment_reason")
+            tags = item["tag_analysis"]
+            tags.pop("thought_tags")
+            tags["ability_tags"] = [contracts[qid]["candidates"]["ability"][0]["id"]]
+            tags["predicted_error_patterns"] = [dict(category=predicted_pattern_categories()[0],
+                pattern="TEST-选A", explanation="TEST-算错", trigger_kind="option", trigger_value="A")]
+            if qid == first:
+                item["solution_evidence"]["parts"][0].pop("features")
+                tags["predicted_error_patterns"].extend([
+                    {**tags["predicted_error_patterns"][0], "pattern": "", "trigger_value": "C"},
+                    {**tags["predicted_error_patterns"][0], "pattern": "option", "trigger_value": "D"},
+                ])
+            results.append(item)
+        return SimpleNamespace(output_text=json.dumps({"results": results}, ensure_ascii=False))
+
+    module = CombinedQuestionAnalysisModule(
+        repository=CombinedAnalysisRepository(db),
+        gateway=OpenAICombinedAnalysisGateway(protocol_adapter=SimpleNamespace(responses=respond),
+            model_name="TEST-partial", response_archive=AnalysisResponseArchive(root), deferred_links=True,
+            repair_budget=1),
+        tag_writer=ExistingTagProjectionWriter(write_service=service,
+            tagging_service=SimpleNamespace(taxonomy_governance=governance), allow_classification_gaps=True),
+        evidence_writer=SolutionEvidenceProjectionWriter(mapping_repository=CurrentFineTermResolver.from_active_database(db),
+            evidence_repository=SolutionEvidenceRepository(db), taxonomy_governance=governance),
+        criterion_module=TrainingCriterionModule(db))
+    result = module.analyze_work_items(operation_id="TEST-partial", work_items=[
+        QuestionAnalysisWorkItem(question=q, analyze_tag=True, analyze_solution_evidence=True) for q in questions])
+    assert sorted(sent) == sorted(q.question_id for q in questions)
+    assert all(item["criteria_status"] == item["tag_status"] == "succeeded" for item in result["items"])
+    with connect(db, data_root=root) as conn:
+        assert conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='thought'",
+                            (first,)).fetchone()[0] == "TEST-保留"
+        assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='ability'", (first,)).fetchone()
+        assert [tuple(row) for row in conn.execute(
+            "SELECT trigger_value,pattern FROM question_error_patterns WHERE question_id=? ORDER BY trigger_value",
+            (first,))] == [("A", "TEST-选A"), ("C", "保留原错法")]
+        assert not conn.execute("SELECT difficulty FROM questions WHERE id=?", (first,)).fetchone()[0]
+        assert conn.execute("SELECT difficulty FROM questions WHERE id=?", (questions[1].question_id,)).fetchone()[0]
+
 
 
 def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write_seed, monkeypatch):
@@ -521,6 +955,13 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     _section_row = next(s for s in curriculum_volume_contract(volume['id'])['sections']
                         if s['knowledge_id'] in _type_sections)
     section_id = _section_row['knowledge_id']
+    from question_bank.recommendation.target_matching import (
+        target_index, singleton_type_sources, singleton_type_match)
+    locations = target_index(resolver)
+    kp_node = next(key for key, entry in locations.items()
+                   if entry['kind'] == 'topic' and resolver.node(key)
+                   and curriculum_knowledge_node(key)['volume_order'] == 5)
+    later_section = locations[kp_node]['section']
     section_tag = str(_section_row['id'])
     with connect(service.db_path, data_root=service.data_root) as conn:
         conn.execute('UPDATE papers SET grade=?,semester=?,textbook_version=? WHERE id=1',
@@ -555,7 +996,8 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
             point_links = [('part-1', f'{number}p1', kp_node)]
             if qid == 10:
                 point_links.append(('part-2', '10-result', kp_node))
-            point_links.append(('part-1', f'{number}p1', sk_node))
+            if qid != 20:
+                point_links.append(('part-1', f'{number}p1', sk_node))
             insert_own_links(conn, (
                 (version_id, qid, part_id, point_id, release_id, 'direct', key, key,
                  'resolved', 1.0, 'link_job', '', None) for part_id, point_id, key in point_links
@@ -588,8 +1030,10 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
     with contextlib.closing(sqlite3.connect(projection_path(service.db_path, service.data_root))) as cache, cache:
         cache.execute('UPDATE repair_row_basis SET basis=json(basis) WHERE id=1')
     assert repair_preview(read_service, 'all') == preview
-    # 本题型的种子题在本测试库里走 type_pending（chapter 候选为空时 junior 不适用），
-    # 关键语义是 junior 复核结论被识别且题型部分不再提交。
+    assert not set(qids).intersection(item['id'] for item in preview['items'])
+    assert all(row['workflow'] == 'complete' for row in repair_preview(
+        read_service, 'all', qids)['completion_by_question'].values())
+    preview = repair_preview(read_service, 'all', qids, response_mode='reserve')
     pool_items = {item['id']: item for item in preview['items'] if item['id'] in qids}
     assert sorted(pool_items) == qids
     for item in pool_items.values():
@@ -665,7 +1109,7 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
         for qid in (10, 11, 12):
             assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=? AND tag_type='knowledge_point' "
                                 "AND tag_value=? AND source='taxonomy'", (qid, new_key)).fetchone()
-    after = repair_preview(QuestionBankReadService(service.db_path, data_root=service.data_root), 'all')
+    after = repair_preview(read_service, 'all', qids, response_mode='reserve')
     by_id = {item['id']: item for item in after['items']}
     for qid in (15, 16, 17):
         assert 'types' in by_id[qid]['no_match'] and by_id[qid]['blocked_reason'], (qid, by_id[qid])
@@ -972,9 +1416,137 @@ def test_type_proposal_requires_teacher_publication_and_reuses_paid_return(write
         client.close()
         manager.shutdown()
 
+    # Independent requests frozen before either write must converge on one standard type.
+    from question_bank.services.intake_classification import apply_completion, complete_candidates
+    from question_bank.taxonomy.governance import governance_for_database
+    from backend.jobs.knowledge_link_job import _completion_request
+    db, root = service.db_path, service.data_root
+    work, catalogs = build_completion_work(db, root, [15, 16, 17], governance_for_database(db))
+    request = _completion_request(work, catalogs)
+    assert section_id in request['textbook_sections'] and 'skills' not in request['candidate_catalogs']
+    assert len(work) == 3
+    proposal = dict(name='用辅助线判断角的关系', section_id=later_section,
+                    definition='通过构造辅助线判断角之间的关系', include_scope='需要新构造辅助线',
+                    exclude_scope='只用已有角直接计算')
+    keys = []
+    for index, item in enumerate(work[:2]):
+        if index:
+            proposal['name'] = '利用辅助线判断角的关系'
+        result = apply_completion(db, root, item, [dict(field='types', point_id='', term_ids=[],
+            role='direct', reason='目录中没有要求构造辅助线的此类任务', new_type=proposal)], catalogs, job_id=801+index)
+        assert result[0]['state'] == 'matched', result
+        with connect(db, data_root=root) as conn:
+            keys.append(conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? "
+                "AND tag_type='knowledge_point' AND tag_value LIKE '%_t__'", (item['question_id'],)).fetchone()[0])
+        if not index:
+            current = CurrentKnowledgeResolver.from_active_database(db)
+            source = singleton_type_sources(db, current, keys)[keys[0]]
+            assert source[0] == item['question_id'] and source[1] == later_section
+            facet = {'section_keys': [later_section], 'direct_keys': [kp_node], 'part_id': 'part-1'}
+            candidate = {'question_id': 16, 'target_facets': [facet]}
+            assert singleton_type_match(source, candidate)['matched_topic_keys'] == [kp_node]
+            assert singleton_type_match(source, dict(candidate, question_id=source[0])) is None
+            assert not singleton_type_match(source, dict(candidate, target_facets=[
+                dict(facet, direct_keys=[]), dict(facet, section_keys=[section_id])]))
+    assert keys[0] == keys[1] and keys[0] not in {row['id'] for row in catalogs['types']}
+    latest = governance_for_database(db)
+    assert not singleton_type_sources(db, CurrentKnowledgeResolver.from_active_database(db), keys)
+    ninth = latest.prompt_contract({'curriculum_volume_id': 'bnu24-math-g9-lower'})
+    first_round = {term['id']: term for term in ninth['candidates']['knowledge']}
+    assert keys[0] in first_round and 'direct' in first_round[kp_node]['allowed_roles']
+    from question_bank.training_criteria.adapters import _prompt_candidate_contract
+    assert proposal['name'] in json.dumps(_prompt_candidate_contract(ninth, include_knowledge=False), ensure_ascii=False)
+    assert any(term['id'].startswith(section_id + '_t') for term in first_round.values())
+    # A provisional in-volume label cannot suppress the six-book check when
+    # the solution uses a later volume. Keep a higher floor than the matched type.
+    from question_bank.services.question_progress import save_progress_floor_tag
+    with connect(db, data_root=root) as conn:
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+                     "VALUES(17,'knowledge_point',?,'taxonomy','')", (new_key,))
+        conn.execute("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
+                     "VALUES(17,'secondary_type',?,'taxonomy','')", (keys[0],))
+        save_progress_floor_tag(conn, 17, 'ai', {'required_min_volume_id': 'bnu24-math-g9-lower',
+            'concepts': ['辅助线'], 'reason': 'TEST-另有后册操作'})
+    work, catalogs = build_completion_work(db, root, [17], latest)
+    assert len(work) == 1
+    node = next(n for n in load_active_release(db).payload['core_nodes'] if n['stable_key'] == keys[0])
+    assert proposal['name'] in node['aliases']
+    later = next(r for r in catalogs['types'] if r['id'] == keys[0])
+    point = next(unit for unit in work[0]['units'] if unit['field'] == 'knowledge')
+    assert work[0]['previous_type'] == new_key and work[0]['beyond_volume_solution']
+    result = apply_completion(db, root, work[0], [
+        dict(field='types', point_id='', term_ids=[later['id']], role='direct',
+             reason='已有后册题型', new_type=None),
+        dict(field='knowledge', point_id=point['point_id'], term_ids=[kp_node],
+             role='direct', reason='实际考查后册细项', new_type=None)], catalogs, job_id=803)
+    assert [item['state'] for item in result] == ['matched', 'matched']
+    assert not build_completion_work(db, root, [17], latest)[0]
+    with connect(db, data_root=root) as conn:
+        floor = conn.execute("SELECT tag_value FROM question_tags WHERE question_id=17 "
+                             "AND tag_type='teaching_progress_floor'").fetchone()
+        assert json.loads(floor[0])['required_min_volume_id'] == 'bnu24-math-g9-lower'
+        assert not conn.execute("SELECT 1 FROM question_tags WHERE question_id=17 AND tag_type='secondary_type' "
+                                "AND tag_value=?", (later['id'],)).fetchone()
+        from question_bank.services.question_progress import _effective_floor
+        lower = json.dumps({'required_min_volume_id': 'bnu24-math-g8-lower', 'concepts': ['辅助线'], 'reason': '合成题型'})
+        assert _effective_floor({'ai': lower}, [], '', '用圆周角定理', 3)['effective_min_volume_order'] == 6
+        assert _effective_floor({'ai': lower, 'manual': 'bnu24-math-g8-upper'}, [], '', '圆周角', 3)['effective_min_volume_order'] == 3
+        assert conn.execute("SELECT 1 FROM question_tags WHERE question_id=17 AND tag_value=?",
+                            (later['id'],)).fetchone()
+        assert conn.execute("SELECT 1 FROM effective_evidence_point_knowledge_links "
+                            "WHERE question_id=17 AND stable_key=? AND role='direct' AND weight>0",
+                            (kp_node,)).fetchone()
+
+    # Freeze two requests before either worker can publish, then let SQLite
+    # serialize the writers. A concurrent manual edit must win over the reply.
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    release_id = load_active_release(db).release_id
+    governance = governance_for_database(db)
+    for qid in (18, 19, 20):
+        seed_pool_question(qid, str(qid))
+    batch, frozen = build_completion_work(db, root, [18, 19, 20], governance)
+    assert len(batch) == 3
+    by_question = {item['question_id']: item for item in batch}
+    answer = [dict(field='types', point_id='', role='direct', term_ids=[],
+                   reason='现有题型均不要求比较两种构造方法',
+                   new_type={**proposal, 'name': '比较两种辅助线构造方法'})]
+    barrier = Barrier(2)
+
+    from question_bank.services.classification_publish import _type_spelling
+    assert len({_type_spelling(x) for x in ('求x²的值', '求x₂的值', '求x2的值')}) == 3
+    for bad in (None, {**proposal, 'exclude_scope': ''}, {**proposal, 'name': '第12题小明的解法'}):
+        rows = apply_completion(db, root, by_question[20], [{**answer[0], 'new_type': bad}], frozen, job_id=20)
+        assert rows[0]['state'] == 'invalid' and load_active_release(db).release_id == release_id
+
+    def accept(qid):
+        barrier.wait(timeout=20)
+        return apply_completion(db, root, by_question[qid], answer, frozen, job_id=qid,
+                                taxonomy_governance=governance)
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        assert [rows[0]['state'] for rows in workers.map(accept, [18, 19])] == ['matched', 'matched']
+    with connect(db, data_root=root) as conn:
+        assigned = conn.execute("SELECT tag_value FROM question_tags WHERE question_id IN (18,19) "
+            "AND tag_type='knowledge_point' AND tag_value LIKE '%_t__'").fetchall()
+        assert len(assigned) == 2 and assigned[0][0] == assigned[1][0] != keys[0]
+        assert conn.execute("SELECT COUNT(*) FROM knowledge_graph_releases WHERE predecessor_release_id=?",
+                            (release_id,)).fetchone()[0] == 1
+        insert_own_links(conn, [(by_question[20]['evidence_version_id'], 20, 'part-1', '20p1',
+            load_active_release(db).release_id, 'supporting_prerequisite', section_id, section_id,
+            'resolved', 1.0, 'teacher', '', None)])
+    assert not apply_completion(db, root, by_question[20], answer, frozen, job_id=20)
+    assert not build_completion_work(db, root, [20], governance_for_database(db))[0]
+    assert not repair_preview(read_service, 'all', [20])['items']
+    with connect(db, data_root=root) as conn:
+        assert conn.execute("SELECT 1 FROM own_evidence_point_knowledge_links WHERE question_id=20 "
+                            "AND source_kind='teacher'").fetchone()
+
+
 
 question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN = {
     ("authoring_works", "questions", "source_question_id"),
+    ("lineage_nodes", "questions", "question_id"),
     ("essay_task_records", "questions", "question_id"),
     ("evidence_point_knowledge_links", "questions", "question_id"),
     ("evidence_link_release_sources", "questions", "question_id"),
@@ -1421,6 +1993,10 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
         assert question_bank_paper_trash__paper_question_fk_children(conn) == (
             question_bank_paper_trash__CURRENT_PAPER_QUESTION_FK_CHILDREN
         )
+        conn.execute("INSERT INTO lineage_nodes(id,root_id,question_id,origin_type,published) "
+                     "VALUES('TEST-node','TEST-node',?,'legacy',1)", (question_id,))
+        conn.execute("INSERT INTO question_content_versions(node_id,version,content,digest) "
+                     "VALUES('TEST-node',1,'{}','TEST-snapshot')")
         question_bank_paper_trash__seed_complete_analysis_dependencies(
             conn,
             paper_id=paper_id,
@@ -1534,6 +2110,8 @@ def test_permanent_delete_handles_every_current_fk_child_of_a_complete_analysis(
     assert rich_content_path.read_text(encoding="utf-8") == '{"type":"doc"}'
     assert publication_asset_path.read_bytes() == b"published-asset"
     with connect(writer.db_path) as conn:
+        assert conn.execute("SELECT question_id FROM lineage_nodes WHERE id='TEST-node'").fetchone()[0] is None
+        assert conn.execute("SELECT digest FROM question_content_versions WHERE node_id='TEST-node'").fetchone()[0] == "TEST-snapshot"
         assert conn.execute('SELECT COUNT(*) FROM paper_delete_cleanup').fetchone()[0] == 0
         assert (
             conn.execute(
@@ -1935,6 +2513,20 @@ def test_identical_stem_with_different_answer_preserves_both_sources_for_review(
     from docx.opc.part import Part
     from docx.opc.constants import RELATIONSHIP_TYPE
     from question_bank.importers import mathtype
+    from question_bank.importers.mtef import editable_equation
+    # MTEF 5 synthetic x² / √3. The empty slot is significant.
+    prefix = b"\x05\x01\x00\x06\x09DSMT4\0\x01\x0a\x01\0"
+    def digit(value):
+        return b"\x02\0\x88" + value.encode("utf-16-le")
+    top = b"\x01\0\x02\0\x83x\0\x03\0\x1c\0\0\x01\x01\x01\0" + digit("2") + b"\0\0\0"
+    bottom = b"\x01\0\x03\0\x0a\0\0\x01\0" + digit("3") + b"\0\x01\x01\0\0"
+    raw = prefix + b"\x03\0\x0b\0\0" + top + bottom + b"\0\0\0"
+    native = parse_xml(editable_equation(raw))
+    assert native.findtext(".//m:num/m:sSup/m:e/m:r/m:t", namespaces=native.nsmap) == "x"
+    assert native.findtext(".//m:num/m:sSup/m:sup/m:r/m:t", namespaces=native.nsmap) == "2"
+    assert native.findtext(".//m:den/m:rad/m:e/m:r/m:t", namespaces=native.nsmap) == "3"
+    assert not editable_equation(raw[:-1])
+    assert not editable_equation(prefix + b"\x03\0\x7f\0\0\0\0\0")
     from PIL import Image
 
     drawing = BytesIO()
@@ -2232,6 +2824,119 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     from backend.jobs.question_import import run_question_import_job
     from backend.jobs.store import JobStore
 
+    from io import BytesIO
+    from docx import Document
+    from question_bank.importers.paper_roles import document_role
+    paired_root = tmp_path / "TEST-paired"
+    paired_db = paired_root / "databases" / "question_bank.db"
+    paired_db.parent.mkdir(parents=True)
+    paired_service = QuestionBankWriteService(paired_db, data_root=paired_root)
+    def stage(name, lines):
+        file = Document()
+        for line in lines:
+            file.add_paragraph(line)
+        buf = BytesIO()
+        file.save(buf)
+        part = paired_service.stage_upload(filename=name, content=buf.getvalue())
+        return paired_service.create_import_request(upload_id=part.upload_id).request_id
+    paper_key = stage("TEST 试卷.docx", ["TEST 数学练习", "1. 计算 123+333 的结果。", "2. 计算 21+34 的结果。"])
+    answer_key = stage("TEST 参考答案.docx", ["TEST 数学参考答案", "1. 456", "2. 55"])
+    assert document_role(paired_service.load_import_resource(answer_key).source_path) == "answer"
+    paired_jobs = JobStore(tmp_path / "paired-jobs.db")
+    def import_source(params):
+        record = paired_jobs.create_job("question_import", params)
+        return run_question_import_job(context=JobContext(record.id, "question_import", params, paired_jobs),
+            question_bank_db_path=paired_db, data_root=paired_root, write_service=paired_service)
+    skipped = import_source({"request_id": answer_key})
+    assert skipped["files"][0]["status"] == "auxiliary" and not skipped["imported_paper_ids"]
+    matched = import_source({"request_id": paper_key, "answer_request_id": answer_key})
+    assert matched["files"][0]["companion"] == "matched"
+    from question_bank.services.paper_proof import proof as check_paired
+    paired = check_paired(QuestionBankWriteService(paired_db, data_root=paired_root), matched["imported_paper_ids"][0])
+    assert [q["answer"].strip() for q in paired["questions"]] == ["456", "55"]
+
+    # A new parse must match existing IDs, never import a second paper or
+    # overwrite companion answers. Even a failed write must restore Word XML.
+    from types import SimpleNamespace
+    from question_bank.services import paper_reextract
+    from question_bank.services.paper_proof import save_proof, StaleProof
+    from question_bank.services.rich_content_service import rich_content_path
+    paper_id = paired["id"]
+    first, second = paired["questions"]
+    def edit_stem(paper, question, stem):
+        return save_proof(paired_service, paper_id, SimpleNamespace(
+            revision=paper["revision"], action="edit", id=question["id"], number=question["number"],
+            stem=stem, answer=question["answer"]))
+    def preview_stems():
+        return paper_reextract.reextract(paired_service, paper_id)
+    def apply_stems(plan, *items):
+        return paper_reextract.reextract(paired_service, paper_id, SimpleNamespace(
+            revision=plan["revision"], question_ids=[item["id"] for item in items]))
+    edited = edit_stem(paired, first, first["stem"] + "（修改）")
+    plan = preview_stems()
+    assert [q["state"] for q in plan["items"]] == ["review", "same"]
+    assert check_paired(paired_service, paper_id) == edited
+    with pytest.raises(ValueError):
+        apply_stems(plan, first, second)
+    edited = edit_stem(edited, second, second["stem"] + "（修改）")
+    with pytest.raises(StaleProof):
+        apply_stems(plan, first)
+    path = rich_content_path(first["id"], paired_root / "question_bank/rich_content")
+    snapshot = path.read_bytes()
+    plan = preview_stems()
+    original_writer = paper_reextract._write_material
+    def fail_after_write(*args, **kwargs):
+        original_writer(*args, **kwargs)
+        raise OSError("TEST disk error")
+    with monkeypatch.context() as patch:
+        patch.setattr(paper_reextract, "_write_material", fail_after_write)
+        with pytest.raises(OSError):
+            apply_stems(plan, first, second)
+    assert path.read_bytes() == snapshot and check_paired(paired_service, paper_id) == edited
+    assert apply_stems(plan, first)["updated"] == 1
+    reopened = check_paired(QuestionBankWriteService(paired_db, data_root=paired_root), paper_id)
+    assert reopened["questions"] == [first, edited["questions"][1]]
+    assert [q["state"] for q in preview_stems()["items"]] == ["same", "review"]
+
+    # Old Word saves kept a redundant label in the XML. Replacing that
+    # layout must not invalidate the source used by an earlier analysis.
+    from question_bank.services.rich_content_service import load_question_rich_content, save_question_rich_content
+    from question_bank.solution_evidence.part_assessments import current_inputs
+    from question_bank.training_criteria.analysis import question_content_hash
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import qn
+    from lxml import etree
+    def input_hash():
+        with connect(paired_db, update_read_models=False) as conn:
+            material = current_inputs(paired_db, [first["id"]], conn, data_root=paired_root)
+            return question_content_hash(material[first["id"]])
+    rich = load_question_rich_content(first["id"], root=path.parent)
+    block = dict(rich["question_blocks"][0])
+    root = parse_xml(block["xml"].encode())
+    run = next(root.iter(qn("w:t")))
+    run.text = "1. " + run.text
+    block.update(text="1. " + block["text"], xml=etree.tostring(root, encoding="unicode"))
+    save_question_rich_content(first["id"], question_blocks=[block], answer_blocks=rich["answer_blocks"],
+                               root=path.parent)
+    before_hash = input_hash()
+    plan = preview_stems()
+    assert plan["items"][0]["state"] == "match"
+    assert apply_stems(plan, first)["updated"] == 1
+    assert input_hash() == before_hash
+    assert load_question_rich_content(first["id"], root=path.parent)["question_blocks"] == rich["question_blocks"]
+    edit_stem(check_paired(paired_service, paper_id), first, first["stem"] + "（有改动）")
+    assert input_hash() != before_hash
+
+    def math_block(tag):
+        xml = ('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+               'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+               f'<m:oMath><m:{tag}><m:e><m:r><m:t>x</m:t></m:r></m:e>'
+               f'<m:{tag[1:].lower()}><m:r><m:t>2</m:t></m:r></m:{tag[1:].lower()}>'
+               f'</m:{tag}></m:oMath></w:p>')
+        return paper_reextract.Stem("x2", [{"text": "x2", "xml": xml}], [], {}, {})
+    # A flattened x2 does not prove that a superscript is interchangeable with a subscript.
+    assert not paper_reextract._layout_only("1", math_block("sSup"), math_block("sSub"))
+
     monkeypatch.setattr(batch_importer, "_extract_paper", question_import_duplicates__fake_extract(question_import_duplicates_PAPER_TEXT))
     question_import_duplicates__import_paper(
         tmp_path, question_import_duplicates_bank["db"], question_import_duplicates_bank["data_root"], name="a.docx", text=question_import_duplicates_PAPER_TEXT
@@ -2261,6 +2966,20 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     staged_source = service.load_import_resource(request.request_id).source_path
     store = JobStore(tmp_path / "jobs.db")
     payload = {"request_id": request.request_id}
+    import hashlib
+    from question_bank.services.question_write_service import QuestionImportUploadNotFound
+    resumed = b"TEST interrupted file"
+    args = ("TEST.docx", len(resumed), hashlib.sha256(resumed).hexdigest())
+    token = service.upload_part(*args, "", 0, b"")["token"]
+    assert service.upload_part(*args, token, 0, resumed[:5])["offset"] == 5
+    with pytest.raises(QuestionImportUploadNotFound):
+        service.create_import_request(upload_id=token)
+    reopened_upload = QuestionBankWriteService(db_path, data_root=data_root)
+    assert reopened_upload.upload_part(*args, token, 0, b"")["offset"] == 5
+    assert reopened_upload.upload_part(*args, token, 0, resumed[:5])["offset"] == 5
+    reopened_upload.upload_part(*args, token, 5, resumed[5:])
+    uploaded = service.create_import_request(upload_id=token)
+    assert service.load_import_resource(uploaded.request_id).source_path.read_bytes() == resumed
     failed_job = store.create_job("question_import", payload)
     with monkeypatch.context() as failing:
         failing.setattr(batch_importer, "_extract_paper", Mock(side_effect=RuntimeError("synthetic import failure")))
@@ -2374,6 +3093,102 @@ def test_exact_duplicate_entries_report_matched_paper_and_number(
     assert separate["exact_duplicates"] == []
     separate_id = question_import_duplicates__single_question_id(db_path, "c")
     assert separate_id != source_id and separate["successful_question_ids"] == [separate_id]
+
+    # 校对只改当前试卷的这一处，同题来源、旧答案和原始附件仍可重新打开。
+    from backend.api.schemas.question_bank import PaperProofChange
+    from question_bank.services.paper_proof import StaleProof, original, proof, save_proof
+    target = second["imported_paper_ids"][0]
+    before = proof(service, target)
+    item = before["questions"][0]
+    change = PaperProofChange(action="edit", id=item["id"], number=item["number"],
+        revision=before["revision"], stem="TEST 修订后的题面", answer="TEST 新答案")
+    saved = save_proof(service, target, change)
+    assert saved["questions"][0]["id"] != source_id
+    assert proof(reopened_service, target)["questions"][0]["stem"] == "TEST 修订后的题面"
+    assert proof(reopened_service, target)["questions"][0]["answer"] == "TEST 新答案"
+    with pytest.raises(StaleProof):
+        save_proof(service, target, change)
+    with connect(db_path) as conn:
+        assert conn.execute("SELECT question_text FROM questions WHERE id=?", (source_id,)).fetchone()[0] == item["stem"]
+    assert (data_root / imported_source).read_bytes() == b"synthetic-paper-b"
+
+    # 保留真实 PDF 定位与裁图，只替换可能调用模型的提取入口。
+    for filename in ("missing-last-page.pdf", "joined-questions.pdf"):
+        fixture = Path(__file__).parent / "fixtures" / "pdf_layout" / filename
+        upload_pdf = service.stage_upload(filename="TEST 同名.pdf", content=fixture.read_bytes())
+        request_pdf = service.create_import_request(upload_id=upload_pdf.upload_id)
+        spec = {"request_id": request_pdf.request_id}
+        job = store.create_job("question_import", spec)
+        with monkeypatch.context() as pdf_extract:
+            pdf_extract.setattr(batch_importer, "_extract_paper", lambda path, **_: ExtractedDocument(
+                source_file=str(path), page_range="1", text=""))
+            result = run_question_import_job(context=JobContext(job.id, "question_import", spec, store),
+                question_bank_db_path=db_path, data_root=data_root, write_service=service)
+        assert result["outcome"] == "complete" and result["imported_papers"] == 1
+        pid = result["imported_paper_ids"][0]
+        reopened = proof(reopened_service, pid)
+        assert reopened["issues"] and reopened["questions"]
+        assert original(reopened_service, pid, 1).startswith(b"\x89PNG")
+        from question_bank.importers import mineru_parse
+        from question_bank.services.paper_proof import reread_material
+        from types import SimpleNamespace
+        with monkeypatch.context() as local:
+            import fitz
+            def one_page(path):
+                with fitz.open(path) as pdf:
+                    assert len(pdf) == 1
+                return object()
+            local.setattr(mineru_parse, "_run_mineru", one_page)
+            local.setattr(mineru_parse, "_collect_records", lambda _: [SimpleNamespace(kind="text", text="TEST 识别建议")])
+            assert reread_material(service, None, pid, page=1, question=0, image=-1)["text"] == "TEST 识别建议"
+            assert proof(reopened_service, pid) == reopened
+        save_proof(service, pid, PaperProofChange(action="resolve", revision=reopened["revision"], issue=0))
+        assert proof(reopened_service, pid)["issues"] == reopened["issues"][1:]
+
+    # OCR 分节重新编号时不猜测独立答案归属。短算式和缺答案的题均可编辑。
+    with monkeypatch.context() as scan:
+        scan.setattr(batch_importer, "_extract_paper", lambda path, **_: ExtractedDocument(
+            source_file=str(path), page_range="1", ocr_applied=True,
+            text="一、计算题\n1. 2+3=\n二、填空题\n1. 5-3=____\n参考答案\n1. 5\n1. 2"))
+        staged = service.stage_upload(filename="TEST-分节.pdf", content=b"TEST-ocr-sections")
+        spec = {"request_id": service.create_import_request(upload_id=staged.upload_id).request_id}
+        job = store.create_job("question_import", spec)
+        result = run_question_import_job(context=JobContext(job.id, "question_import", spec, store),
+            question_bank_db_path=db_path, data_root=data_root, write_service=service)
+    pid = result["imported_paper_ids"][0]
+    data = proof(service, pid)
+    assert [q["number"] for q in data["questions"]] == ["1", "2"]
+    assert all(not q["answer"] for q in data["questions"])
+    assert len(data["issues"]) == 1 and "连续编号" in data["issues"][0]["message"]
+    added = save_proof(service, pid, PaperProofChange(action="add", revision=data["revision"],
+        new_number="3", stem="TEST-left TEST-right", answer="A"))
+    qid = added["questions"][-1]["id"]
+    split = save_proof(service, pid, PaperProofChange(action="split", revision=added["revision"],
+        number="3", id=qid, new_number="4", stem="TEST-left", answer="A", second_stem="TEST-right", second_answer="B"))
+    assert [q["stem"] for q in split["questions"][2:]] == ["TEST-left", "TEST-right"]
+    save_proof(service, pid, PaperProofChange(action="merge", revision=split["revision"], number="3", id=qid))
+    merged = proof(reopened_service, pid)["questions"]
+    assert len(merged) == 3 and merged[-1]["stem"] == "TEST-left\nTEST-right" and merged[-1]["answer"] == "A\nB"
+    import base64
+    import io
+    from PIL import Image
+
+    for index, color in ((None, "red"), (0, "blue")):
+        output = io.BytesIO()
+        Image.new("RGB", (9, 7), color).save(output, format="PNG")
+        save_proof(service, pid, PaperProofChange(action="picture", revision=proof(service, pid)["revision"],
+            number="3", id=qid, image=index, picture=base64.b64encode(output.getvalue()).decode()))
+    assert proof(reopened_service, pid)["questions"][-1]["images"] == 1
+    asset = QuestionBankReadService(db_path, data_root=data_root).resolve_asset(qid, 0)
+    with Image.open(asset.path) as image:
+        assert image.convert("RGB").getpixel((0, 0)) == (0, 0, 255)
+    final = proof(reopened_service, pid)
+    with monkeypatch.context() as interrupt:
+        interrupt.setattr("question_bank.services.paper_proof.write_notes", Mock(side_effect=OSError("TEST")))
+        with pytest.raises(OSError):
+            save_proof(service, pid, PaperProofChange(action="edit", revision=final["revision"],
+                number="3", id=qid, stem="TEST-rollback", answer="INVALID"))
+    assert proof(reopened_service, pid) == final
 
     # 超过 30 天未归档的上传副本由后台回收；上传说明与请求记录保留，
     # 之后的重试走既有的“未找到”路径而不是 500。

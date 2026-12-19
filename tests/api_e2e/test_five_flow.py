@@ -772,7 +772,48 @@ def _verify_assistant_routing(client, run_assistant):
         "config_model": "TEST-content", "grading_model": "TEST-grading",
     })
     assert account.status_code == 200, account.text
+    from unittest.mock import patch
+    from backend.jobs.default_handlers import _active_llm_settings
+    from backend.jobs.generation_models import configured_routes, GenerationDispatch
+    from backend.llm.api_profiles import get_objective_api_config
+    from question_bank.services.ai_tagging_service import resolved_tagging_model_name
+
+    store = get_api_profile_store()
     original = account.json()["task_bindings"]
+    assert set(original) == {"general", "question_generation"}
+    assert not original["question_generation"]["model"]
+    general = {"profile_name":"TEST-teacher", "model":"TEST-common"}
+    author = {**general, "model":"TEST-math", "reasoning_effort":"high"}
+    routing = profile_url + "/routing/task-bindings"
+    store.replace_task_bindings({"grading":general, "content_generation":general})
+    persisted = store.task_bindings_path.read_bytes()
+    assert client.get(profile_url).json()["task_bindings"]["general"]["model"] == general["model"]
+    assert store.task_bindings_path.read_bytes() == persisted
+    assert get_objective_api_config()["model"] == resolved_tagging_model_name() == "TEST-common"
+    settings = _active_llm_settings()
+    assert settings.ocr_model == settings.grading_model == settings.config_model == "TEST-common"
+    store.replace_task_bindings({"grading":general, "content_generation":author})
+    persisted = store.task_bindings_path.read_bytes()
+    assert not client.get(profile_url).json()["task_bindings"]["general"]["profile_name"]
+    assert _active_llm_settings() is None and resolved_tagging_model_name() is None
+    assert store.task_bindings_path.read_bytes() == persisted
+    with patch.dict("os.environ", {"YUEZHI_ENABLE_MATH_GENERATION":"1"}), patch(
+            "backend.jobs.generation_models.LLMClient", side_effect=AssertionError("network disabled")):
+        assert configured_routes() is None
+        saved = client.put(routing, json={"general":general,"question_generation":author})
+        assert saved.status_code == 200, saved.text
+        dispatch = GenerationDispatch(SimpleNamespace(submit=lambda *args, **kwargs: None))
+        selected = dispatch.current()
+        assert selected.models == {"general":"TEST-common","question_generation":"TEST-math"}
+        assert selected.clients["question_generation"].settings.config_reasoning_effort == "high"
+        assert not selected.clients["general"].settings.config_reasoning_effort
+        dispatch.submit("queued", selected)
+        assert client.put(routing, json={"general":general,"question_generation":dict(author, model="TEST-new")}).status_code == 200
+        assert dispatch.current().profile != selected.profile
+        assert dispatch.for_job("queued").models["question_generation"] == "TEST-math"
+        assert client.put(routing, json=original).status_code == 200
+        assert dispatch.current() is None
+    assert client.get(profile_url).json()["task_bindings"] == original
     assert run_assistant("configure")["task_bindings"] == ASSISTANT_BINDINGS
     assistant = client.get(profile_url).json()["active_profile"]
     assert assistant["base_url"] == assistant["config_base_url"] == ASSISTANT_BASE_URL
@@ -904,6 +945,16 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     }]})
     assert confirmed.status_code == 200, confirmed.json()
 
+    # The committed teacher score and empty review queue must survive a fresh
+    # first read. A later out-of-band change must invalidate the saved page.
+    landing_url = f"/api/workbench/initial?session_id={prepared_session_id}&landing=true"
+    saved = api_e2e.client.get(landing_url)
+    assert saved.headers.get("x-exam-publication") == "1"
+    overview = saved.json()["home"]["overview"]
+    assert overview["current_session"]["grading_state"] == "completed"
+    assert overview["review"]["item_count"] == 0
+    assert api_e2e.client.get("/api/sessions").json() == saved.json()["home"]["sessions"]
+
     workspace = api_e2e.client.get(session_url + "/grading-workspace").json()
     batch_id = workspace["upload_batch"]["batch_id"]
     assert workspace["grading_job"] is None and workspace["grading_run"] is None
@@ -925,9 +976,17 @@ def test_scan_failure_can_be_retried_without_half_published_state(
     assert initial.status_code == 200 and initial.headers["cache-control"] == "no-store"
     assert initial.json()["results"] == api_e2e.client.get(session_url + "/results-center").json()
     assert initial.json()["home"]["sessions"]["items"] == [listed]
+    landing = api_e2e.client.get(initial_url + "&landing=true").json()
+    assert landing["results"] is None and "findings" not in landing["home"]
+    assert landing["home"]["sessions"]["items"] == [listed]
+    for field in ("current_session", "progress", "review", "anomalies", "personal_reports", "recent_sessions"):
+        assert landing["home"]["overview"][field] == finished[field]
 
     db.papers.update_exam_paper_status(first_result["paper_id"], "failed", "TEST synthetic paper failure")
     assert api_e2e.client.get(session_url).json()["grading_state"] == "partial"
+    invalidated = api_e2e.client.get(landing_url)
+    assert "x-exam-publication" not in invalidated.headers
+    assert invalidated.json()["home"]["overview"]["current_session"]["grading_state"] == "partial"
     after_failure = api_e2e.client.get(initial_url).json()
     assert after_failure["home"]["overview"]["current_session"]["grading_state"] == "partial"
     assert after_failure["results"] is None and "findings" not in after_failure["home"]
@@ -2363,13 +2422,16 @@ def _formal_return(payload):
     entry = manifest["items"][0]
     qid = entry["target_detail_question_ids"][0]
     detail = _sample_detail(qid)
+    step = detail["step_assessments"][0]
+    for old_field in ("brief", "missing_or_error"):
+        step.pop(old_field)
     result = {"question_id": qid, "items": [{"paper_key": entry["paper_key"], "student_id": entry["student_id"],
                                               "grading_details": [detail]}]}
     if qid == "Q1":
         ink = "2(x+1)=8，2x+2=8，2x=8+2"
         detail.update(observed_answer=ink, answer_evidence=ink)
-        detail["step_assessments"][0].update(student_evidence=ink, brief="移项未变号",
-            missing_or_error="移项未变号", mechanism="符号与变向失误", ops=["对去括号", "错移项"])
+        step.update(student_evidence=ink, reason="移项未变号", mechanism="符号与变向失误",
+                    ops=["对去括号", "错移项"])
     return result
 
 

@@ -218,6 +218,12 @@ small {
 .app-icon-button:where([data-size='compact']) { --app-control-height: var(--space-6); }
 summary.app-icon-button { list-style: none; }
 .app-icon-button .t-button__text { display: inline-flex; align-items: center; justify-content: center; }
+.app-icon-button.app-icon-button.app-icon-button[data-caption] {
+  width: auto;
+  padding-inline: var(--space-2);
+  font-size: var(--font-size-caption);
+}
+.app-icon-button__caption { margin-inline-start: var(--space-1); }
 
 .app-button.app-button.app-button[data-variant='primary'],
 .app-icon-button.app-icon-button.app-icon-button[data-variant='primary'] {
@@ -308,9 +314,12 @@ button.app-disclosure.app-disclosure {
 button.app-disclosure.app-disclosure:where(:not(.app-disclosure--row)) {
   background-color: var(--color-accent-subtle);
 }
-button.app-disclosure.app-disclosure:hover:not(:disabled) {
+button.app-disclosure.app-disclosure:hover:not(:disabled, .app-disclosure--row) {
   outline: 1px solid var(--color-accent);
   outline-offset: -1px;
+}
+button.app-disclosure--row:hover:not(:disabled, [aria-expanded='true']) {
+  background-color: var(--color-bg-subtle);
 }
 /* 普通折叠文字自带箭头；整行有自己的箭头时只共用静置底色。 */
 button.app-disclosure--caret::before,
@@ -370,8 +379,8 @@ button:disabled .app-action-label { color: var(--color-text-muted); }
   min-width: 20px;
   padding: 0 var(--space-1);
   border-radius: 999px;
-  background: var(--color-warning);
-  color: var(--yz-on-action);
+  background: var(--color-warning-mark);
+  color: var(--color-warning);
   font-size: var(--font-size-caption);
   line-height: 18px;
   text-align: center;

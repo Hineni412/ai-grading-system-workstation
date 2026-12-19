@@ -3,9 +3,7 @@ import { defineStore } from 'pinia'
 
 import {
   assemblyApi,
-  defaultPaperRules,
   type AssemblyDraft,
-  type AssemblyExportSubmitFormat,
   type AssemblyLayoutMode,
   type AssemblyPreviewMode,
   type AssemblyQuestion,
@@ -77,7 +75,7 @@ function safeMessage(error: unknown): string {
   if (error instanceof ApiError && error.code === 'assembly_draft_conflict') {
     return '组卷草稿已经被另一个窗口更新，请重新加载后再保存。'
   }
-  return '组卷工作台暂时无法更新，请稍后重试。'
+  return '组卷篮暂时无法更新，请稍后重试。'
 }
 
 export const useAssemblyStore = defineStore('assembly', () => {
@@ -91,8 +89,6 @@ export const useAssemblyStore = defineStore('assembly', () => {
   const recordsState = ref<AssemblyLoadState>('idle')
   const saveState = ref<AssemblySaveState>('idle')
   const message = ref('')
-  const exportJobId = ref<number | null>(null)
-  const exportJob = computed(() => exportJobId.value === null ? null : jobs.jobs[exportJobId.value] ?? null)
   const refreshingExportDraft = ref(false)
   const trainingSource = ref<{ revision: string; draftId: string } | null>(null)
   try { trainingSource.value = JSON.parse(sessionStorage.getItem('assembly:training-source') ?? 'null') } catch { /* Empty session. */ }
@@ -101,7 +97,6 @@ export const useAssemblyStore = defineStore('assembly', () => {
     trainingSource.value = { revision: draft.value.revision, draftId }
     try { sessionStorage.setItem('assembly:training-source', JSON.stringify(trainingSource.value)) } catch { /* Keep in memory. */ }
   }
-  const submitting = ref(false)
   let dependencies = defaultDependencies
   let questionGeneration = 0
 
@@ -129,7 +124,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
       draft.value = first ? basketRead.take() ?? await basketRead.read() : await dependencies.api.getDraft()
       if (saveState.value !== 'saving') saveState.value = 'idle'
       loadState.value = draft.value.order_ids.length ? 'ready' : 'empty'
-      await Promise.all([loadQuestions(true), loadRecords()])
+      await loadQuestions(true)
     } catch (error) {
       loadState.value = 'error'
       message.value = safeMessage(error)
@@ -199,7 +194,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
   }
 
   async function finishExport(job: JobResponse): Promise<void> {
-    void loadRecords()
+    if (recordsState.value === 'ready' || recordsState.value === 'empty') void loadRecords()
     const previous = draft.value
     if (job.result.draft_cleared !== true || job.payload.draft_revision !== previous.revision || saveState.value !== 'idle') return
 
@@ -218,25 +213,24 @@ export const useAssemblyStore = defineStore('assembly', () => {
     }
   }
 
-  watch(
-    () => exportJob.value?.status === 'succeeded' ? exportJob.value.id : null,
-    (id) => {
-      const job = id === null ? null : jobs.jobs[id]
-      if (job) void finishExport(job)
-    },
-  )
+  // 任务中心可能仍有在途的组卷任务。只处理实时完成的回执，不消费通知队列。
+  watch(() => jobs.completions[jobs.completions.length - 1], event => {
+    if (!event?.live) return
+    const job = jobs.jobs[event.id]
+    if (job?.job_type === 'assembly_export' && job.status === 'succeeded') void finishExport(job)
+  }, { flush: 'sync' })
 
   // Draft saves are optimistic and serialized: every edit applies to the UI
   // at once, then a single in-flight PUT persists the latest draft. Edits
   // that arrive while a PUT runs coalesce into one follow-up PUT, which
   // reuses the revision the previous response returned.
   let saveRunning = false
-  let saveQueued = false
+  let saveQueued: 'class' | 'basket' | null = null
   let saveQueuePromise: Promise<void> | null = null
   const saveWaiters: Array<(ok: boolean) => void> = []
 
-  function enqueueSave(): Promise<boolean> {
-    saveQueued = true
+  function enqueueSave(source: 'class' | 'basket'): Promise<boolean> {
+    saveQueued = source
     saveState.value = 'saving'
     message.value = ''
     const done = new Promise<boolean>((resolve) => saveWaiters.push(resolve))
@@ -253,12 +247,15 @@ export const useAssemblyStore = defineStore('assembly', () => {
     saveRunning = true
     try {
       while (saveQueued) {
-        saveQueued = false
+        const checkClassRules = saveQueued === 'class'
+        saveQueued = null
         const waiters = saveWaiters.splice(0)
         try {
           const response = await dependencies.api.saveDraft(
             draft.value.revision,
             draftPayload(draft.value),
+            undefined,
+            checkClassRules,
           )
           // Edits made while this PUT was in flight stay applied; adopt only
           // the server-computed fields, never a superseded snapshot.
@@ -274,7 +271,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
           }
           for (const done of waiters) done(true)
         } catch (error) {
-          saveQueued = false
+          saveQueued = null
           let restored = false
           // A failed edit reverts to the authoritative draft; nothing stays
           // half-applied and the message explains what happened.
@@ -287,7 +284,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
           // 规则拒绝发生在写入前。仅在已恢复服务端草稿后解除未保存状态，调用者仍收到 false。
           if (restored && error instanceof ApiError && error.code === 'assembly_practice_rule') {
             saveState.value = 'idle'
-            message.value = '本次选题未加入试卷篮。' + safeMessage(error)
+            message.value = '本次选题未加入组卷篮。' + safeMessage(error)
           } else {
             saveState.value = error instanceof ApiError && error.code === 'assembly_draft_conflict'
               ? 'conflict'
@@ -297,7 +294,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
           for (const done of waiters) done(false)
           for (const done of saveWaiters.splice(0)) done(false)
           // Edits queued during the reload were reverted and already failed.
-          saveQueued = false
+          saveQueued = null
         }
       }
       if (saveState.value === 'saving') saveState.value = 'idle'
@@ -310,6 +307,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     nextDraft: AssemblyDraft,
     skipQuestionReloadWhenOrderUnchanged: boolean,
     preview?: AssemblyQuestion,
+    source: 'class' | 'basket' = 'basket',
   ): Promise<boolean> {
     const previousOrderIds = [...draft.value.order_ids]
     // Apply the edit immediately; the server stays the owner of revision and
@@ -324,19 +322,22 @@ export const useAssemblyStore = defineStore('assembly', () => {
       !skipQuestionReloadWhenOrderUnchanged
       || !sameQuestionOrder(previousOrderIds, draft.value.order_ids)
     ) void loadQuestions(false, preview)
-    return enqueueSave()
+    return enqueueSave(source)
   }
 
   async function save(nextDraft = draft.value, preview?: AssemblyQuestion): Promise<boolean> {
     return persistDraft(nextDraft, false, preview)
   }
 
-  async function addQuestions(questionIds: readonly number[], practiceRules = false): Promise<boolean> {
+  async function saveClassDraft(nextDraft: AssemblyDraft, preview?: AssemblyQuestion): Promise<boolean> {
+    return persistDraft(nextDraft, false, preview, 'class')
+  }
+
+  async function addQuestions(questionIds: readonly number[]): Promise<boolean> {
     const nextIds = cleanQuestionIds([...draft.value.basket_ids, ...questionIds])
     const nextOrder = cleanQuestionIds([...draft.value.order_ids, ...questionIds])
     return save({
       ...draft.value,
-      practice_rules: draft.value.practice_rules === true ? defaultPaperRules() : draft.value.practice_rules || (practiceRules ? defaultPaperRules() : null),
       basket_ids: nextIds,
       order_ids: nextOrder.filter((id) => nextIds.includes(id)),
     })
@@ -425,6 +426,9 @@ export const useAssemblyStore = defineStore('assembly', () => {
       orderIndex = position === 'before' ? anchorIndex : anchorIndex + 1
     }
     order.splice(orderIndex, 0, questionId)
+    if (!sectionId && draft.value.layout_mode !== 'sections') {
+      return save({ ...draft.value, order_ids: order })
+    }
     const sections = draft.value.sections.map((section) => ({
       ...section,
       question_ids: section.question_ids.filter((id) => id !== questionId),
@@ -448,54 +452,22 @@ export const useAssemblyStore = defineStore('assembly', () => {
   }
 
   async function updateSettings(patch: {
+    print_layout?: AssemblyDraft['print_layout']
     title?: string
     header_text?: string
     include_answer?: boolean
     layout_mode?: AssemblyLayoutMode
     preview_mode?: AssemblyPreviewMode
   }): Promise<boolean> {
-    return persistDraft({ ...draft.value, ...patch }, true)
+    const context = draft.value.assembly_context
+    return persistDraft({ ...draft.value, ...patch,
+      ...(patch.title !== undefined && context?.title_generated
+        ? { assembly_context: { ...context, title_generated: false } } : {}),
+    }, true)
   }
 
   async function replaceSections(sections: AssemblySection[]): Promise<boolean> {
-    return save({ ...draft.value, sections, layout_mode: 'sections' })
-  }
-
-  async function submitExport(format: AssemblyExportSubmitFormat): Promise<JobResponse | null> {
-    if (!await whenSaved()) return null
-    if (!canExport.value || submitting.value) return null
-    submitting.value = true
-    message.value = ''
-    try {
-      const job = await dependencies.api.submitExport(
-        draft.value.revision,
-        format,
-      )
-      exportJobId.value = job.id
-      jobs.track(job)
-      return job
-    } catch (error) {
-      message.value = safeMessage(error)
-      return null
-    } finally {
-      submitting.value = false
-    }
-  }
-
-  async function retryExport(jobId: number): Promise<JobResponse | null> {
-    if (submitting.value) return null
-    submitting.value = true
-    try {
-      const job = await dependencies.api.retryExport(jobId)
-      exportJobId.value = job.id
-      jobs.track(job)
-      return job
-    } catch (error) {
-      message.value = safeMessage(error)
-      return null
-    } finally {
-      submitting.value = false
-    }
+    return save({ ...draft.value, sections, layout_mode: sections.length ? 'sections' : 'sequential' })
   }
 
   async function deleteRecord(recordId: string): Promise<boolean> {
@@ -539,10 +511,8 @@ export const useAssemblyStore = defineStore('assembly', () => {
     recordsState,
     saveState,
     message,
-    exportJob,
     trainingDraftId,
     rememberTrainingDraft,
-    submitting,
     questionMap,
     orderedQuestions,
     totalScore,
@@ -554,6 +524,7 @@ export const useAssemblyStore = defineStore('assembly', () => {
     loadRecords,
     whenSaved,
     save,
+    saveClassDraft,
     addQuestions,
     removeQuestion,
     moveQuestion,
@@ -561,8 +532,6 @@ export const useAssemblyStore = defineStore('assembly', () => {
     moveQuestionToSlot,
     updateSettings,
     replaceSections,
-    submitExport,
-    retryExport,
     deleteRecord,
     restoreRecord,
   }

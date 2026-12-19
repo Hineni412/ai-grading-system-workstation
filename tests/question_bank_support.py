@@ -183,6 +183,10 @@ def _seed_question_bank(paths) -> None:
             text = long_formula if question_id == 1 else (
                 f"匿名验收题目 {question_id}：计算并说明完整推理过程。"
             )
+            answer = f"匿名答案 {question_id}"
+            if question_id == 3:
+                text = "用配方法求二次函数 $y=x^2-4x+6$ 的最小值，并写出此时 $x$ 的值。"
+                answer = "$y=(x-2)^2+2$，当 $x=2$ 时最小值为 $2$。"
             image_paths = json.dumps(
                 ["question_bank/extracted_images/formula.png"]
                 if question_id == 1
@@ -195,7 +199,7 @@ def _seed_question_bank(paths) -> None:
                     str(question_id),
                     "解答题" if question_id % 2 else "填空题",
                     text,
-                    f"匿名答案 {question_id}",
+                    answer,
                     "1",
                     image_paths,
                     str((question_id % 10) + 1),

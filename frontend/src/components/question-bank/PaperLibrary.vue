@@ -25,7 +25,7 @@ import type {
   QuestionBankPaperMetadataInput,
   QuestionBankPaperPermanentDeleteImpact,
 } from '../../api/question-bank'
-import { questionBankApi, chapterTypeCostNote, analysisIntakeCostNote, analysisRequestPlan, type ChapterTypePlan, type ChapterTypeAuthorization } from '../../api/question-bank'
+import { questionBankApi, analysisIntakeCostNote, analysisRequestPlan } from '../../api/question-bank'
 import { useConfirm } from '../../composables/useConfirm'
 import { Star, Upload, Pencil, Trash2, ChevronDown, Ellipsis, Folder, ListFilter, Search, X } from '@lucide/vue'
 import { useQuestionBankStore } from '../../stores/question-bank'
@@ -53,19 +53,15 @@ import {
 
 const props = withDefaults(defineProps<{
   deferAnalysis?: boolean
-  pendingTaxonomyCount?: number
-  pendingTaxonomyState?: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
   hideHeader?: boolean
   activePaperId?: number
 }>(), {
-  pendingTaxonomyCount: 0,
-  pendingTaxonomyState: 'ready',
 })
 
 const emit = defineEmits<{
   open: [paper: QuestionBankPaper]
+  proof: [id: number]
   import: []
-  reviewTaxonomy: []
   reviewCriteria: []
 }>()
 
@@ -185,10 +181,8 @@ const filteredPapers = computed(() => {
   return [...store.papers]
     .filter((paper) => {
       if (category.value && paperKind(paper)?.key !== category.value) return false
-      if (onlyIssues.value && !paper.criteria_needs_review_count
-        && !(paper.skill_unlinked_question_count && !paper.is_entrance_exam)
+      if (onlyIssues.value && !paper.criteria_needs_review_count && !paper.import_issue_count
         && paper.complete_analysis_count >= paper.question_count) return false
-      if (progressStatus.value === 'unlinked' && !paper.skill_unlinked_question_count) return false
       if (year.value && paperExamYear(paper) !== year.value) return false
       if (sourceType.value && paper.source_type !== sourceType.value) return false
       if (
@@ -553,6 +547,7 @@ async function refreshQuestionRefs(): Promise<void> {
         paperIds,
       })
       for (const item of result.items) {
+        if (item.paper_id === null) continue
         next.set(item.id, {
           id: item.id,
           paperId: item.paper_id,
@@ -593,6 +588,7 @@ async function refreshIncompleteNumbers(): Promise<void> {
         analysisStatus: 'incomplete',
       })
       for (const item of result.items) {
+        if (item.paper_id === null) continue
         const numbers = next.get(item.paper_id) ?? []
         numbers.push(item.question_number)
         next.set(item.paper_id, numbers)
@@ -721,7 +717,7 @@ function requestTokenFor(storageKey: string): string {
 
 async function submitTaggingBatches(
   questionIds: number[],
-  options: { scope: string; volumeId: string; paperId?: number; preview?: ChapterTypePlan },
+  options: { scope: string; volumeId: string; paperId?: number },
 ): Promise<number> {
   let jobs = 0
   for (let index = 0; index < questionIds.length; index += 500) {
@@ -729,10 +725,8 @@ async function submitTaggingBatches(
     if (batch.length === 0) continue
     const storageKey = `question-bank:tagging:${options.scope}:${index}:${batch.join('-')}`
     const requestToken = requestTokenFor(storageKey)
-    const preview = index + 500 >= questionIds.length ? options.preview : undefined
-    const authorization: ChapterTypeAuthorization | undefined = preview?.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined
     const job = await questionBankApi.submitTagging(
-      batch, options.volumeId, undefined, undefined, false, requestToken, authorization,
+      batch, options.volumeId, undefined, undefined, false, requestToken, undefined,
       { question_count: batch.length, request_limit: 2 * Math.ceil(batch.length / 8),
         completion_version: 1, classification_request_limit: batch.length, confirmed: true },
     )
@@ -747,7 +741,6 @@ async function submitTaggingBatches(
 interface PaperTaggingPlan {
   paper: QuestionBankPaper
   ids: number[]
-  preview?: ChapterTypePlan
 }
 
 function taggingCostNote(plans: PaperTaggingPlan[]): string {
@@ -757,20 +750,18 @@ function taggingCostNote(plans: PaperTaggingPlan[]): string {
     for (let start = 0; start < plan.ids.length; start += 500) linkRequests += 2 * Math.ceil(Math.min(500, plan.ids.length - start) / 8)
   }
   return analysisIntakeCostNote(analysisRequestPlan(count, count, linkRequests))
-    + plans.flatMap(plan => plan.preview ? [plan.preview] : []).map(chapterTypeCostNote).filter(Boolean).join(' ')
 }
 
 async function submitTaggingPlans(
   plans: PaperTaggingPlan[],
 ): Promise<number> {
   let jobs = 0
-  for (const { paper, ids, preview } of plans) {
+  for (const { paper, ids } of plans) {
     if (!paper.curriculum_volume_id) continue
     jobs += await submitTaggingBatches(ids, {
       scope: `paper-${paper.id}-fill`,
       volumeId: paper.curriculum_volume_id,
       paperId: paper.id,
-      preview,
     })
   }
   return jobs
@@ -778,18 +769,6 @@ async function submitTaggingPlans(
 
 // Batch entry points confirm once for the whole selection, then reuse the exact
 // per-paper submission path (same scopes, same localStorage idempotency tokens).
-async function attachChapterTypePreviews(plans: PaperTaggingPlan[]): Promise<void> {
-  const volumes = [...new Set(plans.map(plan => plan.paper.curriculum_volume_id).filter((id): id is string => Boolean(id)))]
-  for (const volumeId of volumes) {
-    const volumePlans = plans.filter(plan => plan.paper.curriculum_volume_id === volumeId)
-    const last = volumePlans[volumePlans.length - 1]
-    if (!last) continue
-    const scopeIds = [...new Set(volumePlans.flatMap(plan => plan.ids))]
-    const finalBatch = last.ids.slice(Math.floor((last.ids.length - 1) / 500) * 500)
-    last.preview = await questionBankApi.previewTagging(finalBatch, volumeId, undefined, scopeIds)
-  }
-}
-
 async function collectTaggingPlans(
   papers: QuestionBankPaper[],
 ): Promise<{ plans: PaperTaggingPlan[]; skippedWithoutVolume: number }> {
@@ -807,7 +786,6 @@ async function collectTaggingPlans(
     const ids = await loadQuestionIds([paper.id])
     if (ids.length > 0) plans.push({ paper, ids })
   }
-  await attachChapterTypePreviews(plans)
   return { plans, skippedWithoutVolume }
 }
 
@@ -1117,7 +1095,7 @@ async function confirmPermanentDelete(): Promise<void> {
       <div class="paper-category-chips app-segmented" role="group" aria-label="试卷类型" @keydown="moveChoice($event, 'horizontal')">
         <button v-for="item in kindChips" :key="item.key" type="button" :aria-pressed="category === item.key" @click="category = item.key">{{ item.label }}</button>
       </div>
-      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="基础分析未完成、判定点待审或学期卷尚无直接关键步骤关联；中考选填关联不计入">只看有问题</TCheckbox>
+      <div class="paper-library__tool-line"><TCheckbox v-model="onlyIssues" title="题目资料不完整或判定点待审">只看有问题</TCheckbox>
       <details ref="extraFilters" class="paper-library__extra-filters fx-disclosure-popover" @keydown.esc="closeFilters">
         <summary><ListFilter :size="15" aria-hidden="true" />更多筛选<span v-if="extraCount">{{ extraCount }}</span></summary>
         <div class="paper-library__filters">
@@ -1144,7 +1122,6 @@ async function confirmPermanentDelete(): Promise<void> {
           <TOption value="complete" label="基础分析完整" />
           <TOption value="pending" label="基础分析未完成" />
           <TOption value="review" label="判定点待审核" />
-          <TOption value="unlinked" label="关键步骤未直接关联（含中考选填）" />
         </TSelect>
       </label>
       <AppButton variant="secondary" size="small" @click="closeFilters">收起筛选</AppButton>
@@ -1268,6 +1245,11 @@ async function confirmPermanentDelete(): Promise<void> {
                         :aria-label="`试卷资料操作：${paper.title || `试卷 ${paper.id}`}`" @keydown="moveChoice($event, 'vertical', false)"
                         @close-auto-focus="(event) => { if (editingPaperId !== null || pendingDeletePapers.length) event.preventDefault() }">
                         <PopoverClose as-child>
+                          <button type="button" @click="emit('proof', paper.id)">
+                            <Pencil :size="15" aria-hidden="true" />原卷对照
+                          </button>
+                        </PopoverClose>
+                        <PopoverClose as-child>
                           <button type="button" :aria-label="`编辑信息：${paper.title || `试卷 ${paper.id}`}`" @click="choosePaperAction(paper, 'edit')">
                             <Pencil :size="15" aria-hidden="true" />编辑信息
                           </button>
@@ -1283,12 +1265,12 @@ async function confirmPermanentDelete(): Promise<void> {
                   </PopoverRoot>
                 </div>
                 <div class="paper-card__compact-meta">
-                  <span class="paper-card__facts"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span></span>
+                  <span class="paper-card__facts"><PaperTags :paper="paper" /><span>{{ paper.question_count }} 题</span>
+                    <span v-if="paper.import_issue_count" class="paper-card__issue">{{ paper.import_issue_count }} 处疑点</span>
+                  </span>
                   <span v-if="paper.analysis_loaded === false" title="正在读取分析进度">读取中…</span>
                   <template v-else>
                     <span v-if="paper.criteria_needs_review_count" class="paper-card__issue">{{ paper.criteria_needs_review_count }} 题判定点待审</span>
-                    <span v-if="paper.skill_unlinked_question_count && paper.is_entrance_exam" :title="`${paper.skill_unlinked_question_count} 道题有过程判定点，但整题尚无直接关键步骤关联。此数只统计直接关联。中考关键步骤为选填，不计入需处理；步骤诊断仍优先使用直接关联，缺少时使用前置关联。`">{{ paper.skill_unlinked_question_count }} 题无直接关联 · 选填</span>
-                    <span v-else-if="paper.skill_unlinked_question_count" class="paper-card__issue" title="按整题没有直接关键步骤关联统计；已有前置关联继续使用，具体必补缺口见“处理结果”。">{{ paper.skill_unlinked_question_count }} 题无直接关键步骤</span>
                     <span v-if="paper.question_count > 0 && paper.complete_analysis_count === paper.question_count && !paper.criteria_needs_review_count" class="sr-only">基础完整</span>
                     <span v-else-if="!paper.criteria_needs_review_count" :class="{ 'paper-card__issue': paper.question_count }">{{ paper.question_count ? `${paper.question_count - paper.complete_analysis_count} 题基础未完成` : '暂无题' }}</span>
                   </template>
@@ -2002,20 +1984,20 @@ async function confirmPermanentDelete(): Promise<void> {
 
 .paper-button.is-review {
   background: var(--color-warning-subtle);
-  border-color: color-mix(in srgb, var(--color-warning) 30%, var(--card));
+  border-color: color-mix(in srgb, var(--color-warning-mark) 30%, var(--card));
   color: var(--color-warning);
   gap: 6px;
 }
 
 .paper-button.is-review:hover {
   background: var(--color-warning-subtle);
-  border-color: color-mix(in srgb, var(--color-warning) 38%, var(--card));
+  border-color: color-mix(in srgb, var(--color-warning-mark) 38%, var(--card));
 }
 
 .paper-button.is-review strong {
-  background: var(--color-warning);
+  background: var(--color-warning-mark);
   border-radius: 999px;
-  color: var(--primary-foreground);
+  color: var(--color-warning);
   font-size: var(--font-size-caption);
   line-height: 18px;
   margin: 0;
@@ -2466,7 +2448,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card { position: relative; display: block; padding: 7px var(--space-2); border: 0; border-radius: var(--radius-control); background: transparent; box-shadow: none; }
 .paper-card.is-selected { background: transparent; box-shadow: none; }
 .paper-card:hover { background: var(--color-bg-subtle); transform: none; box-shadow: none; }
-.paper-card.is-current { background: var(--color-accent-subtle); box-shadow: inset 2px 0 var(--color-accent); }
+.paper-card.is-current { background: var(--color-bg-selected); }
 .paper-card + .paper-card:not(.is-current)::before { content: ''; position: absolute; inset: 0 var(--space-2) auto 34px; height: 1px; background: var(--color-border-subtle); pointer-events: none; }
 .paper-card__body { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; min-width: 0; gap: 2px var(--space-2); padding: 0; align-items: start; }
 .paper-card__check { padding: 3px 0 0; }
@@ -2484,7 +2466,7 @@ async function confirmPermanentDelete(): Promise<void> {
 .paper-card__facts :deep(.paper-tag + .paper-tag::before), .paper-card__facts > :deep(.paper-tags:not(:empty)) + span::before { content: '·'; padding-inline: 3px; }
 .paper-card__issue { color: var(--color-warning); }
 .paper-card__star { flex: none; }
-.paper-card__star.is-on { --color-text-secondary: var(--color-warning); }
+.paper-card__star.is-on { --color-text-secondary: var(--color-warning-active); }
 .qb-paper-actions.paper-row-actions { width: 180px; }
 .paper-row-actions > button { display: flex; align-items: center; gap: var(--space-2); }
 .paper-library__filters { grid-template-columns: minmax(0,1fr); }

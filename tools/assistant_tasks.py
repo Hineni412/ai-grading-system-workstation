@@ -22,8 +22,8 @@ from question_bank.atomic_files import write_json_atomic
 PROFILE_NAME = "本机外部助手"
 ASSISTANT_MODEL = "external-assistant"
 ASSISTANT_BINDINGS = {
-    task: {"profile_name": PROFILE_NAME, "model": ASSISTANT_MODEL, "reasoning_effort": None}
-    for task in ("content_generation", "grading")
+    "general": {"profile_name": PROFILE_NAME, "model": ASSISTANT_MODEL, "reasoning_effort": None},
+    "question_generation": {"profile_name": None, "model": "", "reasoning_effort": None},
 }
 
 
@@ -63,7 +63,15 @@ def configure(app_url: str, state_root: Path, *, restore: bool = False) -> dict:
     ensure_controlled_path(saved, state_root)
     current = _routing(state)
     before = _routing(json.loads(saved.read_text(encoding="utf-8"))) if saved.is_file() else None
-    expected = {"active_profile_name": PROFILE_NAME, "task_bindings": ASSISTANT_BINDINGS}
+    if before and "general" not in before["task_bindings"]:
+        old = before["task_bindings"]
+        if not old.get("grading") or old["grading"] != old.get("content_generation"):
+            raise RuntimeError("旧通道记录中两个模型不同，请在设置页确认通用模型")
+        before["task_bindings"] = {"general": old["grading"], "question_generation": ASSISTANT_BINDINGS["question_generation"]}
+    if state["profiles"] and not current["task_bindings"]["general"].get("profile_name"):
+        raise RuntimeError("请先在设置页确认通用模型")
+    bindings = {**ASSISTANT_BINDINGS, "question_generation": (before or current)["task_bindings"]["question_generation"]}
+    expected = {"active_profile_name": PROFILE_NAME, "task_bindings": bindings}
     existing = next((profile for profile in state["profiles"] if profile["name"] == PROFILE_NAME), None)
     if existing:
         base_url = existing["base_url"]
@@ -105,7 +113,7 @@ def configure(app_url: str, state_root: Path, *, restore: bool = False) -> dict:
         })
     if current["active_profile_name"] != PROFILE_NAME:
         api(profile_url + "/activate", method="POST")
-    return api(bindings_url, method="PUT", data=ASSISTANT_BINDINGS)
+    return api(bindings_url, method="PUT", data=bindings)
 
 
 def _grade_command(app_url, args):

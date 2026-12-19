@@ -2,15 +2,20 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import {
   reviewLessonsApi as api, extractPlan,
-  type LessonBlock, type LessonCard, type LessonDeck, type LessonDraft, type LessonState, type LessonView,
+  type ExportMode, type LessonItem, type LessonBlock, type LessonCard, type LessonDeck, type LessonDraft, type LessonState, type LessonView,
 } from '../../api/review-lessons'
 import { ApiError, isAmbiguousWriteError } from '../../api/errors'
 import { registerReviewLessonSave } from '../../composables/useSessionSwitch'
 import { useJobStore } from '../../stores/jobs'
 import { lessonRead } from './entry-reads'
 
-export interface ReviewLessonProps { sessionId: number; className: string; focusQuestion?: string | null; classNames?: string[] }
-const TIERS = ['精讲', '略讲', '不讲'] as const
+export interface ReviewLessonProps {
+  sessionId: number
+  className: string
+  focusQuestion?: string | null
+  focusQuestions?: string[]
+  classNames?: string[]
+}
 function message(error: unknown) { return error instanceof ApiError || error instanceof Error ? error.message : '操作未完成，请保留当前编辑并重试。' }
 
 function isArranged(card: LessonCard) {
@@ -75,7 +80,9 @@ export function useReviewLesson(props: ReviewLessonProps) {
   const outlineCards = computed(() => outlineBlocks.value.flatMap(entry => entry.cards))
   const cardCount = computed(() => outlineCards.value.length)
   const arrangedCards = computed(() => Object.values(deck.value?.cards ?? {}).filter(isArranged))
-  const hasVariants = computed(() => arrangedCards.value.some(card => card.tier === '精讲' && card.variant_ids.length))
+  const included = computed(() => outlineCards.value.flatMap(c => c.items).filter(i => i.teaching.included))
+  const hasVariants = computed(() => included.value.some(i => i.teaching.plugins.variants && i.teaching.variantIds.length))
+  const exportMode = ref<ExportMode>('classroom')
   const selectedCard = computed(() => selected.value?.type === 'card' ? card(selected.value.id) : null)
   const selectedBlock = computed(() => selected.value?.type === 'block'
     ? outlineBlocks.value.find(({ block }) => block.id === selected.value?.id) : undefined)
@@ -240,12 +247,19 @@ export function useReviewLesson(props: ReviewLessonProps) {
   }
   function chooseInitial() {
     if (!deck.value) return
-    const focus = props.focusQuestion
+    const priorities = props.focusQuestions ?? []
+    const focus = [props.focusQuestion, ...priorities].find(id => id && findItem(id))
+    if (draft.value?.revision === 1 && priorities.length) {
+      for (const id of priorities) {
+        const hit = findItem(id)
+        if (hit) include(hit.card, hit.item, true)
+      }
+    }
     if (focus) {
       const hit = outlineCards.value.find(c => c.items.some(i => i.id === focus))
       if (hit) { selectEntry('card', hit.id); return }
     }
-    const first = outlineCards.value.find(c => c.tier !== '不讲') ?? outlineCards.value[0]
+    const first = outlineCards.value.find(isArranged) ?? outlineCards.value[0]
     selected.value = first ? { type: 'card', id: first.id } : null
   }
   async function create() {
@@ -278,46 +292,23 @@ export function useReviewLesson(props: ReviewLessonProps) {
     undoChange = null
     undoLabel.value = ''
   }
-  function rememberCards(label: string, cards: LessonCard[]) {
-    const before = cards.map(card => ({
-      card, tier: card.tier, arranged: card.arranged,
-      parts: card.items.flatMap(item => item.parts.map(part => ({ part, included: part.included }))),
-    }))
-    remember(label, () => {
-      for (const { card, tier, arranged, parts } of before) {
-        card.tier = tier
-        card.arranged = arranged
-        for (const { part, included } of parts) part.included = included
-      }
+  function include(c: LessonCard, item: LessonItem, value: boolean) {
+    item.teaching.included = value
+    for (const part of item.parts) part.included = value
+    c.arranged = c.items.some(i => i.teaching.included)
+    c.tier = c.arranged ? '精讲' : '不讲'
+  }
+  function selectItems(mode: 'all' | 'errors' | 'default' | 'toggle', id?: string) {
+    const targets = outlineCards.value.flatMap(c => c.items.filter(item => !id || item.id === id)
+      .map(item => ({ c, item, before: item.teaching.included, tier: c.tier })))
+    remember(id ? '选择小问' : '批量选题', () => {
+      for (const { c, item, before, tier } of targets) { include(c, item, before); c.tier = tier }
     })
-  }
-  function cycleTier(cardId: string) {
-    const c = card(cardId); if (!c) return
-    rememberCards('切换讲法', [c])
-    const prev = c.tier
-    c.tier = TIERS[(TIERS.indexOf(c.tier) + 1) % TIERS.length]!
-    if (c.tier === '不讲') return arrange(c, false)
-    if (prev === '不讲') return arrange(c, true)
-  }
-  function setArranged(cardId: string, value: boolean) {
-    const c = card(cardId); if (!c) return
-    rememberCards('选题', [c])
-    arrange(c, value)
-  }
-  function arrange(c: LessonCard, value: boolean) {
-    if (value) {
-      if (c.tier === '不讲') c.tier = '略讲'
-      const parts = c.items.flatMap(item => item.parts)
-      if (!parts.some(part => part.included)) parts.forEach(part => { part.included = true })
+    for (const { c, item, before } of targets) {
+      const highLoss = item.rate !== null && item.rate < .75
+      const normal = (props.focusQuestions ?? []).includes(item.id) || (item.studio?.focus ?? highLoss)
+      include(c, item, mode === 'toggle' ? !before : mode === 'default' ? normal : mode === 'all' || highLoss)
     }
-    c.arranged = value
-  }
-  function batchTier(tier: '精讲' | '略讲') {
-    const targets = Object.values(deck.value?.cards ?? {}).filter(c => c.tier === tier)
-    if (!targets.length) return
-    const value = !targets.every(c => c.arranged)
-    rememberCards('批量选题', targets)
-    targets.forEach(c => arrange(c, value))
   }
   function moveCard(view: LessonView, blockId: string, cardId: string, anchorId: string | null, before: boolean) {
     const current = deck.value
@@ -347,13 +338,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
     }
     return null
   }
-  function setPartIncluded(itemId: string, partKey: string, value: boolean) {
-    const hit = findItem(itemId); if (!hit) return
-    const part = hit.item.parts.find(p => p.key === partKey); if (!part) return
-    const previous = part.included
-    remember('选择小问', () => { part.included = previous })
-    part.included = value
-  }
+
 
   function selectEntry(type: 'block' | 'card', id: string) {
     selected.value = { type, id }
@@ -400,7 +385,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
     return actionPromise.then(ok => ok ? value : null)
   }
 
-  function exportLesson() {
+  function exportLesson(mode: ExportMode) {
     if (!draft.value || actionBusy.value || loading.value) return Promise.resolve(false)
     const scope = currentScope()
     pendingExport.value = true
@@ -409,11 +394,12 @@ export function useReviewLesson(props: ReviewLessonProps) {
     actionPromise = (async () => {
       if (!await saveDraft() || !isCurrentSource(scope) || !draft.value) return false
       try {
-        const { job, lesson } = await api.export(scope.sessionId, scope.className, draft.value.revision)
+        const { job, lesson } = await api.export(scope.sessionId, scope.className, draft.value.revision, mode)
         jobs.track(job)
         if (!isCurrentSource(scope)) return false
         if (lesson) acceptSynced(lesson)
         else sourceChanged.value = false
+        exportMode.value = mode
         exportJob.value = job.id
         notice.value = 'HTML 课件已加入任务中心。完成后可以下载。'
         return true
@@ -456,7 +442,7 @@ export function useReviewLesson(props: ReviewLessonProps) {
   return reactive({ draft, deck, loading, creating, error, saving, saveError, dirty, sourceChanged, legacyDraft,
     outlineBlocks, cardCount, arrangedCount, hasVariants, classNames, saveStatus, selectedCard, selectedBlock, selected,
     syncingScores, preparing, actionBusy, pendingExport, exportJob, exportState, notice, sid, cls,
-    cycleTier, setArranged, batchTier, moveCard, setPartIncluded, selectEntry, setView, undoLabel, undoOutline,
+    included, selectItems, exportMode, moveCard, selectEntry, setView, undoLabel, undoOutline,
     flush, load, create, exportLesson, cancelExport, withSavedLesson,
     htmlUrl: (jobId: number) => api.htmlUrl(sid.value, cls.value, jobId),
     terminal: (status: string) => ['succeeded', 'failed', 'cancelled'].includes(status),

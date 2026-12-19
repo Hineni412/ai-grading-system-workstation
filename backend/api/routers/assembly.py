@@ -2,11 +2,10 @@ from __future__ import annotations
 
 import json
 import pickle
-import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
@@ -44,7 +43,6 @@ from backend.api.schemas.assembly import (
     AssemblyRecordRestoreRequest,
 )
 from backend.api.schemas.jobs import JobResponse
-from backend.api.schemas.training import RecommendationRulesRequest
 from backend.jobs.manager import JobManager, UnsupportedJobTypeError
 from integration.data_generation import commit_generation, data_version_token, database_generation
 from integration.diagnosis_profile_service import (
@@ -68,6 +66,7 @@ from question_bank.services.assembly_workspace_service import (
     AssemblyRecordFileTypeError,
     AssemblyWorkspaceService,
 )
+from question_bank.exporters.print_settings import PDF_LOCK as _print_lock
 from question_bank.services.question_projection import PROJECTION_RULES, projection_path
 from question_bank.services.question_read_service import (
     QuestionBankReadService,
@@ -76,7 +75,6 @@ from question_bank.services.question_read_service import (
 
 router = APIRouter(prefix="/api/question-assembly", tags=["question-assembly"])
 NO_STORE_HEADERS = {"Cache-Control": "no-store"}
-_LEADING_SCORE = re.compile(r"^[（(]\s*(\d+)\s*分\s*[）)]")
 # Whole-result cache for the diagnosis, recent originals and selection rules.
 _ASSISTANT_CACHE = ResultCache(limit=16)
 _EXAM_QUESTIONS_CACHE = ResultCache(limit=8, max_bytes=32 * 1024 * 1024)
@@ -655,6 +653,8 @@ def _optimized_draft(body, service, module, basis, classes, publication, questio
     pool = _class_pool(body, service, module, basis, classes, publication, originals, body.draft_limit)
     result = {"target_metrics": pool.metrics, "draft_limit": body.draft_limit}
     if body.coverage_only:
+        if body.preview_changes is not None:
+            result["basket_coverage"] = pool.preview(basket, body.preview_changes)
         return [], result
     rules = body.rules.model_dump()
     choices, sources = pool.select(body.ordered_target_keys, basket)
@@ -736,7 +736,7 @@ def quick_draft(
     if body.publication is not None:
         _assembly_publication(diagnosis_service, volume, body.publication)
     if source_generation != commit_generation(recommendations.db_path):
-        raise ApiError(409, 'assembly_source_changed', '题库在起草期间已更新，请重新起草；已有试卷篮保持不变。')
+        raise ApiError(409, 'assembly_source_changed', '题库在起草期间已更新，请重新起草；已有组卷篮保持不变。')
     return {'question_ids': [a['question_id'] for a in additions], 'additions': additions, 'skipped': skipped, **extra}
 
 
@@ -823,7 +823,7 @@ def assistant_addability(
             if other is not None:
                 pos = base.index(other['question_id']) + 1 if other['question_id'] in base else 0
                 code = 'paper'
-                message = f"试卷第 {pos} 题不符合当前出卷规则（{other['message']}），请先在试卷篮处理再加题。"
+                message = f"试卷第 {pos} 题不符合当前出卷规则（{other['message']}），请先在组卷篮处理再加题。"
             elif violations:
                 code = violations[0]['code']
                 message = violations[0]['message']
@@ -861,12 +861,8 @@ def _addability_replacement(module: PersonalizedRecommendationModule, cache: dic
 @router.get("/draft", response_model=AssemblyDraftResponse)
 def get_assembly_draft(
     service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
-    db_path: Path = Depends(get_question_bank_db_path),
-    diagnosis_service: DiagnosisProfileService = Depends(get_request_diagnosis_profile_service),
 ) -> AssemblyDraftResponse:
-    draft = service.load_draft()
-    violations = _assembly_violations(draft.to_payload(), db_path, service.data_root, diagnosis_service)
-    return AssemblyDraftResponse(**_draft_payload(draft), rule_violations=violations)
+    return AssemblyDraftResponse(**_draft_payload(service.load_draft()))
 
 
 @router.put(
@@ -885,15 +881,12 @@ def save_assembly_draft(
     previous = service.load_draft()
     if body.expected_revision != previous.revision:
         raise ApiError(409, 'assembly_draft_conflict', 'Assembly draft has changed', {'current_revision':previous.revision})
-    if previous.practice_rules and body.draft.basket_ids and not body.draft.practice_rules:
-        body.draft.practice_rules = RecommendationRulesRequest.model_validate(previous.practice_rules)
-    rules = body.draft.practice_rules.model_dump() if hasattr(body.draft.practice_rules, 'model_dump') else body.draft.practice_rules
-    # Changing limits or removing questions must remain possible on an invalid paper.
-    violations = _assembly_violations(
-        {**body.draft.model_dump(), 'practice_rules': rules}, db_path, service.data_root,
-        diagnosis_service, reuse_preflight=True)
-    if violations and set(body.draft.basket_ids) - set(previous.basket_ids):
-        raise ApiError(422, 'assembly_practice_rule', violations[0]['message'])
+    violations = []
+    if body.check_class_rules:
+        violations = _assembly_violations(
+            body.draft.model_dump(), db_path, service.data_root, diagnosis_service, reuse_preflight=True)
+        if violations and set(body.draft.basket_ids) - set(previous.basket_ids):
+            raise ApiError(422, 'assembly_practice_rule', violations[0]['message'])
     try:
         saved = service.save_draft(
             expected_revision=body.expected_revision,
@@ -944,7 +937,7 @@ def submit_assembly_export(
             "assembly_draft_empty",
             "Assembly draft has no questions",
         )
-    if draft.practice_rules:
+    if body.source == "ai" and draft.practice_rules:
         violations = _assembly_violations(draft.to_payload(), db_path, service.data_root, diagnosis_service)
         if violations:
             raise ApiError(422, 'assembly_practice_rule', violations[0]['message'])
@@ -1062,7 +1055,7 @@ def resolve_assembly_questions(
         if question_id not in ordered_ids:
             ordered_ids.append(question_id)
     try:
-        rows = service.get_questions(ordered_ids, include_analysis=False, display_tags=True)
+        rows = service.get_questions(ordered_ids, include_analysis=False, for_assembly=True)
     except QuestionBankSnapshotError as exc:
         raise ApiError(
             503,
@@ -1099,7 +1092,7 @@ def resolve_assembly_questions(
             "tags": row["tags"],
             "asset_urls": row["asset_urls"],
             "rich_content": row["rich_content"],
-            "score_value": _score_value(row["question_text"]),
+            "score_value": row["score_value"],
         }
         for row in rows
     ]
@@ -1245,6 +1238,145 @@ def _record_response(record: AssemblyRecord) -> AssemblyRecordResponse:
     )
 
 
-def _score_value(question_text: object) -> int | None:
-    match = _LEADING_SCORE.match(str(question_text or "").strip())
-    return int(match.group(1)) if match else None
+_print_sets = {
+    "student": ("student",), "teacher": ("teacher",), "sheet": ("sheet",),
+    "exam": ("student", "sheet"), "pair": ("student", "teacher"),
+    "all": ("student", "teacher", "sheet"),
+}
+
+
+@router.get("/print/{action}")
+def print_assembly(
+    action: str,
+    revision: str,
+    edition: str,
+    output_format: Annotated[Literal["docx", "pdf"], Query(alias="format")] = "docx",
+    offset: int = Query(default=0, ge=0),
+    service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service),
+    db_path: Path = Depends(get_question_bank_db_path),
+) -> Response:
+    import io
+    import zipfile
+
+    from backend.api.schemas.assembly import PaperPrintLayout
+
+    draft = service.load_draft()
+    if draft.revision != revision:
+        raise ApiError(409, "assembly_draft_conflict", "草稿已更新，请重新加载。")
+    versions = _print_sets.get(edition)
+    if not versions or action not in ("preview", "download") or (action == "preview" and len(versions) != 1):
+        raise ApiError(422, "assembly_print_invalid", "请选择导出版本。")
+    # Older clients may request format=docx for previews. Only downloads select a format.
+    if action == "preview":
+        output_format = "pdf"
+    if not draft.order_ids:
+        raise ApiError(422, "assembly_draft_empty", "请先加入题目。")
+    spec = PaperPrintLayout.model_validate(draft.print_layout or {}).model_dump()
+    if "sheet" in versions and not spec["answer_sheet"]:
+        raise ApiError(422, "assembly_sheet_disabled", "本卷未启用答题卡，可在卷头设置中开启。")
+    read = QuestionBankReadService(db_path, data_root=service.data_root)
+    questions = read.get_questions_for_export(draft.order_ids)
+    if len(questions) != len(draft.order_ids):
+        raise ApiError(422, "assembly_print_missing", "部分题目已不可用，请从试卷中移除。")
+    for question in questions:
+        if action == "preview" and edition != "sheet":
+            question["_print_figures"] = []
+    if "teacher" in versions and spec["knowledge"]:
+        tags = {row["id"]: row["tags"] for row in read.get_questions(
+            draft.order_ids, include_analysis=False, for_assembly=True)}
+        for question in questions:
+            question["knowledge"] = "、".join(t["tag_value"] for t in tags.get(question["id"], [])
+                                              if t["tag_type"] == "knowledge_point")
+
+    headers = {"Cache-Control": "private, no-store"}
+    files = {}
+
+    def check_current():
+        if service.load_draft().revision != revision:
+            raise ApiError(409, "assembly_draft_conflict", "草稿已更新，请重新加载。")
+
+    try:
+        if output_format == "docx":
+            from question_bank.exporters.print_word import compose_word
+
+            for version in versions:
+                files[version] = compose_word(draft, spec, questions, service.data_root, version)
+            check_current()
+        else:
+            from question_bank.exporters.print_paper import compose_print
+
+            for version in versions:
+                check_current()
+                data, regions = compose_print(draft, spec, questions, service.data_root, version)
+                if action == "preview":
+                    with _print_lock:
+                        check_current()
+                        return _preview_response(data, regions, offset, headers, questions)
+                files[version] = data
+    except ApiError:
+        raise
+    except Exception:
+        label = "Word" if output_format == "docx" else "PDF"
+        raise ApiError(422, "assembly_print_failed", f"{label} 排版失败，请检查配图、公式和表格。") from None
+    if len(files) == 1:
+        headers["Content-Disposition"] = f'attachment; filename="{edition}.{output_format}"'
+        mime = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                if output_format == "docx" else "application/pdf")
+        return Response(files[edition], media_type=mime, headers=headers)
+    output = io.BytesIO()
+    names = {"student": "学生卷", "teacher": "教师卷", "sheet": "答题卡"}
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for version, data in files.items():
+            archive.writestr(names[version] + "." + output_format, data)
+    headers["Content-Disposition"] = 'attachment; filename="papers.zip"'
+    return Response(output.getvalue(), media_type="application/zip", headers=headers)
+
+
+def _preview_response(data, regions, offset, headers, questions):
+    import base64
+    import fitz
+    from question_bank.exporters.print_figures import figure_regions
+
+    pages = []
+    expected = {q["id"]: list(q["_print_figures"]) for q in questions if q.get("_print_figures")}
+    with fitz.open(stream=data, filetype="pdf") as pdf:
+        for index in range(offset, min(offset + 6, len(pdf))):
+            page = pdf[index]
+            zoom = min(2, 1750 / max(page.rect.width, page.rect.height))
+            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom))
+            image = base64.b64encode(pix.tobytes("png")).decode("ascii")
+            pages.append({"image": "data:image/png;base64," + image,
+                          "figures": figure_regions(page, regions[index], expected),
+                          "regions": regions[index], "width": page.rect.width})
+    return JSONResponse({"pages": pages, "total": len(regions)}, headers=headers)
+
+
+def _paper_copy_list(copies):
+    return [{"id": key, "title": item.get("title") or "数学试卷", "count": len(item["order_ids"]),
+             "revision": item["revision"]} for key, item in reversed(copies.items())]
+
+
+@router.get("/paper-copies")
+def list_paper_copies(service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service)):
+    return _paper_copy_list(service.paper_copies())
+
+
+@router.post("/paper-copies")
+def copy_assembly_paper(revision: str, service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service)):
+    try:
+        return _paper_copy_list(service.paper_copies(save_revision=revision))
+    except AssemblyDraftConflict:
+        raise ApiError(409, "assembly_draft_conflict", "当前试卷已在另一窗口修改。") from None
+
+
+@router.get("/paper-copies/{copy_id}", response_model=AssemblyDraftResponse)
+def read_paper_copy(copy_id: str, service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service)):
+    item = service.paper_copies().get(copy_id)
+    if not item:
+        raise ApiError(404, "assembly_copy_missing", "试卷副本已删除。")
+    return AssemblyDraftResponse(**_draft_payload(service.normalize_draft(item)))
+
+
+@router.delete("/paper-copies/{copy_id}")
+def remove_paper_copy(copy_id: str, service: AssemblyWorkspaceService = Depends(get_assembly_workspace_service)):
+    return _paper_copy_list(service.paper_copies(remove=copy_id))

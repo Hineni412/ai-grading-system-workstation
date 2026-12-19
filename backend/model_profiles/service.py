@@ -5,7 +5,9 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from backend.llm.api_profiles import PROFILE_FIELD_REMOVE, ApiProfileStore
+from backend.llm.api_profiles import (
+    MODEL_TASK_KEYS, PROFILE_FIELD_REMOVE, ApiProfileStore, math_generation_enabled, task_bindings,
+)
 from backend.llm.execution import (
     LLMExecutionGovernorRegistry,
     LLMExecutionSettingsError,
@@ -56,10 +58,6 @@ _SECRET_FIELDS = frozenset({"api_key", "config_api_key"})
 _MAX_ENDPOINT_LENGTH = 2048
 _MAX_MODEL_LENGTH = 200
 _MAX_SECRET_LENGTH = 8192
-_TASK_KEYS = (
-    "content_generation",
-    "grading",
-)
 
 
 class ModelProfileInvalid(ValueError):
@@ -96,7 +94,8 @@ class ModelProfileService:
             "profiles": public_profiles,
             "active_profile_name": active_name,
             "active_profile": public_profiles[-1] if public_profiles else None,
-            "task_bindings": self._public_task_bindings(profiles),
+            "task_bindings": task_bindings(profiles, self.store.load_task_bindings()),
+            "math_generation_enabled": math_generation_enabled(),
             "openai_reasoning_efforts": dict(OPENAI_REASONING_EFFORTS),
             "provider_presets": PROVIDERS,
         }
@@ -105,15 +104,17 @@ class ModelProfileService:
         self,
         bindings: Mapping[str, Mapping[str, Any]],
     ) -> dict[str, Any]:
-        if set(bindings) != set(_TASK_KEYS):
+        if set(bindings) != set(MODEL_TASK_KEYS):
             raise ModelProfileInvalid("All model task bindings are required")
         profiles = self.store.load()
         profiles_by_name = {_clean_existing_text(row.get("name")): row for row in profiles}
         normalized: dict[str, dict[str, str]] = {}
-        for task in _TASK_KEYS:
+        for task in MODEL_TASK_KEYS:
             value = bindings.get(task)
             if not isinstance(value, Mapping):
                 raise ModelProfileInvalid("Model task binding is invalid")
+            if task == "question_generation" and not any(value.get(k) for k in ("profile_name", "model", "reasoning_effort")):
+                continue
             profile_name = _validated_profile_name(value.get("profile_name"))
             model = _clean_existing_text(value.get("model"))
             if profile_name not in profiles_by_name or not model or len(model) > _MAX_MODEL_LENGTH:
@@ -126,33 +127,6 @@ class ModelProfileService:
                 normalized[task]["reasoning_effort"] = effort
         self.store.replace_task_bindings(normalized)
         return self.list_state()
-
-    def _public_task_bindings(
-        self,
-        profiles: list[dict[str, Any]],
-    ) -> dict[str, dict[str, str | None]]:
-        saved = self.store.load_task_bindings()
-        profile_names = {
-            _clean_existing_text(profile.get("name")) for profile in profiles
-        }
-        active = profiles[-1] if profiles else {}
-        active_name = _clean_existing_text(active.get("name")) or None
-        defaults = {
-            "content_generation": _clean_existing_text(
-                active.get("config_model") or active.get("grading_model")
-            ),
-            "grading": _clean_existing_text(
-                active.get("grading_model") or active.get("ocr_model")
-            ),
-        }
-        resolved: dict[str, dict[str, str | None]] = {}
-        for task in _TASK_KEYS:
-            binding = saved.get(task, {})
-            resolved[task] = dict(binding) if binding.get("profile_name") in profile_names else {
-                "profile_name": active_name,
-                "model": defaults[task],
-            }
-        return resolved
 
     def upsert(
         self,

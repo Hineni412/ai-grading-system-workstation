@@ -21,6 +21,7 @@ export interface Overview {
 }
 export interface Member { id: number; name: string; group: string }
 export interface Attempt {
+  cause_key?: string; cause_name?: string; performance_name?: string; repeated?: boolean; action_confirmed?: boolean
   comparison?: [number, number | null, number, number | null]
   uid: number; exam: number; q: string; skill: string; name: string; kind: string; state: string
   step: string; origins: string[]; basis: string; source: string; goal: string; refs: string[]
@@ -35,7 +36,15 @@ export interface Detail {
 }
 export interface Older { ids: number[]; exams: number; warnings: string[]; books: Record<string, number[]> }
 export interface Slot extends Exam { events: Attempt[]; status: string; older: boolean }
-export interface History { slots: Slot[]; warnings: string[]; related: Record<string, string>; content_volume: number }
+interface Foundation { key: string; name: string; volume: number }
+interface Pattern extends Foundation {
+  pattern: string; kind: string; errors: number; observed: number; exams: number
+  mechanisms?: { kind: string; errors: number }[]
+}
+export interface History {
+  slots: Slot[]; warnings: string[]; related: Record<string, string>; content_volume: number
+  patterns?: Pattern[]; candidates?: Foundation[]
+}
 
 function list(v: unknown, check: (x: unknown) => boolean) {
   return Array.isArray(v) && v.every(check)
@@ -56,6 +65,9 @@ function attempt(v: unknown) {
   return isRecord(v) && isPositiveInteger(v.uid) && isPositiveInteger(v.exam)
     && strings(v, 'q skill name kind state step basis source goal ink note pattern title image version')
     && isStringArray(v.origins) && isStringArray(v.points) && isStringArray(v.refs)
+    && ['cause_key', 'cause_name', 'performance_name'].every(k => v[k] === undefined || typeof v[k] === 'string')
+    && (v.repeated === undefined || typeof v.repeated === 'boolean')
+    && (v.action_confirmed === undefined || typeof v.action_confirmed === 'boolean')
     && (v.comparison === undefined || (Array.isArray(v.comparison) && v.comparison.length === 4
       && v.comparison.every((n, i) => isNonnegativeInteger(n) || (i % 2 === 1 && n === null))))
     && (v.case_id === undefined || strings(v, 'case_id label'))
@@ -100,6 +112,12 @@ export const causeApi = {
     read(ctx, '/history', { ...selected(ctx), base, related, student_id: String(uid), older: String(older) }, v => {
       if (!isRecord(v) || v.revision !== ctx.revision || !isStringArray(v.warnings)
         || !isNonnegativeInteger(v.content_volume) || !isRecord(v.related) || !isStringArray(Object.values(v.related))
+        || (v.patterns !== undefined && !list(v.patterns, p => isRecord(p) && strings(p, 'key name pattern kind')
+          && (p.mechanisms === undefined || list(p.mechanisms, m => isRecord(m) && strings(m, 'kind') && isPositiveInteger(m.errors)))
+          && isNonnegativeInteger(p.volume) && isPositiveInteger(p.errors) && isPositiveInteger(p.observed)
+          && isPositiveInteger(p.exams) && p.errors <= p.observed && p.exams <= p.errors))
+        || (v.candidates !== undefined && !list(v.candidates, p => isRecord(p)
+          && strings(p, 'key name') && isNonnegativeInteger(p.volume)))
         || !list(v.slots, s => exam(s) && isRecord(s) && typeof s.status === 'string' && typeof s.older === 'boolean'
           && list(s.events, e => attempt(e) && isRecord(e) && e.uid === uid && e.exam === s.id))) throw Error('作答历史不完整')
       return v as unknown as History

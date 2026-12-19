@@ -6,17 +6,20 @@ from dataclasses import dataclass, field, replace
 import hashlib
 from math import isclose
 
+from backend.action_repeats import aspect_key, aspect_parent, describe_action, verified_aspects
 from backend.class_analysis import _index_saved_error_records
-from backend.cause_math import METHODS, METHOD_NAMES, proven_completion, resolve_method, specific_error
+from backend.cause_math import EXPAND, METHODS, METHOD_NAMES, TRANSPOSE, proven_completion, resolve_method, specific_error
 from backend.error_causes import BLANK, UNKNOWN, mechanism_of
 from backend.mechanism_analysis import confirmed_steps
 from backend.overview_findings import _STATES, _text, _titles, _key
+from backend.scan_grading.operation_evidence import COORD, coordinate_order, movement_in_work, operation_supported
 from backend.session_analysis import resolve_known_question_id
 from backend.step_diagnosis import build_session_step_diagnosis, _resolve_snapshot_skill_key
-from backend.step_trace import verified_actions, PROCESS_ERRORS, _process_skills
+from backend.step_trace import verified_actions, confirmed_errors, PROCESS_ERRORS, _process_skills
+from backend.verified_operations import checked_pattern
 from integration.data_generation import file_state
 from path_manager import resolve_stored_file_path
-from question_bank.taxonomy.key_step_prerequisites import catalog, describe
+from question_bank.taxonomy.key_step_prerequisites import catalog
 
 LOST = "independent"
 DONE = "met"
@@ -33,6 +36,7 @@ class Paper:
     score_import: bool = False
     coverage: Counter = field(default_factory=Counter)
     supporting: dict = field(default_factory=dict)
+    answer_states: list[dict] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     files: dict = field(default_factory=dict)
     version: str = ""
@@ -68,6 +72,9 @@ def _outcomes(step, meta, sources, imported):
         state = "uncertain"
     if state not in (LOST, DONE):
         return {target: (state, "评分记录")} if target else {}
+    # 旧记录可能只剩冻结映射。它不能绕过笔迹核对重新引入已排除的动作。
+    if target and not step.get("teacher_step") and not operation_supported(target, state, raw.get("student_evidence") or ""):
+        target = None
     checks = defaultdict(set)
     for check in step.get("operation_checks", ()):
         if isinstance(check, dict) and (key := _safe_key(check.get("stable_key"), sources)):
@@ -85,6 +92,11 @@ def _outcomes(step, meta, sources, imported):
             target = _safe_key(method, sources) if method else None
             if target and target != assigned:
                 method_basis = f"作答显示{METHOD_NAMES[target]} · 原评分点为{METHOD_NAMES[assigned]}"
+    aspects = verified_aspects(step)
+    if LOST in aspects.values() or any(aspect_parent(k) in (target, assigned) for k in aspects):
+        # 细项已经定位，不能再从同一步的评分目标或参考解法补出整项得失。
+        target = assigned = None
+        method_basis = ""
     normalized = [{**node, "key": target} for node in direct] if target else []
     operations = [dict(stable_key=k, state=next(iter(v)) if len(v) == 1 else "uncertain")
                   for k, v in checks.items()]
@@ -133,12 +145,26 @@ def _outcomes(step, meta, sources, imported):
 
 def _example(step, skill, kind, ink):
     """Name only the narrow deviations supported by this student's work."""
-    if not kind or not skill or not ink:
+    if not kind or not skill:
         return ""
+    if ink and (verified := checked_pattern(skill, kind, ink)):
+        return verified
+    if skill == COORD and kind == "审题偏差/抄录错漏" and ink and coordinate_order(ink) == LOST:
+        return "横纵坐标顺序颠倒"
+    if skill == TRANSPOSE and ink:
+        movement = movement_in_work(ink)
+        if movement:
+            return PROCESS_ERRORS[skill] if movement == LOST and kind == "符号与变向失误" else ""
+    if skill == EXPAND:
+        pattern = {"符号与变向失误": "去括号时漏变号",
+                   "漏项/漏乘/系数失误": "去括号时漏乘括号内的项"}.get(kind)
+        if pattern and any(isinstance(c, dict) and c.get("stable_key") == skill and c.get("state") == LOST
+                           and c.get("pattern") == pattern for c in step.get("operation_checks") or ()):
+            return pattern
     if (skill in PROCESS_ERRORS and skill in set(_process_skills(step))
             and kind == ("符号与变向失误" if skill.endswith("_202") else "漏项/漏乘/系数失误")):
         return PROCESS_ERRORS[skill]
-    return specific_error(skill, kind, ink, step.get("reason"))
+    return specific_error(skill, kind, ink, step.get("reason")) if ink else ""
 
 
 def _deduplicate(records):
@@ -156,6 +182,11 @@ def _deduplicate(records):
         chosen = (definite or [e for e in items if e["state"] == "method"] or items)[0]
         if len(states) > 1 or any(e["state"] == "conflict" for e in items):
             chosen = {**chosen, "state": "conflict", "basis": "同一小问对错冲突", "kind": "", "pattern": ""}
+        elif len({e["kind"] for e in definite if e["state"] == LOST}) > 1:
+            # 同问同动作出现冲突机制，不把任意一个机制绑定到该动作。
+            chosen = {**chosen, "kind": "", "pattern": "", "method_loss": False, "action_confirmed": False}
+        elif len({e["pattern"] for e in definite if e["state"] == LOST}) > 1:
+            chosen = {**chosen, "pattern": ""}
         chosen = {**chosen, "origins": list(dict.fromkeys(s for e in items for s in e["origins"]))}
         output.append(chosen)
         for row in definite:
@@ -193,22 +224,27 @@ def _saved_operations(uid, qid, row, record, sources):
                 or r.get("carried_error_from") or r.get("learning_impact") == "unknown"
                 or (r.get("part_id") and r["part_id"] != qid)):
             continue
-        checks = []
-        for check in r.get("operation_checks") or ():
-            if not isinstance(check, dict) or not _safe_key(check.get("stable_key"), sources):
-                continue
-            if check.get("state") == LOST and (r["achievement"] != "none" or not r.get("missing_or_error")):
-                continue
-            if (check.get("previous_step_id") and check["previous_step_id"] not in ids
-                    or any(s not in ids for s in check.get("source_step_ids") or ())):
-                continue
-            checks.append(check)
-        if not checks:
+        checks = {"operation_checks": [], "aspect_checks": []}
+        for field, selected in checks.items():
+            for check in r.get(field) or ():
+                if not isinstance(check, dict) or not _safe_key(check.get("stable_key"), sources):
+                    continue
+                if not operation_supported(check.get("stable_key"), check.get("state"), r["student_evidence"]):
+                    continue
+                if check.get("state") == LOST and (r["achievement"] != "none" or not r.get("missing_or_error")):
+                    continue
+                if (check.get("previous_step_id") and check["previous_step_id"] not in ids
+                        or any(s not in ids for s in check.get("source_step_ids") or ())):
+                    continue
+                selected.append(check)
+        if not any(checks.values()):
             continue
         sources["records"][uid, qid, sid] = dict(record=r, original=sid, part=r.get("part_id"),
             valid=False, single=False, points=[], version="", refs=[], remapped=False)
         steps.append(dict(step_id=sid, state=LOST if r["achievement"] == "none" else DONE,
-                          key_steps=[], goal="", operation_checks=checks, mechanism=r.get("mechanism"),
+                          key_steps=[], goal="", **checks, mechanism=r.get("mechanism"),
+                          learning_impact=r.get("learning_impact"),
+                          brief=_text(r.get("brief")),
                           reason=_text(r.get("missing_or_error") or r.get("reason"))))
     return dict(source="ai", steps=steps, operations_only=True) if steps else {}
 
@@ -234,13 +270,38 @@ def _item_events(paper, uid, qid, item, mech, titles, sources, raw, lost):
         if kind in _STATES:
             kind = ""
         ink = _text(record.get("student_evidence"))
+        if step.get("aspect_checks"):
+            step = {**step, "aspect_checks": [
+                c for c in step["aspect_checks"] if ink and not imported and source != "teacher"
+                and not record.get("carried_error_from") and isinstance(c, dict)
+                and c.get("stable_key") and _safe_key(c["stable_key"], sources) == c["stable_key"]]}
         title = titles.get(_key(uid, match), (None, ""))[1] if match and not meta["remapped"] else ""
         results = _outcomes(step, meta, sources, imported)
         if item.get("operations_only"):
             keys = {_safe_key(c["stable_key"], sources) for c in step["operation_checks"]}
             results = {key: (value[0], "原作答操作证据 · 未关联判定点")
                        for key, value in results.items() if key in keys}
+        aspects = verified_aspects(step)
+        for key, state in aspects.items():
+            results[key] = (state, "细项证据 · 不计整项得失")
         losses = [k for k, v in results.items() if v[0] == LOST]
+        checked_losses = {_safe_key(key, sources) for key in confirmed_errors(step)} if ink else set()
+        checked_losses.update(key for key, state in aspects.items() if state == LOST)
+        # 另存本次作答的评分目标，局部失误不能据此给整步增加独立失分。
+        targets = [_safe_key(t.get("key"), sources) for t in step.get("key_steps", ())]
+        target = targets[0] if len(targets) == 1 and meta["valid"] and not meta["single"] else None
+        context = {}
+        if (target and losses == [target] and step.get("learning_impact") == "method"
+                and not step.get("process_unconfirmed")):
+            context["method_loss"] = True
+        # 评分目标只说明该动作出现在哪里。已做对的方法或局部笔误都不追加整步失分。
+        if target and len(losses) == 1 and losses[0] != target and not item.get("operations_only"):
+            context["context_skill"] = target
+            context["performance_name"] = step["key_steps"][0]["name"]
+        if (target and results.get(target, ("",))[0] == "unknown" and not item.get("operations_only")):
+            context["performance_name"] = step["key_steps"][0]["name"]
+            if target not in METHODS and step.get("learning_impact") != "local":
+                context["performance"] = target
         # A local slip can illustrate a mechanism without adding a failure
         # to the entire method. Keep these examples separate from linked ones.
         if (kind and step["state"] == LOST and step.get("learning_impact") == "local"
@@ -255,10 +316,13 @@ def _item_events(paper, uid, qid, item, mech, titles, sources, raw, lost):
             linked = kind if state == LOST and len(losses) == 1 else ""
             if linked:
                 seen.add(id(match))
-            name = next((s["name"] for s in step["key_steps"] if s["key"] == key), describe(key)[0])
+            name = next((s["name"] for s in step["key_steps"] if s["key"] == key), describe_action(key)[0])
             origins = [original]
-            for check in step.get("operation_checks", ()):
-                if isinstance(check, dict) and _safe_key(check.get("stable_key"), sources) == key:
+            for check in step.get("aspect_checks" if key in aspects else "operation_checks", ()):
+                if not isinstance(check, dict):
+                    continue
+                identity = aspect_key(check) if key in aspects else _safe_key(check.get("stable_key"), sources)
+                if identity == key:
                     origins.extend(check.get("source_step_ids") or [])
                     if check.get("previous_step_id"):
                         origins.append(check["previous_step_id"])
@@ -267,10 +331,13 @@ def _item_events(paper, uid, qid, item, mech, titles, sources, raw, lost):
                     paper.supporting.setdefault(key, set()).add(prior)
             rows.append(_row(
                 paper, uid, qid, source, state=state, skill=key, name=name, kind=linked, step=step_id,
+                action_confirmed=state == LOST and key in checked_losses,
                 origins=origins, goal=step["goal"], ink=ink, note=step["reason"], title=title if linked else "",
                 basis=basis + (" · 旧细则匹配" if meta["remapped"] else ""),
                 version=str(meta["version"] or ""), points=list(meta["points"]), refs=meta["refs"],
-                pattern=_example(step, key, linked, ink), image=raw.get("diagnosis_evidence_url") or ""))
+                pattern="" if key in aspects else _example(step, key, linked, ink),
+                image=raw.get("diagnosis_evidence_url") or "",
+                **(context if state == LOST else {})))
     for r in mech:
         if id(r) not in seen and r["mechanism"] not in _STATES:
             evidence = local.get(id(r), dict(ink=_text(r["student_evidence"]), note=r["manifestation"],
@@ -305,7 +372,7 @@ def _available_scans(db, root, paper):
     return available
 
 
-def collect(db, bank, store, data, ids, assessments, *, root=None, report_items=None):
+def collect(db, bank, store, data, ids, assessments, *, root=None, report_items=None, on_record=None):
     students = {s.student_id: s for s in data.students if s.student_id in ids}
     paper = Paper(data.session_id, set(students), score_import=data.session_kind == "zhixue_import")
     if not students:
@@ -380,7 +447,19 @@ def collect(db, bank, store, data, ids, assessments, *, root=None, report_items=
             # decisions. Keep it out of the shared cause index and its digest.
             if report_items is not None and item and not invalid and not total_only:
                 report_items[uid, qid] = item
+            # 只给本次个人分析读取有效步骤，沿用历史细则的步骤映射，不把作答放入共享缓存。
+            if on_record and r and raw and not invalid and not total_only:
+                steps = {step["step_id"]: sources.get("records", {}).get((uid, qid, step["step_id"]), {}).get("record", {})
+                         for step in item.get("steps", ())}
+                on_record(s, r, item, steps, raw)
             paper.events.extend(events)
+            # 三种作答状态只参与错误类型查阅，不进入独立步骤、已归因或评分统计。
+            for entry in mechanisms:
+                if entry["mechanism"] in _STATES and not invalid and not total_only:
+                    paper.answer_states.append(_row(
+                        paper, uid, qid, "mechanism", kind=entry["mechanism"],
+                        step=entry.get("step_id") or "", goal=entry.get("step_goal") or "",
+                        note=entry.get("manifestation") or "", ink=_text(entry.get("student_evidence"))))
             unresolved = next((e for e in events if e["state"] == "method"), None)
             if unresolved:
                 paper.methods.append(dict(uid=uid, q=qid, reason=unresolved["basis"],

@@ -5,6 +5,7 @@ import { readLocalPreference, writeLocalPreference } from '../lib/local-preferen
 import { isPositiveInteger, requireSessionId } from '../api/validation'
 import { ApiError, isAmbiguousWriteError } from '../api/errors'
 import {
+  fetchConfigWorkspace,
   fetchActiveConfigSource,
   fetchActiveSourceDuplicates,
   fetchConfigEditor,
@@ -401,7 +402,8 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const jobId = ref<number | null>(null)
   const decisions = ref<QuestionDecision[]>([])
   const assetDecisions = ref<ConfigAmbiguousAssetDecision[]>([])
-  const source = ref<ConfigSource | null>(null)
+  // 原卷和已发布评分依据按版本整份替换，教师的改动保存在独立的编辑列表中。
+  const source = shallowRef<ConfigSource | null>(null)
   const teacherCount = ref<{ sourceId: string; revision: string; count: number } | null>(null)
   const expectedQuestionCount = computed(() => teacherCount.value?.sourceId === sourceId.value
     && teacherCount.value?.revision === sourceRevision.value ? teacherCount.value?.count : undefined)
@@ -413,7 +415,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     persistSafeIndex()
   }
   const questionStates = ref<ConfigQuestionGenerationState[]>([])
-  const editor = ref<ConfigEditorResponse | null>(null)
+  const editor = shallowRef<ConfigEditorResponse | null>(null)
   const editorEdits = ref<ConfigEditorEdit[]>([])
   const editorCommands = ref<ConfigEditorCommand[]>([])
   const serverIssues = ref<ConfigEditorIssue[]>([])
@@ -454,6 +456,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
   const editorDraftLocked = computed(() => hasPendingEditorSave.value
     && (saveStatus.value !== 'saving' || pendingEvidenceOperationId.value !== null))
   const effectiveEditorRows = computed(() => {
+    if (!editorEdits.value.length) return editor.value?.rows ?? []
     const edits = new Map(editorEdits.value.map((edit) => [edit.row_id, edit]))
     return (editor.value?.rows ?? []).map((row) => {
       const edit = edits.get(row.row_id)
@@ -1129,7 +1132,23 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       loadLatestJob: overrides.loadLatestJob ?? fetchLatestConfigGenerationJob,
       loadEditor: overrides.loadEditor ?? fetchConfigEditor,
     }
-    const [initialSourceResult, jobResult] = await Promise.allSettled([
+    // 未完成的提交、保存和旧版任务仍需逐项核对。普通重开一次取回三项，再沿用下方的决策校验。
+    const id = candidate.sessionId
+    let workspace: Awaited<ReturnType<typeof fetchConfigWorkspace>> | undefined
+    if (!hasPendingSubmission.value && !Object.keys(overrides).length) {
+      const initial = await fetchConfigWorkspace(id).catch(() => undefined)
+      if (request !== hydrationRequest || sessionId.value !== id) return
+      if (initial && (candidate.sourceId === null || (initial.source?.source_id === candidate.sourceId
+        && initial.source.source_revision === candidate.sourceRevision))
+        && (candidate.jobId === null || candidate.jobId === initial.job?.id)
+        && (!initial.job || TERMINAL_JOB_STATUSES.has(initial.job.status))) {
+        workspace = initial
+      }
+    }
+    const [initialSourceResult, jobResult] = workspace ? [
+      { status: 'fulfilled', value: workspace.source },
+      { status: 'fulfilled', value: workspace.job },
+    ] as const : await Promise.allSettled([
       candidate.sourceId === null
         ? dependencies.loadActiveSource(candidate.sessionId)
         : dependencies.loadSource(candidate.sessionId, candidate.sourceId),
@@ -1214,7 +1233,7 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
       sanitized.jobId = null
       candidateChanged = true
     } else if (jobResult.status === 'fulfilled' && jobResult.value !== null) {
-      if (jobBelongsTo(jobResult.value, candidate.sessionId, candidate)) {
+      if (jobBelongsTo(jobResult.value, candidate.sessionId, workspace ? sanitized : candidate)) {
         useJobStore().track(jobResult.value)
         jobId.value = jobResult.value.id
         generationSummary.value = candidate.generationSummary
@@ -1230,9 +1249,14 @@ export const useConfigWorkspaceStore = defineStore('config-workspace', () => {
     }
 
     const recoveringSave = pendingEvidenceOperationId.value !== null
-    if (!recoveringSave) await restoreLatestGenerationJob(request, overrides)
+    if (!workspace && !recoveringSave) await restoreLatestGenerationJob(request, overrides)
     if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
-    await loadHydratedEditor(request, dependencies.loadEditor)
+    if (workspace && !hasDirtyEditor.value && !hasPendingSubmission.value) {
+      editor.value = workspace.editor
+      editorGenerationJobId = workspace.editor.configured ? publishedGenerationId(workspace.job) : null
+    } else {
+      await loadHydratedEditor(request, dependencies.loadEditor)
+    }
     if (pendingEvidenceOperationId.value !== null) await checkEditorSave(dependencies.loadEditor)
     if (request !== hydrationRequest || sessionId.value !== candidate.sessionId) return
     if (recoveringSave) await restoreLatestGenerationJob(request, overrides)

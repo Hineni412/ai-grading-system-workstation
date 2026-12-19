@@ -1,9 +1,9 @@
 import type { Finding, OverviewFindingsData } from '../../api/overview-findings'
 import type { ResultsCenterResponse } from '../../api/results-center'
-import type { RecentSessionSummary } from '../../api/workbench'
+import type { RecentSessionSummary, TrainingCheck } from '../../api/workbench'
 import {
-  bandOfRate, combinedGroupMembers, combinedMemberMap, groupRateFor, groupStructureFor,
-  isCompleteStudent, OVERVIEW_BANDS, questionRatesFor, scoreStructureFor, studentRate, summarizeStudents,
+  combinedGroupMembers, combinedMemberMap, groupRateFor, groupStructureFor,
+  isCompleteStudent, OVERVIEW_BANDS, questionRatesFor, scoreStructureFor, summarizeStudents,
 } from '../results-center/results-overview'
 import { axes, currentFindings, groupBy, rank, studentIds, usable, type FindingScope } from '../results-center/finding-groups'
 import { examHasResults, gradingAllowsCompletion } from './workbench-home'
@@ -20,8 +20,6 @@ export function reportFor(data: ResultsCenterResponse) {
   const summary = summarizeStudents(students, null)
   const bands = [...OVERVIEW_BANDS].reverse().map(band => ({
     ...band, count: summary.bandCounts[band.id],
-    students: students.filter(s => bandOfRate(studentRate(s)!) === band.id)
-      .sort((a, b) => b.current_score - a.current_score),
   }))
   const groups = combinedGroupMembers(data.questions, data.students)
   const members = combinedMemberMap(groups)
@@ -63,6 +61,36 @@ function choice(rows: Finding[], repeat: number[] = [], expectedRepeat = 0) {
   return { title, rows, skill, repeat, expectedRepeat, examples, questions, students: studentIds(rows), evidenceCount }
 }
 export type Cause = ReturnType<typeof choice>
+
+export function followGroups(data: Highlights, checks: TrainingCheck[]) {
+  const cause = data.follow
+  const byStudent = new Map(checks.filter(c => c.skill === cause?.skill?.key).map(c => [c.student_id, c]))
+  const people = (cause?.students ?? []).map(id => {
+    const check = byStudent.get(id)
+    return { id, student: data.scope.studentsById.get(id)!, date: check?.date,
+      status: check ? check.met ? 'met' : 'unmet' : 'missing' }
+  })
+  return [{ key: 'met', label: '已达成' }, { key: 'unmet', label: '未达成' }, { key: 'missing', label: '暂无新证据' }]
+    .map(g => ({ ...g, members: people.filter(p => p.status === g.key) }))
+}
+
+// 返回首页时重新匹配当前数据，不依赖错因的推荐顺序或旧对象的引用。
+export function causeKey(cause: Cause) {
+  const row = cause.rows[0]!
+  return JSON.stringify(cause.repeat.length ? ['repeat', cause.skill?.key, row.kind]
+    : [row.question_id, row.kind, row.step, row.group])
+}
+
+export interface BannerPosition { slide?: string; paused: boolean; question?: string }
+export interface EvidencePosition {
+  cause?: string
+  question?: string
+  student?: number
+  expanded?: boolean
+  openRecords?: number[]
+  listTop?: number
+  recordsTop?: number
+}
 
 export const repeatMinimum = 5
 export const singleMinimum = 8

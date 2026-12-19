@@ -214,7 +214,6 @@
 .app-sidebar__link[aria-current='page'] {
   border-color: transparent;
   background: var(--sidebar-active-bg);
-  box-shadow: inset 3px 0 0 var(--sidebar-active-bar);
   color: var(--sidebar-active-ink);
   font-weight: var(--font-weight-semibold);
 }
@@ -407,7 +406,7 @@
   height: 6px;
   flex: none;
   border-radius: 50%;
-  background: var(--sidebar-status-attention);
+  background: var(--color-warning-mark);
 }
 
 .exam-switcher__chevron {

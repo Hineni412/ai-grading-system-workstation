@@ -40,6 +40,8 @@ from backend.api.schemas.question_bank import (
     QuestionListItem,
     QuestionListResponse,
     QuestionPaperListItem,
+    PaperProofChange,
+    PaperReextractChange,
     QuestionPaperListResponse,
     QuestionPaperMetadataUpdateRequest,
     QuestionPaperMetadataWriteResponse,
@@ -1700,6 +1702,40 @@ QUESTION_IMPORT_SUBMIT_RESPONSES = {
 }
 
 
+@router.post("/import-parts")
+async def stage_import_part(request: Request, filename: str = Query(min_length=1, max_length=255),
+                            size: int = Query(gt=0), digest: str = Query(pattern="^[0-9a-f]{64}$"),
+                            token: str = "", offset: int = 0,
+                            service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    import anyio
+    buf = bytearray()
+    async for piece in request.stream():
+        if len(buf) + len(piece) > 4 * 1024**2:
+            raise ApiError(413, "import_part_too_large", "分块超过 4 MB")
+        buf.extend(piece)
+    try:
+        return await anyio.to_thread.run_sync(service.upload_part, filename, size, digest,
+                                               token, offset, bytes(buf))
+    except (OSError, ValueError, QuestionImportStorageForbidden) as exc:
+        raise ApiError(409, "import_part_invalid", "上传进度已失效，请重新选择文件") from exc
+
+
+@router.post("/import-roles")
+def import_roles(ids: list[str], service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    from question_bank.importers.paper_roles import document_role, matching_stem
+    if len(ids) > 100:
+        raise ApiError(422, "import_roles_limit", "每次最多检查 100 个文件")
+    result = {}
+    for key in dict.fromkeys(ids):
+        try:
+            file = service.load_import_resource(key)
+        except QuestionImportUploadNotFound:
+            continue
+        result[key] = {"role": document_role(file.source_path, Path(file.filename).stem),
+                       "stem": matching_stem(file.filename)}
+    return result
+
+
 def _import_paper_defaults(
     curriculum_volume_id: str | None,
 ) -> dict[str, str] | None:
@@ -1742,6 +1778,12 @@ def submit_question_import_job(
             "Question import request not found",
         ) from exc
     payload: dict[str, Any] = {"request_id": resource.request_id}
+    if body and body.as_paper:
+        payload["as_paper"] = True
+    if body and body.answer_request_id:
+        if body.answer_request_id == request_id:
+            raise ApiError(422, "invalid_companion", "配套答案不能是原卷本身")
+        payload["answer_request_id"] = body.answer_request_id
     paper_defaults = _import_paper_defaults(
         None if body is None else body.curriculum_volume_id
     )
@@ -1796,6 +1838,9 @@ def retry_question_import_job(
     }
     # 首次提交时选择的教材册别要在重试中保留，否则补齐的元数据会丢失。
     paper_defaults = source.payload.get("paper_defaults")
+    for key in ("as_paper", "answer_request_id"):
+        if key in source.payload:
+            payload[key] = source.payload[key]
     if isinstance(paper_defaults, dict):
         payload["paper_defaults"] = dict(paper_defaults)
     return _submit_question_bank_job(
@@ -1846,8 +1891,11 @@ def question_repair_preview(kind: Literal['skills', 'analysis', 'all'] = 'all',
     preview_data['type_review_jobs'] = _pool_review_jobs(manager, service.data_root)
     preview_data['pool_review_job_id'] = (preview_data['type_review_jobs'][0]['job_id']
                                           if preview_data['type_review_jobs'] else None)
+    reviews = _classification_review_jobs(manager)
     preview_data['classification_review_count'] = sum(row['proposal_count'] for row in
-        preview_data['type_review_jobs'] + _classification_review_jobs(manager))
+        preview_data['type_review_jobs'] + reviews)
+    if response_mode == 'summary' and reviews:
+        preview_data['classification_review_jobs'] = reviews
     preview_data['pool_fingerprint'] = _pool_input_fingerprint(
         {item['id']: item for item in preview_data['items'] if item.get('blocked_kind') == 'type_pool'})
     preview_data.pop('completion_by_question', None)
@@ -2889,6 +2937,101 @@ def list_papers(
         _raise_question_snapshot_api_error(exc)
     items = [QuestionPaperListItem(**row) for row in rows]
     return QuestionPaperListResponse(items=items, total=len(items))
+
+
+@router.post("/import-fingerprints")
+def match_paper_files(digests: list[str], service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    from question_bank.database.schema import connect
+    if len(digests) > 500 or any(len(key) != 64 or key.strip("0123456789abcdef") for key in digests):
+        raise HTTPException(422, "文件摘要格式不正确")
+    if not digests or not service.db_path.exists():
+        return {}
+    with connect(service.db_path, update_read_models=False) as conn:
+        return {row[0]: row[1] for row in conn.execute("""
+            SELECT content_fingerprint,MIN(id) FROM papers
+            WHERE content_fingerprint IN (SELECT value FROM json_each(?))
+              AND COALESCE(import_status,'') <> 'deleted' GROUP BY content_fingerprint
+        """, (json.dumps(digests),))}
+
+
+@router.get("/papers/{paper_id}/proof")
+def read_paper_proof(paper_id: int, service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    from question_bank.services.paper_proof import proof
+    try:
+        return proof(service, paper_id)
+    except LookupError:
+        raise HTTPException(404, "试卷不在目录中") from None
+    except (ValueError, OSError, SQLiteError):
+        raise HTTPException(503, "暂时无法读取校对资料") from None
+
+
+def _reextract_original(service, paper_id, change=None):
+    from question_bank.services.paper_proof import StaleProof
+    from question_bank.services.paper_reextract import reextract
+    try:
+        return reextract(service, paper_id, change)
+    except StaleProof:
+        raise HTTPException(409, "原卷或题库内容已变化，请重新预览") from None
+    except (FileNotFoundError, LookupError):
+        raise HTTPException(404, "未找到可读取的原卷，原题已保留") from None
+    except ValueError:
+        raise HTTPException(422, "无法安全更新所选题面，请核对原卷和题号") from None
+    except (OSError, SQLiteError, RuntimeError):
+        raise HTTPException(503, "重新提取未完成，请重新打开试卷核实") from None
+
+
+@router.post("/papers/{paper_id}/reextract")
+def preview_paper_reextract(paper_id: int, service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    return _reextract_original(service, paper_id)
+
+
+@router.put("/papers/{paper_id}/reextract")
+def apply_paper_reextract(paper_id: int, body: PaperReextractChange,
+                          service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    return _reextract_original(service, paper_id, body)
+
+
+@router.post("/papers/{paper_id}/reread")
+def reread_paper_material(paper_id: int, page: int = Query(0, ge=0), question: int = Query(0, ge=0),
+                          image: int = Query(-1, ge=-1),
+                          service: QuestionBankWriteService = Depends(get_question_bank_write_service),
+                          reader: QuestionBankReadService = Depends(get_question_bank_read_service)):
+    from question_bank.services.paper_proof import reread_material
+    try:
+        return reread_material(service, reader, paper_id, page=page, question=question, image=image)
+    except LookupError:
+        raise HTTPException(404, "找不到本卷的对应资料") from None
+    except (OSError, RuntimeError, ValueError, ControlledFileExpired, ControlledFileForbidden, ControlledFileTypeError):
+        raise HTTPException(422, "本机识别未完成，原题已保留") from None
+
+
+@router.put("/papers/{paper_id}/proof")
+def correct_paper(paper_id: int, body: PaperProofChange,
+                  service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    from question_bank.services.paper_proof import StaleProof, save_proof
+    try:
+        return save_proof(service, paper_id, body)
+    except StaleProof:
+        raise HTTPException(409, "试卷已更新，请重新打开") from None
+    except LookupError:
+        raise HTTPException(404, "试卷不在目录中") from None
+    except ValueError:
+        raise HTTPException(422, "请检查题号、题干以及配图") from None
+    except (OSError, SQLiteError):
+        raise HTTPException(503, "校对保存异常，请重新打开核实") from None
+
+
+@router.get("/papers/{paper_id}/original")
+def paper_original(paper_id: int, page: int = Query(0, ge=0),
+                   service: QuestionBankWriteService = Depends(get_question_bank_write_service)):
+    from question_bank.services.paper_proof import original
+    try:
+        value = original(service, paper_id, page)
+    except (LookupError, OSError, ValueError, RuntimeError):
+        raise HTTPException(404, "原卷暂时无法预览") from None
+    if page:
+        return Response(value, media_type="image/png", headers=NO_STORE_HEADERS)
+    return value
 
 
 @router.post(

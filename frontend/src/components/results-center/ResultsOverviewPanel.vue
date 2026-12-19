@@ -846,7 +846,7 @@ const ratesExpanded = ref(true)
         <table class="app-table overview__table">
           <thead>
             <tr>
-              <th scope="col">班级</th>
+              <th scope="col" class="app-choice-heading">班级</th>
               <th scope="col" class="is-num">参考</th>
               <th scope="col" class="is-num">缺考</th>
               <th scope="col" class="is-num">平均</th>
@@ -861,6 +861,7 @@ const ratesExpanded = ref(true)
             <tr
               v-for="({ row, averageDelta, passDelta, excellentDelta }) in tableRows"
               :key="row.key ?? '__all__'"
+              class="app-choice-mark"
               :class="{ 'is-active': isActiveRow(row), 'is-total': row.key === null }"
             >
               <th scope="row">
@@ -904,6 +905,7 @@ const ratesExpanded = ref(true)
                     v-for="band in visibleBands(row)"
                     :key="band.id"
                     :data-band="band.id"
+                    :class="{ 'is-compact': band.rate < 0.125 }"
                     :style="{ width: `${band.rate * 100}%` }"
                     :title="`${band.label} ${formatRate(band.rate)} · ${band.count} 人`"
                   >{{ band.rate >= 0.08 ? formatRate(band.rate) : '' }}</i>

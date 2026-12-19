@@ -316,7 +316,7 @@ def _iter_strings(value: Any) -> Iterator[str]:
 
 
 class ApiE2EHarness:
-    TERMINAL = {"succeeded", "failed", "cancelled"}
+    TERMINAL = frozenset({"succeeded", "failed", "cancelled"})
 
     def __init__(
         self,
@@ -689,6 +689,7 @@ def build_paths(tmp_path: Path, *, prepared: bool = False) -> E2EPaths:
 
 
 def build_job_manager(paths: E2EPaths, *, controls: E2EControls) -> JobManager:
+    from tests.api_e2e.math_model import MathModel
     manager = JobManager(JobStore(paths.db_path), max_workers=1)
     try:
         register_default_job_handlers(
@@ -704,6 +705,7 @@ def build_job_manager(paths: E2EPaths, *, controls: E2EControls) -> JobManager:
             scan_runner=make_scan_runner(controls),
             config_generation_runner=run_config_generation_job,
             llm_client_factory=lambda: FakeLLM(controls),
+            generation_model=MathModel(),
         )
     except Exception:
         manager.shutdown()
@@ -718,6 +720,9 @@ def install_dependency_overrides(
     manager: JobManager,
     paths: E2EPaths,
 ) -> None:
+    # The lifespan must attach committed task notifications to the same
+    # isolated manager that handles API writes, including during preparation.
+    app.state.job_manager = manager
     job_files = JobFileService(
         paths.reports_dir,
         assembly_outputs_dir=paths.data_root / "question_bank" / "assembly_exports",
@@ -745,9 +750,11 @@ def install_dependency_overrides(
 def _seed_import_diagnosis(sid: int) -> list[str]:
     import base64
     import os
+
     from PIL import Image
-    from backend.score_import.cards import attach_cards
+
     from backend.repositories.grading_database import open_grading_repositories
+    from backend.score_import.cards import attach_cards
     from backend.score_import.diagnosis import diagnosis_source_revision, load_exam
     from backend.score_import.diagnosis_repository import (
         ImportDiagnosisRepository,
@@ -781,7 +788,7 @@ def _seed_import_diagnosis(sid: int) -> list[str]:
         page["id"],
         page["revision"],
         student,
-        [dict(question_id="Q1", x=0, y=0, w=200, h=200)],
+        [{"question_id": "Q1", "x": 0, "y": 0, "w": 200, "h": 200}],
     )
     criteria = {
         "evidence": {
@@ -814,33 +821,33 @@ def _seed_import_diagnosis(sid: int) -> list[str]:
     source_revision = diagnosis_source_revision(
         [source], question, answers["Q1"], criteria
     )
-    task = dict(
-        session_id=sid,
-        student_id=student,
-        question_id="Q1",
-        question_type=question["question_type"],
-        source_revision=source_revision,
-        sources=[source],
-        criteria=criteria,
-        expected_revision=None,
-    )
+    task = {
+        "session_id": sid,
+        "student_id": student,
+        "question_id": "Q1",
+        "question_type": question["question_type"],
+        "source_revision": source_revision,
+        "sources": [source],
+        "criteria": criteria,
+        "expected_revision": None,
+    }
     revision, _ = repo.claim(task, 9999)
     request_id = diagnosis_request_id(sid, student, "Q1", source_revision, 9999)
-    body = dict(
-        answer_state="uncertain",
-        recognized_answer="TEST ambiguous writing",
-        points=[
-            dict(
-                evidence_point_id="P1",
-                state="uncertain",
-                error_kind="none",
-                depends_on=[],
-                evidence="",
-                page=1,
-                bbox=[10, 10, 80, 80],
-            )
+    body = {
+        "answer_state": "uncertain",
+        "recognized_answer": "TEST ambiguous writing",
+        "points": [
+            {
+                "evidence_point_id": "P1",
+                "state": "uncertain",
+                "error_kind": "none",
+                "depends_on": [],
+                "evidence": "",
+                "page": 1,
+                "bbox": [10, 10, 80, 80],
+            }
         ],
-    )
+    }
     save_diagnosis_response(
         diagnosis_response_path(root, sid, request_id),
         request_id,
@@ -893,7 +900,11 @@ def _seed_classroom_round_two(session_id: int) -> None:
 
     from backend.review_lessons.errors import _card
     from backend.review_lessons.plan import default_plan
-    from backend.review_lessons.store import LessonStore, new_source_id, write_json_atomic
+    from backend.review_lessons.store import (
+        LessonStore,
+        new_source_id,
+        write_json_atomic,
+    )
 
     paths = build_paths(Path(os.environ["AI_GRADING_WORKTREE_DATA_DIR"]).resolve(), prepared=True)
     if not os.environ.get("AI_GRADING_REVIEW_ARTIFACTS") or not paths.scan_pdf.is_file():
@@ -904,7 +915,7 @@ def _seed_classroom_round_two(session_id: int) -> None:
     contents = {cid: store.draft_content(draft, cid) for cid in deck["card_order"]}
     member = next(int(sid) for sid, student in deck["classroom"]["roster"].items()
                   if student["name"] == "Synthetic Student B")
-    theme = dict(key="test-condition", kind="cause", title="忽略已知条件", student_ids=[member])
+    theme = {"key": "test-condition", "kind": "cause", "title": "忽略已知条件", "student_ids": [member]}
     proof = deck["cards"]["Q1"]
     first = proof["items"][0]
     first["label"] = first["parts"][0]["label"] = "1（1）"
@@ -927,13 +938,13 @@ def _seed_classroom_round_two(session_id: int) -> None:
     objective = choice["items"][0]
     objective.update(kind="choice", answer_html="C", topics=[theme], distribution={
         "correct": 1, "total": 2, "answer_html": "C",
-        "groups": [dict(answer="A", answer_html="A", count=1, blank=False, matches_answer=False,
-                        note=dict(category="审题", pattern="把充分条件当成必要条件", explanation="把推理方向倒置"))],
+        "groups": [{"answer": "A", "answer_html": "A", "count": 1, "blank": False, "matches_answer": False,
+                        "note": {"category": "审题", "pattern": "把充分条件当成必要条件", "explanation": "把推理方向倒置"}}],
     })
     steps = objective["parts"][0]["steps"]
     if not steps:
-        steps.append(dict(id="syn-choice", part_no=1, prompt_html="", hint_html="", task_html="",
-                          title="", counts=None, keys=[], errors=[], evidence_point_ids=[]))
+        steps.append({"id": "syn-choice", "part_no": 1, "prompt_html": "", "hint_html": "", "task_html": "",
+                          "title": "", "counts": None, "keys": [], "errors": [], "evidence_point_ids": []})
     steps[0]["results_html"] = ["由已知条件逐项验证"]
 
     with Image.new("RGB", (960, 1440), "white") as image:
@@ -949,6 +960,34 @@ def _seed_classroom_round_two(session_id: int) -> None:
         for item in card["items"]:
             for part in item["parts"]:
                 part["included"] = card["arranged"]
+    # Mirror the synthetic evidence in the same frozen projection used by both V4 outputs.
+    stage = deck["stage"]
+    by_id = {q["id"]: q for q in stage["questions"]}
+    q1 = by_id["Q1"]
+    q1["stem"] = '<p>合成大屏题干</p><img data-lesson-asset="image-000000000000000000000001" alt="图">'
+    stage["images"]["image-000000000000000000000001"] = contents["Q1"]["assets"]["test-figure"]
+    q1["steps"][0]["goal"] = "第一问独立推导"
+    q1["answer"] = first["answer_html"]
+    q2 = deepcopy(q1)
+    q2.update(id="Q1(P2)", label="第 1（2）题", answer=second["answer_html"])
+    q2["steps"][0]["goal"] = "第二问独立推导"
+    stage["questions"].insert(1, q2)
+    stage["pools"][q2["id"]] = []
+    second["studio"]["samples"] = []
+    audience = stage["audience"]
+    index = next(i for i, name in enumerate(audience["roster"]) if name.endswith("Synthetic Student B"))
+    group = len(stage["groups"])
+    stage["groups"].extend([{"count": 1, "people": [index]}, {"count": 1, "people": [1-index]}])
+    q6 = by_id["Q6"]
+    row = {"group": group, "text": "A", "reason": "把推理方向倒置"}
+    q6.update(segment="choice", objective=True, answer="C", bars=[row], answers=[row], steps=[],
+              correct=group+1, lost=group, other=None, compact=[], stem="合成判断题")
+    objective["studio"].update(segment="choice", chart=True, steps=False, samples=[])
+    stage["pools"]["Q6"] = []
+    audience["losses"]["Q6"] = {index: {"score": 0, "max": 16, "partial": False, "blank": False, "tag": "方法问题"}}
+    audience["topicCases"] = [{index: ["Q1", "Q6"]}]
+    stage["topics"] = [{"title": theme["title"], "axis": "kind", "lost": group, "repeat": group,
+                        "again": None, "cells": [{"q": "Q1"}, {"q": "Q6"}]}]
     plan = default_plan(deck)
     plan["view"] = "themes"
     plan["settings"]["praise_names"] = True
@@ -965,8 +1004,9 @@ def serve_browser_review() -> None:
     import os
     from unittest.mock import patch
 
-    import path_manager
     import uvicorn
+
+    import path_manager
     from backend.llm.diagnostics import JsonlDiagnosticJournal
     from tests.question_bank_support import _seed_question_bank, _seed_skill_browsing
 
@@ -1008,6 +1048,15 @@ def serve_browser_review() -> None:
 
         _seed_question_bank(paths)
         _seed_skill_browsing(paths)
+        from question_bank.generation.board import Board
+        Board(paths.qb_db_path, paths.data_root).source(3, 100, 105, [
+            dict(id="synthetic-completing", part="配方", count=12, label="配方时漏减补入的常数",
+                 target_step="第 1 步 · 将一般式化为顶点式", correct_requirement="补入完全平方项时减去相同的常数，保证等式恒成立"),
+            dict(id="synthetic-sign", part="读顶点", count=7, label="顶点横坐标符号判断错误",
+                 target_step="第 2 步 · 确定顶点横坐标", correct_requirement="令括号内的一次式为零，再求出横坐标"),
+            dict(id="synthetic-min", part="求最值", count=4, label="未写出取得最小值时的自变量",
+                 target_step="第 3 步 · 表述最值结论", correct_requirement="同时写出最小值和取到最小值时的自变量"),
+        ])
         db.students.upsert_students([
             StudentRecord("SYN-001", "Synthetic Student A", "Synthetic Class"),
             StudentRecord("SYN-002", "Synthetic Student B", "Synthetic Class"),
@@ -1032,7 +1081,6 @@ def serve_browser_review() -> None:
             ),
         ):
             if args.prepared:
-                app.state.job_manager = manager
                 uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
                 return
             with TestClient(app) as client:
@@ -1095,7 +1143,6 @@ def _serve_seeded_browser(
             gate.set()
         return {"released": True}
 
-    app.state.job_manager = harness.manager
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 

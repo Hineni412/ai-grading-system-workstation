@@ -16,7 +16,7 @@
 :where(.score-review) .check-main .check-item span{grid-column:2/-1;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
 :where(.score-review) .check-main .check-item svg{color:var(--forest)}
 :where(.score-review) .check-main .check-item:hover{background:var(--yz-compare-nav)}
-:where(.score-review) .check-main .check-item[aria-current=true]{border-color:var(--yz-compare-edge);background:var(--yz-score-choice);color:var(--yz-compare-current)}
+:where(.score-review) .check-main .check-item[aria-current=true]{color:var(--yz-compare-current)}
 :where(.score-review) .document-diff{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;min-height:0;min-width:0}
 :where(.score-review) .request-line{padding:16px 21px}
 :where(.score-review) .request-line strong{font-size:17px;font-weight:650}

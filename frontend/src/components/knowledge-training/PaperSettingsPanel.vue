@@ -28,7 +28,7 @@ const maxUnmeasuredQuestions = defineModel<number | null>('maxUnmeasuredQuestion
 const lossStepMatching = defineModel<LossStepMatching>('lossStepMatching', { required: true })
 const wrongBookSessionIds = defineModel<number[] | null>('wrongBookSessionIds', { default: null })
 const wrongBookJobId = defineModel<number | null>('wrongBookJobId', { default: null })
-const wrongBookFormat = defineModel<'pdf' | 'docx'>('wrongBookFormat', { default: 'pdf' })
+const wrongBookFormat = defineModel<'pdf' | 'docx'>('wrongBookFormat', { default: 'docx' })
 const includeSourceLabel = defineModel<boolean>('includeSourceLabel', { default: true })
 const includeAnswerSpace = defineModel<boolean>('includeAnswerSpace', { default: true })
 const filterCurrentNeeds = defineModel<boolean>('filterCurrentNeeds', { default: true })
@@ -151,7 +151,7 @@ function optionalQuestionLimit(event: Event): number | null {
               <button type="button" :aria-pressed="paperMode === 'shared'" @click="paperMode = 'shared'">多人同卷</button>
             </div>
           </div>
-          <p v-if="paperMode === 'shared'" class="paper-note">同卷优先照顾成员各自的失分题型。手动选题可前往<RouterLink to="/question-assembly">班级组卷</RouterLink>。</p>
+          <p v-if="paperMode === 'shared'" class="paper-note">同卷优先照顾成员各自的失分题型。手动选题可前往<RouterLink to="/question-assembly?mode=assistant">班级组卷</RouterLink>。</p>
 
           <template v-if="purpose === 'handout' && paperMode === 'individual'">
             <div class="paper-choice paper-loss-step-choice">

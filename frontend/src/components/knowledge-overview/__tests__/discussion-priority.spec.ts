@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createApp, h, nextTick } from 'vue'
 import { decodeStepTrace } from '../../../api/step-diagnosis'
 import StepTraceGraph from '../StepTraceGraph.vue'
-import { seventhBadge, traceLanes } from '../step-trace'
+import { seventhBadge, traceBranches, typeBranches } from '../step-trace'
 import { draftLimit, draftSummary, fitBreakdown, peerPriority, targetCounts } from '../../question-assembly/assembly-coverage'
 import type { StandingTier, TrainingOverviewNode, TrainingOverviewStudent } from '../../../api/training'
 import {
@@ -132,23 +132,38 @@ describe('优先讲评', () => {
       paths: { sk_e: Object.fromEntries(keys.map((key, i) => [key,
         { tone: ['hot', 'check', 'ok', 'warn', 'hot'][i], shared: 0 }])) },
     })!
+    // 同一学生其他题的失分、无观测先修和已完成节点均不能推断为本题的根因。
+    expect(traceBranches(trace, 'sk_e')).toEqual([])
+    expect(seventhBadge(trace, 'sk_e')).toBeUndefined()
+    const source = { student_id: '1', session_id: 2, question_id: 'Q1', key: 'sk_a',
+      mechanism: '符号与变向失误', repeated: true }
+    trace.nodes.sk_e!.causes = [source, { ...source, question_id: 'Q2' }, { ...source, key: 'sk_b' },
+      { ...source, student_id: '2', key: 'sk_e', repeated: false }]
+    expect(traceBranches(trace, 'sk_e').map(b => [b.id, b.count, b.foundation]))
+      .toEqual([['sk_a', 1, true], ['sk_e', 1, false]])
+    expect(traceBranches(trace, 'sk_e', true)[0]?.count).toBe(2)
+    expect(traceBranches(trace, 'sk_e', true)[0]?.mechanism).toBe('符号与变向失误')
+    trace.nodes.sk_e!.causes[0]!.pattern = '移项未变号'
+    expect(traceBranches(trace, 'sk_e', true)[0]?.mechanism).toBe('符号与变向失误')
+    delete trace.nodes.sk_e!.causes[0]!.pattern
     expect(seventhBadge(trace, 'sk_e')?.tone).toBe('hot')
-    trace.paths.sk_a = { sk_a: { tone: 'warn', shared: 1 } }
-    trace.paths.sk_b = { ...trace.paths.sk_a, sk_b: { tone: 'warn', shared: 1 } }
-    expect(traceLanes(trace, 'sk_a', false).map(l => l.title)).toEqual(['当前卡点'])
-    expect(traceLanes(trace, 'sk_b', false).map(l => l.title)).toEqual(['七上', '当前卡点'])
-    expect(traceLanes(trace, 'sk_e', false).map(l => l.title)).toEqual(['七上', '七下', '八年级', '本册前置', '当前卡点'])
+    expect(typeBranches({ trace, chains: {}, types: {}, student_stuck_counts: {}, step_mastery: {
+      '1': [{ key: 'sk_e', name: '配方', chapter: '合成章节', volume: 5, status: 'single',
+        activities: 1, failed: 1, losses: 1, events: [{ session_id: 2, question_id: 'Q1', lost: true,
+          type_keys: ['target'], pages: [], occurred_at: '' }] }],
+    } }, 'target')).toMatchObject([{ id: 'sk_a', count: 1, prior: '1' }])
     const host = document.createElement('div')
     const app = createApp({ render: () => h(StepTraceGraph, { trace, root: 'sk_e', selected: 'sk_e' }) })
     app.mount(host)
     try {
       await nextTick()
-      expect(host.querySelectorAll('.trace-wires path')).toHaveLength(4)
+      expect(host.querySelectorAll('[data-node]')).toHaveLength(3)
       host.querySelectorAll<HTMLButtonElement>('.trace-switch button')[1]!.click()
       await nextTick()
       await nextTick()
-      expect(host.querySelector('.trace-card.trace-check')).toBeNull()
-      expect(host.querySelectorAll('.trace-wires path')).toHaveLength(2)
+      expect(host.textContent).not.toContain('待排查')
+      expect(host.querySelectorAll('[data-node]')).toHaveLength(2)
+      expect(host.textContent).toContain('符号与变向失误')
     } finally {
       app.unmount()
     }

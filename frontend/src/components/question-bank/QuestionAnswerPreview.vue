@@ -23,6 +23,7 @@ interface PreviewContent {
 const props = withDefaults(defineProps<{
   title: string
   label?: string
+  caption?: string
   stemLabel?: string
   size?: 'default' | 'small' | 'compact'
   question?: PreviewQuestion | null
@@ -98,6 +99,8 @@ defineExpose({ show })
 <template>
   <AppIconButton
     ref="trigger"
+    :caption="caption"
+    :variant="caption ? 'secondary' : 'ghost'"
     :label="label === '答案与解析' ? '查看答案与解析' : label"
     :icon="BookOpen"
     :size="size"

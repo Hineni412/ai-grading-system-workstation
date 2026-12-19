@@ -92,6 +92,18 @@ def classify_intake_result(result: Mapping[str, Any] | None) -> dict[str, Any]:
     incomplete = max(0, int(payload.get("analysis_incomplete_count") or 0))
     field_failures = [item for item in payload.get('failures') or []
                       if isinstance(item, Mapping) and item.get('reason_code') == 'required_analysis_incomplete']
+    # Old saved receipts counted optional links as failed questions. Reclassify
+    # only when the receipt also proves the entire mathematical import succeeded.
+    optional = {'types', 'skills', 'knowledge_points', 'attributes', 'question_type_labels'}
+    if (field_failures and len(field_failures) == len(payload['failures'])
+            and all(row.get('missing_required_fields') and set(row['missing_required_fields']) <= optional
+                    for row in field_failures)
+            and not unresolved_ids and not incomplete and imported > 0
+            and imported >= int(payload.get('requested_count') or 0)
+            and criteria >= imported and int(payload.get('evidence_count') or 0) >= imported
+            and not payload.get('failure_code') and outcome in {'partial', 'complete'}
+            and set(failed_ids) <= {str(row.get('question_id')) for row in field_failures}):
+        failed_ids, field_failures, outcome = [], [], 'complete'
     retryable = bool(payload.get("retryable", True))
     if outcome == "complete" and not failed_ids and incomplete == 0 and not field_failures:
         category = "complete"
@@ -105,9 +117,7 @@ def classify_intake_result(result: Mapping[str, Any] | None) -> dict[str, Any]:
     elif field_failures:
         category = 'required_analysis_incomplete'
         state = 'partial'
-        fields = {'tags': '标签与难度', 'evidence': '判定点', 'criteria': '训练判定',
-                  'types': '主题型或无匹配理由', 'knowledge_points': '细项知识点',
-                  'skills': '关键步骤关联或无匹配理由'}
+        fields = {'tags': '标签与难度', 'evidence': '判定点', 'criteria': '训练判定', 'source': '题目资料'}
         problems = []
         for item in field_failures:
             number = str(item.get('source_question_ref') or item.get('question_id')).removeprefix('Q')

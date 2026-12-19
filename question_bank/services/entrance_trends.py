@@ -65,7 +65,7 @@ def _catalog() -> list[dict[str, Any]]:
 def prepare_report(service, *, model: str, configured: bool) -> dict[str, Any]:
     """Explicit preparation only. Ordinary page reads never load these question bodies."""
     if not configured:
-        raise TrendInvalid("请先在设置中配置可用的内容生成模型")
+        raise TrendInvalid("请先在设置中配置可用的通用模型")
     revision = source_revision(service.db_path)
     catalog = _catalog()
     profile = service.entrance_profile(catalog[-1]["id"])

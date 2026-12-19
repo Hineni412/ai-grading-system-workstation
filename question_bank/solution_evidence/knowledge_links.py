@@ -35,6 +35,23 @@ _RELEASE_REASON_PREFIX = "current_release:"
 _PARENT_TARGETS: ContextVar[tuple | None] = ContextVar('knowledge_parent_write_batch', default=None)
 
 
+def merge_intake_links(existing, additions):
+    """Merge once per term, preserving relative direct weights across replays."""
+    merged = {link.stable_key: {'term_id': link.term_id, 'stable_key': link.stable_key,
+                               'role': link.role, 'weight': link.weight}
+              for link in existing if link.resolution_status == 'resolved'}
+    for link in additions:
+        key = link['stable_key']
+        if key not in merged or (link['role'] == 'direct' and merged[key]['role'] != 'direct'):
+            merged[key] = dict(link)
+    direct = [link for link in merged.values() if link['role'] == 'direct']
+    total = sum(link.get('weight', 1.) for link in direct)
+    if total:
+        for link in direct:
+            link['weight'] = link.get('weight', 1.) / total
+    return list(merged.values())
+
+
 def constrain_skill_links(links: Sequence[Mapping[str, Any]], *, objective: bool) -> list:
     """One key-step policy for imported evidence and model link results."""
     result, direct_seen = [], False

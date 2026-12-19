@@ -131,7 +131,7 @@ watchPostEffect(() => {
           <button type="button" :aria-pressed="structure" @click="structure=true">难度结构</button>
         </div>
       </div>
-      <div :class="['ce-focus-cols','ce-labels',{mixed:structure}]">
+      <div :class="['ce-focus-cols','ce-labels','app-choice-heading',{mixed:structure}]">
         <span>小节</span>
         <span v-if="structure" class="ce-legend"><span v-for="t in tiers" :key="t"><i :class="t" />{{ tierNames[t] }}</span></span>
         <span v-else class="ce-legend">出卷率<span v-for="stage in stages" :key="stage"><i :class="stage" />{{ stageNames[stage] }}</span></span>
@@ -139,7 +139,7 @@ watchPostEffect(() => {
       </div>
       <div ref="sectionList" class="ce-focus-rows">
         <template v-for="s in sections" :key="s.id">
-          <button v-if="!structure" class="ce-focus-cols ce-row" :class="{selected:s.id===section?.id}"
+          <button v-if="!structure" class="ce-focus-cols ce-row app-choice-mark" :class="{selected:s.id===section?.id}"
             type="button" :aria-pressed="s.id===section?.id" :title="coverageHint(s)" @click="emit('select',s)">
             <span class="ce-select"><b>{{ sectionNumber(s) }}</b>{{ sectionName(s) }}</span>
             <span class="ce-bars">
@@ -150,7 +150,7 @@ watchPostEffect(() => {
             </span>
             <span :class="['ce-delta',{up:(difference(s) ?? 0)>0,down:(difference(s) ?? 0)<0}]">{{ signed(difference(s)) }}</span>
           </button>
-          <div v-else class="ce-focus-cols ce-row mixed" :class="{selected:s.id===section?.id}">
+          <div v-else class="ce-focus-cols ce-row mixed app-choice-mark" :class="{selected:s.id===section?.id}">
             <button class="ce-select" type="button" :aria-pressed="s.id===section?.id" :title="coverageHint(s)" @click="emit('select',s)">
               <b>{{ sectionNumber(s) }}</b>{{ sectionName(s) }}
             </button>
@@ -184,14 +184,14 @@ watchPostEffect(() => {
         <h2><Target :size="18" />{{ title }}<small>{{ shown.length }} 类</small></h2>
         <slot />
       </div>
-      <div class="ce-rank ce-labels">
+      <div class="ce-rank ce-labels app-choice-heading">
         <span>小节 · {{ target }}</span><span>主考题</span>
         <button type="button" :aria-pressed="!byWeak || !hasEvidence" @click="order(false)">卷组<component :is="hasEvidence && byWeak ? ChevronsUpDown : ArrowDown" :size="13" /></button>
         <button v-if="hasEvidence" type="button" :aria-pressed="byWeak" @click="order(true)">明显薄弱占比<component :is="byWeak ? ArrowDown : ChevronsUpDown" :size="13" /></button>
         <span v-else>期中 / 期末题数</span>
       </div>
       <div v-if="shown.length" ref="list" class="ce-ranks">
-        <div v-for="z in shown" :key="z.key" class="ce-rank ce-row"
+        <div v-for="z in shown" :key="z.key" class="ce-rank ce-row app-choice-mark"
           :class="{selected:z.row.key===skill?.key && z.sections.includes(section!), flagged:z.flagged}"
           :title="examTargetName(z.row) + (z.sections.length>1?' · 跨节去重，定位到覆盖卷组最多的小节':'')">
           <button type="button" class="ce-select" @click="emit('select',z.section,z.row)">

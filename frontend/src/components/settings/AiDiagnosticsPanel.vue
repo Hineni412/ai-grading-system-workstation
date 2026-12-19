@@ -23,6 +23,7 @@ const kindLabels = new Map(Object.entries({
   grading: '批改与训练判定',
   tagging: '题库资料与评分标准',
   config_generation: '报告与补答案',
+  question_generation: '数学命题与独立验题',
   assembly: 'AI 组卷（旧记录）',
   workspace: '班主任工作台（旧记录）',
 }))
@@ -99,7 +100,7 @@ function formatDiagnosticTime(value: string): string {
 }
 
 const kinds = computed(() => {
-  const values = new Set(['recognition', 'grading', 'tagging', 'config_generation', ...items.value.map(r => r.request_kind)])
+  const values = new Set(['recognition', 'grading', 'tagging', 'config_generation', 'question_generation', ...items.value.map(r => r.request_kind)])
   return [{ value: 'all', label: '全部用途' }, ...Array.from(values, value => ({ value, label: kindLabel(value) }))]
 })
 const matches = computed(() => {
@@ -295,7 +296,7 @@ onBeforeUnmount(() => {
             <AppButton v-else-if="previousFilters" size="small" variant="ghost" @keydown.stop @click="restoreFilters">恢复筛选</AppButton>
             <span v-else>耗时</span>
           </div>
-          <button v-for="item in group.entries" :key="item.call_id" type="button" class="call-row"
+          <button v-for="item in group.entries" :key="item.call_id" type="button" class="call-row app-choice-mark"
             :title="item.model + ' · 返回 ' + item.response_chars + ' 字符'" :aria-current="selectedId === item.call_id"
             :tabindex="selectedId === item.call_id ? 0 : -1" @click="choose(item.call_id)">
             <span class="call-row-main">

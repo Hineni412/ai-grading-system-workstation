@@ -27,7 +27,12 @@ from question_bank.parsers.type_detector import detect_question_type
 from .contracts import FormulaFallback, MathExpression, canonical_hash
 from .math_omml import build_math_expression
 
-_MATH_RUN = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$", re.DOTALL)
+# Word imports can store a system of equations without outer dollar signs.
+# Match complete delimited expressions first, so an embedded system stays intact.
+_MATH_RUN = re.compile(
+    r"\$\$(?P<display>.+?)\$\$|\$(?P<inline>.+?)\$|(?P<system>\\begin\{cases\}.*?\\end\{cases\})",
+    re.DOTALL,
+)
 _LEADING_QUESTION_NUMBER = re.compile(
     r"^\s*(?:第\s*)?\d{1,3}\s*(?:[.．、]|题)[ \t]*"
 )
@@ -371,8 +376,8 @@ class SharedWordQuestionRenderer:
             for match in _MATH_RUN.finditer(line):
                 if match.start() > cursor:
                     self._add_text_run(paragraph, line[cursor : match.start()])
-                raw_latex = match.group(1) if match.group(1) is not None else match.group(2)
-                display = match.group(1) is not None
+                raw_latex = match[match.lastgroup]
+                display = match.lastgroup == "display"
                 expression = self._expression_for(
                     expression_pool,
                     raw_latex,
@@ -430,7 +435,7 @@ class SharedWordQuestionRenderer:
         for match in _MATH_RUN.finditer(value):
             if match.start() > cursor:
                 self._add_text_run(paragraph, value[cursor : match.start()])
-            raw_latex = match.group(1) if match.group(1) is not None else match.group(2)
+            raw_latex = match[match.lastgroup]
             expression = self._expression_for(
                 pool,
                 raw_latex,

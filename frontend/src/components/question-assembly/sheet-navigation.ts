@@ -122,7 +122,7 @@ export function useSheetNavigation(root: Ref<HTMLElement | null>, sections: Ref<
     if (target) void jump(target.id, 'rail')
   }
   onMounted(() => {
-    parent = root.value?.closest<HTMLElement>('.assembly-paper__body, .assembly-basket__scroll') ?? null
+    parent = root.value?.closest<HTMLElement>('.assembly-basket__scroll') ?? null
     parent?.addEventListener('scroll', schedule, { passive: true })
     parent?.addEventListener('wheel', manualScroll, { passive: true })
     parent?.addEventListener('pointerdown', manualScroll)

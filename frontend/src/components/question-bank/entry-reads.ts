@@ -1,6 +1,5 @@
 import { entryRead } from '../../api/entry-read'
 import { questionBankApi, questionListPath, questionFacetPath, type QuestionBankFilters } from '../../api/question-bank'
-import { classificationApi } from '../../api/question-bank-classification'
 import { initialFilters } from './question-tag-filters'
 import { repairStepOrder, todoManualKinds } from './repair-workflow'
 
@@ -9,7 +8,6 @@ export const tagQuestions = entryRead((signal, filters: QuestionBankFilters) =>
 export const tagFacets = entryRead((signal, filters: QuestionBankFilters) =>
   questionBankApi.listFacets(filters, signal), questionFacetPath)
 export const catalogRead = entryRead(signal => questionBankApi.listPapers(signal, false, false))
-export const classificationRead = entryRead((signal, offset: number) => classificationApi.overview(signal, offset))
 export const summaryRead = entryRead(signal => questionBankApi.repairSummary(signal))
 export const repairRead = entryRead((signal, lane: string, page: number, step?: string) =>
   questionBankApi.repairPage(lane, page, signal, step))

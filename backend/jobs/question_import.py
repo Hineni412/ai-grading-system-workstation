@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import ExitStack
+import asyncio
+import tempfile
 from pathlib import Path
 
 from question_bank.database.schema import connect
@@ -22,6 +25,43 @@ from .execution_locks import keyed_execution_locks
 from .manager import JobContext
 
 ImportRunner = Callable[..., BatchImportResult]
+
+
+def _paired_material(paper, answer, root):
+    """Use the exam editor's paired parser without creating a grading session."""
+    from backend.config_workspace.sources import ConfigSourceService
+    from question_bank.importers.paper_roles import contains_solutions, document_role, matching_stem
+    if (paper.sha256 == answer.sha256
+            or matching_stem(paper.filename) != matching_stem(answer.filename)
+            or document_role(paper.source_path, Path(paper.filename).stem) != "paper"
+            or contains_solutions(paper.source_path)
+            or document_role(answer.source_path, Path(answer.filename).stem) != "answer"):
+        raise ValueError("invalid companion")
+
+    async def chunks():
+        for item in (paper, answer):
+            with item.source_path.open("rb") as stream:
+                while chunk := stream.read(1024 * 1024):
+                    yield chunk
+
+    source = asyncio.run(ConfigSourceService(root).stage_and_parse(
+        session_id=1, filename=paper.filename, chunks=chunks(),
+        answer_filename=answer.filename, answer_size=answer.size))
+    material = source.bank_source_material()
+    if (not material or len(material) != len(source.private_blocks)
+            or any(not entry.get("answer_blocks") for entry in material.values())
+            or any(block.get("material_issues") or block.get("pdf_layout_issues")
+                   or any("答案文件有题面未出现的题号" in reason for reason in block.get("parse_warnings", ()))
+                   for block in source.private_blocks)):
+        raise ValueError("incomplete companion")
+    if answer.suffix == ".docx":
+        # The Word blocks have already lost their source number. The exam
+        # preview may still carry it in answer_html. Keep decimal answers intact.
+        import re
+        for number, entry in material.items():
+            entry["answer_text"] = re.sub(
+                rf"^\s*{re.escape(number)}\s*[.。、．](?!\d)\s*", "", entry["answer_text"], count=1)
+    return material
 
 
 def run_question_import_job(
@@ -111,14 +151,15 @@ def _run_question_import_job_locked(
         importer_kwargs["document_pipeline"] = document_pipeline
     if source_answers:
         importer_kwargs["source_answers"] = source_answers
-    try:
-        result = importer(
+    def perform():
+        return importer(
             [
                 ScannedPaper(
                     source_file=str(resource.source_path),
                     file_type=resource.suffix.lstrip("."),
                     metadata=metadata,
                     title=Path(resource.filename).stem,
+                    as_paper=context.payload.get("as_paper") is True,
                 )
             ],
             Path(question_bank_db_path),
@@ -128,12 +169,33 @@ def _run_question_import_job_locked(
             confirmed_duplicates=confirmed_duplicates,
             **importer_kwargs,
         )
+    paired = False
+    companion = context.payload.get("answer_request_id")
+    try:
+        with ExitStack() as stack:
+            if companion and not source_answers:
+                context.report(0.18, "question_import", "正在与原卷逐题匹配配套答案。")
+                try:
+                    answer = write_service.load_import_resource(str(companion))
+                    root = stack.enter_context(tempfile.TemporaryDirectory(prefix="bank-pair-"))
+                    importer_kwargs["source_answers"] = _paired_material(resource, answer, Path(root))
+                    paired = True
+                except (OSError, ValueError, RuntimeError, QuestionImportUploadNotFound):
+                    # Ambiguous answers must not prevent intake of the paper itself.
+                    pass
+            result = perform()
+            if paired and all(x.status in {"failed", "no_questions"} for x in result.files):
+                importer_kwargs.pop("source_answers")
+                paired = False
+                result = perform()
     except Exception:
         raise RuntimeError("question import failed") from None
     context.raise_if_cancelled()
 
     context.report(0.9, "question_import", "正在登记导入结果。")
     files = [_finish_file(item, resource, write_service) for item in result.files]
+    if companion and files:
+        files[0]["companion"] = "matched" if paired else "unmatched"
     trash_collisions = [item for item in result.files if item.status == "duplicate_in_trash"]
     imported_paper_ids = sorted({
         int(item.paper_id) for item in result.files
@@ -155,9 +217,10 @@ def _run_question_import_job_locked(
         single_status = files[0]["status"]
         detail = {
             "duplicate": "已匹配题库中的试卷，跳过重复导入。",
-            "needs_review": "题目记录已导入，仍有资料待核对。",
+            "needs_review": "试卷已入库，可随时对照原卷。",
             "needs_ocr": "试卷尚未入库，需先进行文字识别。",
             "no_questions": "未从文件中提取到题目。",
+            "auxiliary": "已识别为辅助材料，未生成试题。",
         }.get(single_status, detail)
     context.report(1.0, "question_import", detail)
     public_result: dict[str, object] = {
@@ -219,7 +282,7 @@ def _finish_file(
     resource: QuestionImportResource,
     write_service: QuestionBankWriteService,
 ) -> dict[str, object]:
-    if item.completed:
+    if item.completed and item.status != "auxiliary":
         write_service.release_import_upload(resource, archived_source=item.source_file)
     return {
         "filename": resource.filename,

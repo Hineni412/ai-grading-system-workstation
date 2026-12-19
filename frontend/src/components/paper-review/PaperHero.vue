@@ -77,7 +77,7 @@ async function closeDim() {
             <line v-for="edge in radarEdges" :key="edge.key" :x1="edge.from.x" :y1="edge.from.y" :x2="edge.to.x" :y2="edge.to.y" stroke="var(--color-accent)" stroke-width="1.6" />
           </g>
           <g v-for="axis in axes" :key="axis.dimension.key" class="pr-axis" :class="{ on: openKey === axis.dimension.key }" tabindex="0" role="button" :aria-label="`${axis.dimension.name}：${statusStyles[axis.dimension.status].label}，查看详情`" :aria-expanded="openKey === axis.dimension.key" @click="toggle(axis.dimension.key, $event)" @keydown.enter.prevent="toggle(axis.dimension.key, $event)" @keydown.space.prevent="toggle(axis.dimension.key, $event)">
-            <circle v-if="axis.point" :cx="axis.point.x" :cy="axis.point.y" r="4" :fill="axis.dimension.status === 'ok' ? 'var(--color-success)' : 'var(--color-warning)'" stroke="var(--color-bg-surface)" stroke-width="1.5" />
+            <circle v-if="axis.point" :cx="axis.point.x" :cy="axis.point.y" r="4" :fill="axis.dimension.status === 'ok' ? 'var(--color-success)' : 'var(--color-warning-mark)'" stroke="var(--color-bg-surface)" stroke-width="1.5" />
             <text :x="axis.label.x" :y="axis.label.y + axis.labelDy" :text-anchor="axis.anchor" class="pr-axis-name">{{ axis.dimension.name }}</text>
             <text :x="axis.label.x" :y="axis.label.y + axis.labelDy + 17" :text-anchor="axis.anchor" class="pr-axis-status" :class="statusStyles[axis.dimension.status].chip">{{ statusStyles[axis.dimension.status].label }}</text>
           </g>

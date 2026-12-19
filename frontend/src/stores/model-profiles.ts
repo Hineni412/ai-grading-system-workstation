@@ -75,9 +75,10 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
   const operationState = ref<ModelProfilesOperationState>('idle')
   const errorMessage = ref('')
   const noticeMessage = ref('')
+  const mathGenerationEnabled = ref(false)
   const taskBindings = ref<ModelTaskBindings>({
-    content_generation: { profile_name: null, model: '', reasoning_effort: null },
-    grading: { profile_name: null, model: '', reasoning_effort: null },
+    question_generation: { profile_name: null, model: '', reasoning_effort: null },
+    general: { profile_name: null, model: '', reasoning_effort: null },
   })
   const providerPresets = ref<Record<string, ProviderPreset>>({})
 
@@ -98,6 +99,7 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
   ): void {
     profiles.value = state.profiles.map((profile) => ({ ...profile }))
     activeProfileName.value = state.active_profile_name
+    mathGenerationEnabled.value = state.math_generation_enabled
     taskBindings.value = copyModelTaskBindings(state.task_bindings)
     providerPresets.value = state.provider_presets
     const candidate = preferredSelection === undefined
@@ -238,7 +240,7 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
     noticeMessage.value = ''
     try {
       applyState(await api.saveTaskBindings(copyModelTaskBindings(bindings)))
-      noticeMessage.value = '工作模型已保存；保存过程不会调用 AI。'
+      noticeMessage.value = '工作模型已保存。保存过程不会调用 AI。'
       return true
     } catch (error) {
       errorMessage.value = friendlyModelProfileError(error, 'save')
@@ -264,6 +266,7 @@ export const useModelProfilesStore = defineStore('model-profiles', () => {
     errorMessage,
     noticeMessage,
     taskBindings,
+    mathGenerationEnabled,
     providerPresets,
     load,
     selectProfile,

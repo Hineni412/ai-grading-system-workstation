@@ -947,7 +947,7 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
                     :key="question.question_id"
                     type="button"
                     role="option"
-                    class="class-analysis__list-row"
+                    class="class-analysis__list-row app-choice-mark"
                     :class="{ 'is-selected': question.question_id === selectedQuestionId }"
                     :aria-selected="question.question_id === selectedQuestionId"
                     :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
@@ -982,10 +982,10 @@ function rateTone(rate: number): 'low' | 'mid' | 'high' {
               </div>
               <div v-if="wholePaper" ref="paperList" class="diagnosis-table__scroll">
                 <table class="diagnosis-table" aria-label="整卷浏览">
-                  <thead><tr><th>题号</th><th>题型</th><th>得分率</th><th>0 分</th><th>未答</th><th>最常见错法或错答</th><th>作答</th></tr></thead>
+                  <thead><tr><th class="app-choice-heading">题号</th><th>题型</th><th>得分率</th><th>0 分</th><th>未答</th><th>最常见错法或错答</th><th>作答</th></tr></thead>
                   <tbody v-for="group in paperRows" :key="group.key">
                     <tr v-if="group.header"><th colspan="7" scope="rowgroup">{{ group.header }}</th></tr>
-                    <tr v-for="{ question, issue, zero, blank } in group.rows" :key="question.question_id"
+                    <tr class="app-choice-mark" v-for="{ question, issue, zero, blank } in group.rows" :key="question.question_id"
                       :data-question-id="question.question_id" :aria-current="question.question_id === selectedQuestionId"
                       :tabindex="question.question_id === selectedQuestionId ? 0 : -1"
                       @click="selectQuestion(question.question_id)" @keydown.enter.self="changeView(false, question.question_id)">

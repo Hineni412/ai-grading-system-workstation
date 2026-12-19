@@ -40,6 +40,41 @@ async function checkResultsGuidance() {
   expect(causeLocation({ theme: '机制甲' })).toEqual({ causeView: 'mechanisms', mechanism: '机制甲' })
   expect(causeLocation({ theme: '计算与化简|符号与变向失误' })).toEqual({ causeView: 'mechanisms', mechanism: '符号与变向失误' })
   expect(causeLocation({ causeView: 'steps', step: 'step-x', mechanism: '旧值' })).toEqual({ causeView: 'steps', step: 'step-x' })
+  expect(causeLocation({ causeView: 'steps', focus: 'step-x' })).toEqual({ causeView: 'steps', step: 'step-x' })
+  expect(causeLocation({ causeView: 'mechanisms', focus: '符号与变向失误' }))
+    .toEqual({ causeView: 'mechanisms', mechanism: '符号与变向失误' })
+  const { readable, compare, casesOf } = await import('../components/results-center/cause-workspace')
+  expect(readable('part-2-step-1 · sk_bnu24_math_g7_upper_5_2_202 · 移项未变号')).toBe('移项未变号')
+  const { includeCause } = await import('../components/results-center/cause-lesson')
+  const context = { session: 5, className: '模拟班', limit: 1, axis: 'skill' as const, key: 'step-x', revision: 'v1' }
+  const attempt = { exam: 5, q: 'Q1', state: 'independent', step: 'a', origins: [], points: [], kind: '符号与变向失误' } as unknown as Parameters<typeof includeCause>[2]
+  const hit = { ...attempt, uid: 1, skill: 'target', cause_key: 'move', case_id: 'same', repeated: true }
+  const past = { ...hit, exam: 3, skill: 'other', pattern: '移项未变号' }
+  expect(compare([hit, { ...past, exam: 4, cause_key: 'expand' }, past], 1, 5, true)).toEqual([hit, past])
+  const different = { ...past, kind: '公式/运算法则错用' }
+  expect(compare([hit, { ...past, exam: 4, cause_key: 'expand' }, different], 1, 5, true)).toEqual([hit, different])
+  const confirmed = { ...past, kind: '', action_confirmed: true }
+  const goalOnly = { ...past, exam: 4, kind: '', action_confirmed: false }
+  expect(compare([hit, goalOnly, confirmed], 1, 5, true)).toEqual([hit, confirmed])
+  expect(compare([hit, goalOnly], 1, 5, true)).toEqual([hit])
+  expect(casesOf([hit, { ...hit, q: 'Q2', pattern: '移项未变号' }])).toHaveLength(1)
+  const planItem = { teaching: { included: false, sampleIds: [], plugins: { paper: false } }, parts: { p: false }, samples: { wrong: [] }, added: [], text: '教师补充' }
+  const draft = { session_id: 5, class_name: '模拟班', revision: 6, plan: { cards: {
+    c: { arranged: false, tier: '不讲', items: { Q1: planItem } },
+  } } }
+  const item = { id: 'Q1', parts: [{ key: 'p', steps: [{ id: 'a' }] }],
+    studio: { samples: [{ id: '9:8' }] }, lesson_samples: { wrong: [{ key: '9:8' }] }, crop_pool: [{ key: '9:8' }] }
+  const state = { draft, deck: { cards: { c: { id: 'c', items: [item] } } } } as unknown as Parameters<typeof includeCause>[0]
+  const result = includeCause(state, context, attempt, '9:8')
+  expect(result.plan.cards.c).toMatchObject({ arranged: true, tier: '精讲', items: {
+    Q1: { text: '教师补充', parts: { p: true }, samples: { wrong: ['9:8'] },
+      teaching: { included: true, sampleIds: ['9:8'], plugins: { paper: true } } },
+  } })
+  expect(planItem.parts.p).toBe(false)
+  expect(planItem.teaching.sampleIds).toEqual([])
+  expect(() => includeCause(state, { ...context, className: '其他班' }, attempt)).toThrow()
+  const saved = { ...state, draft: { ...state.draft!, plan: result.plan } }
+  expect(includeCause(saved, context, attempt, '9:8').changed).toBe(false)
   expect(causeLocation({ causeView: 'cross' })).toEqual({ causeView: 'cross' })
   expect(causeLocation({})).toEqual({ causeView: 'steps', step: '' })
   expect(causeLocation({ causeView: 'cross', step: 'step-x' })).toEqual({ causeView: 'steps', step: 'step-x' })
@@ -534,6 +569,14 @@ describe('review scoring inspector', () => {
     expect(written.host.textContent).not.toContain('AI 步骤分与总分不一致')
     expect(scoreInput(written.host).value).toBe('3')
     written.app.unmount()
+
+    const slip = await mountInspector([{ ...item, review_item_id: 'batch:4:Q1', score_awarded: 4,
+      metadata: { step_assessments: [{ part_id: 'Q1', step_id: 'S1', score_awarded: 5 }],
+        presentation_deduction: 1, clerical_slip: true } }])
+    await vi.waitFor(() => expect(slip.host.textContent).toContain('局部笔误已扣 1 分'))
+    expect(slip.host.textContent).not.toContain('AI 步骤分与总分不一致')
+    expect(scoreInput(slip.host).value).toBe('4')
+    slip.app.unmount()
 
     const checked = await mountInspector([{ ...item, review_item_id: 'batch:3:Q1', score_awarded: 4,
       metadata: { step_assessments: [{ part_id: 'Q1', step_id: 'S1', score_awarded: 5 }],

@@ -452,7 +452,7 @@ onBeforeUnmount(() => { disposed = true; stopped.value = true })
             <TCheckbox v-if="pendingCount" class="import-cards-pending-filter" v-model="onlyPending">只看待处理（{{ pendingCount }}）</TCheckbox>
             <ul ref="cardList" v-content-change="pageIndex" class="import-cards-student-list" @keydown="navigateGroup">
               <li v-for="group in visibleGroups" :key="group.key">
-                <button type="button" :aria-pressed="activeKey === group.key" :tabindex="activeKey === group.key ? 0 : -1" @click="chooseStudent(group)">
+                <button class="app-choice-mark" type="button" :aria-pressed="activeKey === group.key" :tabindex="activeKey === group.key ? 0 : -1" @click="chooseStudent(group)">
                   <strong>{{ group.name }}<small v-if="group.className">{{ formatClassName(group.className) }}</small></strong>
                   <span v-if="!group.studentId">{{ group.pages[0]?.filename }}</span>
                   <span :class="{ 'is-pending': attention(group) }">{{ attention(group) || ((group.pages.some(p => p.card_side) ? '正反面已对应' : group.pages.length + ' 页已对应') + ' · ' + questionSets.get(group.key)?.size + ' 题') }}</span>

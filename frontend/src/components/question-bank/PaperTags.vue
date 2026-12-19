@@ -33,7 +33,7 @@ const kind = computed(() => paperKind(props.paper))
 .paper-tags { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .paper-tag { padding: 0 5px; border-radius: 4px; font-size: var(--font-size-caption); line-height: 18px; }
 .paper-tag--year { color: var(--color-text-secondary); font-variant-numeric: tabular-nums; }
-.paper-tag--year-missing { color: var(--color-warning); background: var(--color-warning-subtle); border-color: color-mix(in srgb, var(--color-warning) 40%, transparent); }
+.paper-tag--year-missing { color: var(--color-warning); background: var(--color-warning-subtle); border-color: color-mix(in srgb, var(--color-warning-mark) 40%, transparent); }
 .paper-tag.is-entrance { color: var(--color-accent); background: var(--color-accent-subtle); border-color: color-mix(in srgb, var(--color-accent) 35%, transparent); }
 .paper-tag.is-midterm { color: var(--color-info); background: var(--color-info-subtle); border-color: color-mix(in srgb, var(--color-info) 35%, transparent); }
 .paper-tag.is-final { color: var(--color-ai); background: var(--color-ai-subtle); border-color: color-mix(in srgb, var(--color-ai) 35%, transparent); }

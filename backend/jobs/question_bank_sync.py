@@ -1345,8 +1345,7 @@ def evaluate_intake_completion(
     from question_bank.services.repair_preview import repair_preview
     from question_bank.services.question_read_service import QuestionBankReadService
     saved_ids = sorted({int(item['question_id']) for item in adoption_results
-        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
-        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        if item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
         and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
     completion = repair_preview(
         QuestionBankReadService(question_bank_db_path, data_root=data_root), 'all', saved_ids,
@@ -1368,28 +1367,8 @@ def evaluate_intake_completion(
         else:
             item.pop('missing_required_fields', None)
             item.pop('completeness_error', None)
-    successful_ids = [
-        int(item["question_id"])
-        for item in adoption_results
-        if item.get("tag_status")
-        in {"succeeded", "needs_taxonomy_review", "reused"}
-        and item.get("evidence_status")
-        in {"succeeded", "needs_taxonomy_review", "reused"}
-        and item.get("criteria_status")
-        in {"succeeded", "not_requested", "reused"}
-        and item.get('intake_complete') is True
-    ]
-    failed_ids = [
-        int(item["question_id"])
-        for item in adoption_results
-        if item.get("tag_status")
-        not in {"succeeded", "needs_taxonomy_review", "reused"}
-        or item.get("evidence_status")
-        not in {"succeeded", "needs_taxonomy_review", "reused"}
-        or item.get("criteria_status")
-        not in {"succeeded", "not_requested", "reused"}
-        or item.get('intake_complete') is not True
-    ]
+    successful_ids = [int(row['question_id']) for row in adoption_results if row['intake_complete']]
+    failed_ids = [int(row['question_id']) for row in adoption_results if not row['intake_complete']]
     tagged_count = sum(
         item.get("tag_status") in {"succeeded", "reused"} for item in adoption_results
     )
@@ -1628,15 +1607,14 @@ def _sync_missing_steps(result: dict[str, object], expected_count: int) -> None:
     missing = []
     if count == 0 or not result.get("imported_count") or not result.get("import_complete"):
         missing.append("questions")
-    for key, step in (("tagged_count", "tags"), ("evidence_count", "evidence"), ("criteria_count", "criteria")):
-        field_gap = step in missing_fields or step == "tags" and bool(missing_fields & {"difficulty", "types", "attributes"})
+    for key, step in (("evidence_count", "evidence"), ("criteria_count", "criteria")):
+        field_gap = step in missing_fields
         saved_count = max(int(result.get(key) or 0), int(result.get("complete_tagged_count") or 0))
         if field_gap or (key not in (result.get("unverified_counts") or []) and saved_count < count):
             missing.append(step)
     linked = int(result.get("linked_count") or 0)
     if not linked or linked < (expected_count or count) or result.get("unresolved_question_ids"):
         missing.append("links")
-    missing.extend(field for field in ("knowledge_points", "skills") if field in missing_fields)
     if not result.get("evidence_snapshot_frozen"):
         missing.append("snapshot")
     result["missing_steps"] = missing

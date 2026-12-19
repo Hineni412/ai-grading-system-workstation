@@ -615,6 +615,26 @@ export async function fetchActiveConfigSource(sessionId: number): Promise<Config
   })
 }
 
+export function fetchConfigWorkspace(sessionId: number) {
+  const id = requireSessionId(sessionId)
+  return apiClient.request(`/api/sessions/${id}/config/workspace`, {
+    decode(value) {
+      if (!isRecord(value) || !hasExactKeys(value, ['source', 'latest_job', 'editor'])) {
+        throw new Error('考试配置不完整')
+      }
+      const source = value.source === null ? null : decodeConfigSource(value.source)
+      const job = value.latest_job === null ? null : decodeStrictJob(value.latest_job)
+      const editor = decodeEditor(value.editor)
+      if (editor.session_id !== id || (source && source.session_id !== id)
+        || (job && (!source || job.job_type !== 'config_generation' || job.payload.session_id !== id
+          || job.payload.source_id !== source.source_id || job.payload.source_revision !== source.source_revision))) {
+        throw new Error('考试配置与当前试卷不一致')
+      }
+      return { source, job, editor }
+    },
+  })
+}
+
 function isDuplicateItem(value: unknown): value is ConfigSourceDuplicateItem {
   const baseKeys = [
     'question_id', 'kind', 'matched_question_id', 'matched_paper_title',

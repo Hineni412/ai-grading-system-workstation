@@ -200,19 +200,20 @@ function onOpenChange(open: boolean): void {
         <QuestionAnswerPreview
           v-if="detail?.id === pick.question_id"
           ref="answerPreview"
+          caption="答案"
           :key="pick.question_id"
           :title="`典型题 · 第 ${detail.question_number || detail.id} 题`"
           :question="detail"
         />
         <AppButton v-else-if="question && detailState === 'error'" size="small" variant="ghost" @click="retry">重试读取答案</AppButton>
         <span v-else-if="question && detailState === 'loading'" role="status">正在读取答案…</span>
-        <QuestionBasketButton size="small" variant="secondary" :pressed="inBasket" @click="toggleBasket" />
+        <QuestionBasketButton size="small" variant="secondary" :caption="inBasket ? '已入篮' : '入篮'" :pressed="inBasket" @click="toggleBasket" />
       </div>
       <div class="cep-key-hints cep-tv-hint">
         <span><kbd>A</kbd> <kbd>D</kbd> 切换{{ examTargetKind(card.row) }}</span>
         <span><kbd>1–3</kbd> 切换难度</span>
         <span><kbd>R</kbd> 答案</span>
-        <span><kbd>B</kbd> 试卷篮</span>
+        <span><kbd>B</kbd> 组卷篮</span>
         <span><kbd>F</kbd> 缩放配图</span>
         <span><kbd>Esc</kbd> 关闭</span>
       </div>

@@ -13,6 +13,14 @@
     "CREATE TABLE \"evidence_point_knowledge_links\" (\n    link_order INTEGER PRIMARY KEY,\n    group_id INTEGER NOT NULL REFERENCES evidence_link_groups(group_id),\n    question_id INTEGER NOT NULL REFERENCES questions(id),\n    part_id TEXT NOT NULL,\n    evidence_point_id TEXT NOT NULL,\n    role TEXT NOT NULL CHECK (role IN ('direct', 'supporting_prerequisite')),\n    term_id TEXT NOT NULL,\n    stable_key TEXT,\n    resolution_status TEXT NOT NULL CHECK (resolution_status IN ('resolved', 'unresolved')),\n    weight REAL NOT NULL DEFAULT 1.0,\n    source_kind TEXT NOT NULL CHECK (source_kind IN ('link_job', 'migrated_from_embedded', 'teacher')),\n    source_reference TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),\n    UNIQUE (group_id, evidence_point_id, role, term_id)\n)",
     "CREATE TABLE fine_term_core_mapping_events (\n    event_id INTEGER PRIMARY KEY AUTOINCREMENT,\n    mapping_id TEXT NOT NULL,\n    event_type TEXT NOT NULL\n        CHECK (event_type IN ('suggested', 'confirmed', 'rejected', 'retired', 'restored')),\n    from_status TEXT\n        CHECK (\n            from_status IS NULL\n            OR from_status IN ('suggested', 'confirmed', 'rejected', 'retired')\n        ),\n    to_status TEXT NOT NULL\n        CHECK (to_status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    actor_kind TEXT NOT NULL\n        CHECK (actor_kind IN ('system', 'model', 'teacher', 'import')),\n    actor_ref TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    expected_revision INTEGER NOT NULL CHECK (expected_revision >= 0),\n    resulting_revision INTEGER NOT NULL CHECK (resulting_revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(actor_ref) <> ''),\n    CHECK (TRIM(reason) <> ''),\n    UNIQUE(mapping_id, resulting_revision),\n    FOREIGN KEY(mapping_id) REFERENCES fine_term_core_mappings(mapping_id)\n        ON DELETE RESTRICT\n)",
     "CREATE TABLE fine_term_core_mappings (\n    mapping_id TEXT PRIMARY KEY,\n    fine_term_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'suggested'\n        CHECK (status IN ('suggested', 'confirmed', 'rejected', 'retired')),\n    source_kind TEXT NOT NULL\n        CHECK (source_kind IN ('builtin', 'synthetic', 'model', 'teacher', 'import')),\n    source_reference TEXT NOT NULL,\n    rationale TEXT NOT NULL,\n    model_name TEXT,\n    model_version TEXT,\n    decision_by TEXT,\n    decision_note TEXT,\n    decided_at TEXT,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), graph_release_id TEXT\n    REFERENCES knowledge_graph_releases(release_id), mapping_role TEXT NOT NULL DEFAULT 'primary'\n    CHECK (mapping_role IN ('primary', 'secondary', 'context_only')), disposition TEXT NOT NULL DEFAULT 'maps_to_core'\n    CHECK (disposition IN ('direct_core', 'maps_to_core', 'maps_to_many')),\n    CHECK (length(mapping_id) = 64),\n    CHECK (TRIM(fine_term_id) <> ''),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (TRIM(rationale) <> ''),\n    CHECK (\n        source_kind <> 'model'\n        OR (\n            model_name IS NOT NULL AND TRIM(model_name) <> ''\n            AND model_version IS NOT NULL AND TRIM(model_version) <> ''\n        )\n    ),\n    CHECK (\n        (status = 'suggested' AND decision_by IS NULL AND decided_at IS NULL)\n        OR (\n            status <> 'suggested'\n            AND decision_by IS NOT NULL AND TRIM(decision_by) <> ''\n            AND decided_at IS NOT NULL\n        )\n    ),\n    UNIQUE(fine_term_id, stable_key),\n    FOREIGN KEY(stable_key) REFERENCES knowledge_tag_identities(stable_key)\n)",
+    "CREATE TABLE generation_attempts (\n    id TEXT PRIMARY KEY, run_id TEXT NOT NULL REFERENCES generation_runs(id),\n    slot INTEGER NOT NULL, phase TEXT NOT NULL, attempt INTEGER NOT NULL, status TEXT NOT NULL,\n    message_hash TEXT NOT NULL, messages TEXT NOT NULL, response TEXT, usage TEXT,\n    created_at TEXT DEFAULT CURRENT_TIMESTAMP, UNIQUE(run_id,slot,phase,attempt)\n)",
+    "CREATE TABLE generation_board_cards (\n    id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES generation_boards(id),\n    node_id TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL,\n    x REAL NOT NULL, y REAL NOT NULL, targets TEXT NOT NULL DEFAULT '[]',\n    reviewed INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1,\n    FOREIGN KEY(node_id, version) REFERENCES question_content_versions(node_id, version)\n)",
+    "CREATE TABLE generation_boards (\n    id TEXT PRIMARY KEY, revision INTEGER NOT NULL DEFAULT 0,\n    layout TEXT NOT NULL DEFAULT '{}', updated_at TEXT DEFAULT CURRENT_TIMESTAMP\n)",
+    "CREATE TABLE generation_checks (\n    node_id TEXT NOT NULL, version INTEGER NOT NULL, run_id TEXT NOT NULL REFERENCES generation_runs(id),\n    result TEXT NOT NULL, PRIMARY KEY(node_id,version),\n    FOREIGN KEY(node_id,version) REFERENCES question_content_versions(node_id,version)\n)",
+    "CREATE TABLE generation_items (\n    run_id TEXT NOT NULL REFERENCES generation_runs(id), slot INTEGER NOT NULL, kind TEXT NOT NULL,\n    status TEXT NOT NULL, card_id TEXT REFERENCES generation_board_cards(id), error TEXT,\n    PRIMARY KEY(run_id,slot)\n)",
+    "CREATE TABLE generation_publications (\n    node_id TEXT PRIMARY KEY, version INTEGER NOT NULL, question_id INTEGER NOT NULL,\n    created_at TEXT DEFAULT CURRENT_TIMESTAMP,\n    FOREIGN KEY(node_id,version) REFERENCES question_content_versions(node_id,version)\n)",
+    "CREATE TABLE generation_reviews (\n    id INTEGER PRIMARY KEY, card_id TEXT NOT NULL REFERENCES generation_board_cards(id),\n    version INTEGER NOT NULL, action TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP\n)",
+    "CREATE TABLE generation_runs (\n    id TEXT PRIMARY KEY, board_id TEXT NOT NULL REFERENCES generation_boards(id),\n    card_id TEXT NOT NULL REFERENCES generation_board_cards(id),\n    node_id TEXT NOT NULL, version INTEGER NOT NULL, plan TEXT NOT NULL, plan_hash TEXT NOT NULL,\n    phase TEXT NOT NULL, status TEXT NOT NULL, confirmation TEXT UNIQUE, submit_token TEXT UNIQUE,\n    job_id INTEGER, expires INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP,\n    FOREIGN KEY(node_id, version) REFERENCES question_content_versions(node_id, version)\n)",
     "CREATE TABLE grading_question_links (\n            id INTEGER PRIMARY KEY AUTOINCREMENT,\n            grading_session_id TEXT NOT NULL,\n            source_question_id TEXT NOT NULL,\n            bank_question_id INTEGER NOT NULL,\n            link_method TEXT NOT NULL,\n            confidence REAL NOT NULL DEFAULT 0.0\n                CHECK (confidence >= 0.0 AND confidence <= 1.0),\n            status TEXT NOT NULL DEFAULT 'suggested'\n                CHECK (status IN ('confirmed', 'suggested', 'rejected')),\n            evidence_json TEXT NOT NULL DEFAULT '{}',\n            reviewed_by TEXT,\n            reviewed_at TEXT,\n            created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            UNIQUE(grading_session_id, source_question_id),\n            FOREIGN KEY(bank_question_id) REFERENCES questions(id)\n        )",
     "CREATE TABLE knowledge_graph_fine_term_dispositions (\n    release_id TEXT NOT NULL,\n    fine_term_id TEXT NOT NULL,\n    display_name TEXT NOT NULL,\n    disposition TEXT NOT NULL CHECK (disposition IN (\n        'direct_core', 'maps_to_core', 'maps_to_many',\n        'retrieval_only', 'wrong_dimension', 'retired'\n    )),\n    definition TEXT NOT NULL,\n    include_scope TEXT NOT NULL,\n    exclude_scope TEXT NOT NULL,\n    curriculum_anchors_json TEXT NOT NULL\n        CHECK (json_valid(curriculum_anchors_json)),\n    rationale TEXT NOT NULL,\n    confidence REAL NOT NULL CHECK (confidence >= 0.0 AND confidence <= 1.0),\n    review_priority TEXT NOT NULL DEFAULT 'normal'\n        CHECK (review_priority IN ('normal', 'high_impact')),\n    PRIMARY KEY(release_id, fine_term_id),\n    CHECK (TRIM(fine_term_id) <> ''),\n    CHECK (TRIM(display_name) <> ''),\n    CHECK (TRIM(definition) <> ''),\n    CHECK (TRIM(include_scope) <> ''),\n    CHECK (TRIM(exclude_scope) <> ''),\n    CHECK (TRIM(rationale) <> ''),\n    FOREIGN KEY(release_id)\n        REFERENCES knowledge_graph_releases(release_id) ON DELETE RESTRICT\n)",
     "CREATE TABLE \"knowledge_graph_node_profiles\" (\n    release_id TEXT NOT NULL,\n    stable_key TEXT NOT NULL,\n    display_name TEXT NOT NULL,\n    node_kind TEXT NOT NULL\n        CHECK (node_kind IN ('core', 'structural', 'legacy', 'skill')),\n    status TEXT NOT NULL DEFAULT 'active'\n        CHECK (status IN ('active', 'retired')),\n    definition TEXT NOT NULL,\n    include_scope TEXT NOT NULL,\n    exclude_scope TEXT NOT NULL,\n    curriculum_anchors_json TEXT NOT NULL\n        CHECK (json_valid(curriculum_anchors_json)),\n    observable_evidence TEXT NOT NULL,\n    rationale TEXT NOT NULL,\n    PRIMARY KEY(release_id, stable_key),\n    CHECK (TRIM(display_name) <> ''),\n    CHECK (TRIM(definition) <> ''),\n    CHECK (TRIM(include_scope) <> ''),\n    CHECK (TRIM(exclude_scope) <> ''),\n    CHECK (TRIM(observable_evidence) <> ''),\n    CHECK (TRIM(rationale) <> ''),\n    FOREIGN KEY(release_id)\n        REFERENCES knowledge_graph_releases(release_id) ON DELETE RESTRICT,\n    FOREIGN KEY(stable_key)\n        REFERENCES knowledge_tag_identities(stable_key) ON DELETE RESTRICT\n)",
@@ -31,6 +39,7 @@
     "CREATE TABLE knowledge_tag_aliases (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    stable_key TEXT NOT NULL,\n    alias TEXT NOT NULL,\n    normalized_alias TEXT NOT NULL,\n    alias_kind TEXT NOT NULL\n        CHECK (alias_kind IN ('stable_key', 'canonical_name', 'registered_alias')),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(alias) <> ''),\n    CHECK (TRIM(normalized_alias) <> ''),\n    UNIQUE(stable_key, normalized_alias),\n    FOREIGN KEY(stable_key) REFERENCES knowledge_tag_identities(stable_key)\n)",
     "CREATE TABLE \"knowledge_tag_identities\" (\n    stable_key TEXT PRIMARY KEY,\n    display_name TEXT NOT NULL,\n    origin TEXT NOT NULL CHECK (origin IN ('builtin', 'local')),\n    status TEXT NOT NULL DEFAULT 'active'\n        CHECK (status IN ('active', 'retired')),\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    retired_at TEXT,\n    CHECK (TRIM(stable_key) = stable_key AND stable_key = LOWER(stable_key)),\n    CHECK (\n        stable_key LIKE 'kp_%'\n        OR stable_key LIKE 'ki_%'\n        OR stable_key LIKE 'sk_%'\n    ),\n    CHECK (TRIM(display_name) <> ''),\n    CHECK (\n        (status = 'active' AND retired_at IS NULL)\n        OR (status = 'retired' AND retired_at IS NOT NULL)\n    )\n)",
     "CREATE TABLE knowledge_tag_identity_mappings (\n    id INTEGER PRIMARY KEY AUTOINCREMENT,\n    question_tag_id INTEGER NOT NULL UNIQUE,\n    stable_key TEXT NOT NULL,\n    source_value_snapshot TEXT NOT NULL,\n    mapping_source TEXT NOT NULL DEFAULT 'governed_exact'\n        CHECK (mapping_source IN ('governed_exact', 'teacher')),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(source_value_snapshot) <> ''),\n    FOREIGN KEY(question_tag_id) REFERENCES question_tags(id) ON DELETE CASCADE,\n    FOREIGN KEY(stable_key) REFERENCES knowledge_tag_identities(stable_key)\n)",
+    "CREATE TABLE lineage_nodes (\n    id TEXT PRIMARY KEY, root_id TEXT NOT NULL REFERENCES lineage_nodes(id),\n    question_id INTEGER UNIQUE REFERENCES questions(id) ON DELETE SET NULL,\n    origin_type TEXT NOT NULL, head INTEGER NOT NULL DEFAULT 1,\n    published INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP\n)",
     "CREATE TABLE mastery_v2_evaluation_items (\n    evaluation_id TEXT NOT NULL,\n    item_hash TEXT NOT NULL,\n    requires_review INTEGER NOT NULL CHECK (requires_review IN (0, 1)),\n    PRIMARY KEY(evaluation_id, item_hash),\n    CHECK (length(item_hash) = 64),\n    FOREIGN KEY(evaluation_id)\n        REFERENCES mastery_v2_evaluations(evaluation_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE mastery_v2_evaluations (\n    evaluation_id TEXT PRIMARY KEY,\n    parameter_version TEXT NOT NULL,\n    as_of TEXT NOT NULL,\n    item_count INTEGER NOT NULL CHECK (item_count >= 1),\n    required_review_count INTEGER NOT NULL\n        CHECK (required_review_count >= 1),\n    max_absolute_delta REAL,\n    revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(evaluation_id) = 64),\n    FOREIGN KEY(parameter_version)\n        REFERENCES mastery_v2_parameter_versions(parameter_version)\n)",
     "CREATE TABLE mastery_v2_parameter_versions (\n    parameter_version TEXT PRIMARY KEY,\n    schema_version TEXT NOT NULL,\n    formula_version TEXT NOT NULL,\n    parameters_json TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(parameter_version) = 64),\n    CHECK (json_valid(parameters_json))\n)",
@@ -56,6 +65,8 @@
     "CREATE TABLE question_analysis_requests (\n    request_id TEXT PRIMARY KEY,\n    operation_id TEXT NOT NULL,\n    projection TEXT NOT NULL\n        CHECK (projection IN ('both', 'tag', 'training_criteria')),\n    batch_hash TEXT NOT NULL,\n    question_ids_json TEXT NOT NULL,\n    status TEXT NOT NULL\n        CHECK (status IN ('running', 'succeeded', 'failed')),\n    model_name TEXT NOT NULL DEFAULT '',\n    prompt_tokens INTEGER NOT NULL DEFAULT 0 CHECK (prompt_tokens >= 0),\n    completion_tokens INTEGER NOT NULL DEFAULT 0\n        CHECK (completion_tokens >= 0),\n    total_tokens INTEGER NOT NULL DEFAULT 0 CHECK (total_tokens >= 0),\n    latency_ms INTEGER NOT NULL DEFAULT 0 CHECK (latency_ms >= 0),\n    error_category TEXT NOT NULL DEFAULT '',\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    finished_at TEXT,\n    CHECK (length(request_id) = 64),\n    CHECK (length(batch_hash) = 64),\n    CHECK (json_valid(question_ids_json)),\n    FOREIGN KEY(operation_id)\n        REFERENCES question_analysis_operations(operation_id)\n        ON DELETE CASCADE\n)",
     "CREATE TABLE question_content_index (\n    question_id INTEGER PRIMARY KEY,\n    content_key TEXT NOT NULL,\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), source_revision TEXT NOT NULL DEFAULT '',\n    FOREIGN KEY(question_id) REFERENCES questions(id)\n)",
     "CREATE TABLE question_content_revisions (\n    question_id INTEGER PRIMARY KEY,\n    content_revision TEXT NOT NULL,\n    source_revision TEXT NOT NULL,\n    source_regions_json TEXT NOT NULL,\n    rich_content_path TEXT NOT NULL,\n    state TEXT NOT NULL DEFAULT 'active'\n        CHECK (state IN ('active', 'superseded')),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (length(content_revision) = 64),\n    CHECK (length(source_revision) = 64),\n    CHECK (json_valid(source_regions_json)),\n    CHECK (TRIM(rich_content_path) <> ''),\n    FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE RESTRICT\n)",
+    "CREATE TABLE question_content_versions (\n    node_id TEXT NOT NULL REFERENCES lineage_nodes(id), version INTEGER NOT NULL,\n    content TEXT NOT NULL, digest TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP,\n    PRIMARY KEY(node_id, version)\n)",
+    "CREATE TABLE question_derivations (\n    child_id TEXT PRIMARY KEY REFERENCES lineage_nodes(id), parent_id TEXT NOT NULL,\n    parent_version INTEGER NOT NULL, run_id TEXT NOT NULL, slot INTEGER NOT NULL,\n    FOREIGN KEY(parent_id, parent_version) REFERENCES question_content_versions(node_id,version),\n    FOREIGN KEY(run_id,slot) REFERENCES generation_items(run_id,slot), UNIQUE(run_id,slot)\n)",
     "CREATE TABLE question_document_items (\n    operation_id TEXT NOT NULL,\n    source_question_id TEXT NOT NULL,\n    content_revision TEXT NOT NULL,\n    bank_question_id INTEGER,\n    rich_content_path TEXT NOT NULL,\n    asset_paths_json TEXT NOT NULL DEFAULT '[]',\n    state TEXT NOT NULL\n        CHECK (state IN ('staged', 'published', 'recovery_required')),\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    PRIMARY KEY(operation_id, source_question_id),\n    CHECK (TRIM(source_question_id) <> ''),\n    CHECK (length(content_revision) = 64),\n    CHECK (TRIM(rich_content_path) <> ''),\n    CHECK (json_valid(asset_paths_json)),\n    FOREIGN KEY(operation_id)\n        REFERENCES question_document_publications(operation_id) ON DELETE RESTRICT,\n    FOREIGN KEY(bank_question_id) REFERENCES questions(id) ON DELETE RESTRICT\n)",
     "CREATE TABLE question_document_publication_outbox (\n    outbox_id TEXT PRIMARY KEY,\n    operation_id TEXT NOT NULL,\n    payload_sha256 TEXT NOT NULL,\n    payload_json TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'pending'\n        CHECK (status IN ('pending', 'delivered', 'failed')),\n    error_message TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    delivered_at TEXT,\n    CHECK (length(outbox_id) = 64),\n    CHECK (length(payload_sha256) = 64),\n    CHECK (json_valid(payload_json)),\n    UNIQUE(operation_id, payload_sha256),\n    FOREIGN KEY(operation_id)\n        REFERENCES question_document_publications(operation_id) ON DELETE RESTRICT\n)",
     "CREATE TABLE question_document_publications (\n    operation_id TEXT PRIMARY KEY,\n    source_revision TEXT NOT NULL,\n    snapshot_revision TEXT NOT NULL,\n    state TEXT NOT NULL\n        CHECK (state IN ('staging', 'published', 'recovery_required')),\n    manifest_sha256 TEXT NOT NULL,\n    paper_id INTEGER,\n    question_ids_json TEXT NOT NULL DEFAULT '[]',\n    receipt_json TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    CHECK (TRIM(operation_id) <> ''),\n    CHECK (length(source_revision) = 64),\n    CHECK (length(snapshot_revision) = 64),\n    CHECK (length(manifest_sha256) = 64),\n    CHECK (json_valid(question_ids_json)),\n    CHECK (receipt_json IS NULL OR json_valid(receipt_json)),\n    FOREIGN KEY(paper_id) REFERENCES papers(id) ON DELETE RESTRICT\n)",
@@ -69,7 +80,7 @@
     "CREATE TABLE \"question_solution_evidence_versions\" (\n    evidence_version_id TEXT PRIMARY KEY,\n    question_id INTEGER NOT NULL,\n    source_content_hash TEXT NOT NULL,\n    schema_version TEXT NOT NULL\n        CHECK (\n            schema_version IN (\n                'question-solution-evidence-v1',\n                'question-solution-evidence-v2'\n            )\n        ),\n    content_hash TEXT NOT NULL,\n    evidence_json TEXT NOT NULL,\n    status TEXT NOT NULL DEFAULT 'proposed'\n        CHECK (status IN ('proposed', 'approved', 'rejected', 'superseded', 'stale')),\n    source_kind TEXT NOT NULL\n        CHECK (source_kind IN ('combined_model', 'teacher_manual', 'import', 'backfill')),\n    source_reference TEXT NOT NULL,\n    created_by TEXT NOT NULL,\n    decision_by TEXT,\n    decision_note TEXT,\n    decided_at TEXT,\n    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n    graph_release_id TEXT REFERENCES knowledge_graph_releases(release_id),\n    evidence_semantic_version_id TEXT,\n    CHECK (length(evidence_version_id) = 64),\n    CHECK (length(source_content_hash) = 64),\n    CHECK (length(content_hash) = 64),\n    CHECK (\n        (typeof(evidence_json) = 'blob' AND substr(evidence_json, 1, 2) = x'1f8b')\n        OR json_valid(evidence_json)\n    ),\n    CHECK (TRIM(source_reference) <> ''),\n    CHECK (TRIM(created_by) <> ''),\n    UNIQUE(question_id, source_kind, source_reference),\n    FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE RESTRICT\n)",
     "CREATE TABLE question_tags (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                question_id INTEGER NOT NULL,\n                tag_type TEXT NOT NULL,\n                tag_value TEXT NOT NULL,\n                confidence REAL,\n                source TEXT,\n                model_name TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                FOREIGN KEY(question_id) REFERENCES questions(id)\n            )",
     "CREATE TABLE question_versions (\n    question_id INTEGER PRIMARY KEY,\n    version INTEGER NOT NULL DEFAULT 0\n)",
-    "CREATE TABLE questions (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                paper_id INTEGER,\n                question_number TEXT NOT NULL,\n                question_type TEXT,\n                question_text TEXT NOT NULL,\n                answer_text TEXT,\n                source_file TEXT,\n                page_range TEXT,\n                image_paths TEXT NOT NULL DEFAULT '[]',\n                difficulty TEXT,\n                typicality TEXT,\n                reason TEXT,\n                needs_review INTEGER NOT NULL DEFAULT 0,\n                has_images INTEGER NOT NULL DEFAULT 0,\n                needs_image_review INTEGER NOT NULL DEFAULT 0,\n                is_deleted INTEGER NOT NULL DEFAULT 0,\n                deleted_at TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), paper_delete_operation_id TEXT,\n                FOREIGN KEY(paper_id) REFERENCES papers(id)\n            )",
+    "CREATE TABLE questions (\n                id INTEGER PRIMARY KEY AUTOINCREMENT,\n                paper_id INTEGER,\n                question_number TEXT NOT NULL,\n                question_type TEXT,\n                question_text TEXT NOT NULL,\n                answer_text TEXT,\n                source_file TEXT,\n                page_range TEXT,\n                image_paths TEXT NOT NULL DEFAULT '[]',\n                difficulty TEXT,\n                typicality TEXT,\n                reason TEXT,\n                needs_review INTEGER NOT NULL DEFAULT 0,\n                has_images INTEGER NOT NULL DEFAULT 0,\n                needs_image_review INTEGER NOT NULL DEFAULT 0,\n                is_deleted INTEGER NOT NULL DEFAULT 0,\n                deleted_at TEXT,\n                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), paper_delete_operation_id TEXT, origin_type TEXT NOT NULL DEFAULT 'legacy'\n    CHECK (origin_type IN ('legacy','imported','ai_variant','ai_original','teacher_original','teacher_adapted')),\n                FOREIGN KEY(paper_id) REFERENCES papers(id)\n            )",
     "CREATE TABLE schema_migrations (\n            id          INTEGER PRIMARY KEY AUTOINCREMENT,\n            migration_name TEXT NOT NULL UNIQUE,\n            applied_at  TEXT NOT NULL DEFAULT (datetime('now','localtime')),\n            checksum    TEXT,\n            success     INTEGER NOT NULL DEFAULT 1\n        )",
     "CREATE TABLE semester_assembly_cause_questions (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    status TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, question_id),\n    FOREIGN KEY (volume_id) REFERENCES semester_mastery_publications(volume_id) ON DELETE CASCADE\n)",
     "CREATE TABLE semester_assembly_cause_students (\n    volume_id TEXT NOT NULL,\n    session_id INTEGER NOT NULL,\n    question_id TEXT NOT NULL,\n    student_id TEXT NOT NULL,\n    reason TEXT NOT NULL,\n    PRIMARY KEY (volume_id, session_id, student_id, question_id),\n    FOREIGN KEY (volume_id, session_id, question_id)\n        REFERENCES semester_assembly_cause_questions(volume_id, session_id, question_id) ON DELETE CASCADE\n)",
@@ -462,6 +473,10 @@
     "CREATE TRIGGER essay_task_update AFTER UPDATE ON essay_task_records BEGIN\n    UPDATE data_versions SET version=version+1 WHERE domain='essay_tasks';\n    INSERT INTO question_versions(question_id,version) VALUES(NEW.question_id,1)\n    ON CONFLICT(question_id) DO UPDATE SET version=version+1;\nEND",
     "CREATE TRIGGER evidence_link_groups_identity BEFORE UPDATE ON evidence_link_groups BEGIN\n    SELECT RAISE(ABORT, 'evidence link group is immutable');\nEND",
     "CREATE TRIGGER evidence_link_groups_prune AFTER DELETE ON evidence_point_knowledge_links\nWHEN NOT EXISTS (SELECT 1 FROM evidence_point_knowledge_links WHERE group_id = OLD.group_id) BEGIN\n    DELETE FROM evidence_link_groups WHERE group_id = OLD.group_id;\nEND",
+    "CREATE UNIQUE INDEX generation_active_card ON generation_board_cards(board_id, node_id, version) WHERE active=1",
+    "CREATE INDEX generation_board_runs ON generation_runs(board_id, created_at)",
+    "CREATE INDEX generation_children ON question_derivations(parent_id,parent_version)",
+    "CREATE INDEX generation_tree ON lineage_nodes(root_id)",
     "CREATE INDEX idx_authoring_assets_work\n    ON authoring_assets(work_id)",
     "CREATE INDEX idx_authoring_reviews_work\n    ON authoring_reviews(work_id, version_no)",
     "CREATE INDEX idx_authoring_works_kind_updated\n    ON authoring_works(kind, is_deleted, updated_at DESC)",
@@ -584,6 +599,7 @@
     "CREATE TRIGGER paper_review_training_revision_insert BEFORE INSERT ON paper_review_training_revisions BEGIN\n    DELETE FROM paper_review_training_revisions WHERE scope=NEW.scope AND occurred_us>=NEW.occurred_us;\nEND",
     "CREATE TRIGGER paper_review_training_source_changed AFTER UPDATE OF source_json ON training_evidence_records\nWHEN json_extract(OLD.source_json,'$.draft_id') IS NOT json_extract(NEW.source_json,'$.draft_id')\n AND OLD.mastery_volume_id IS NEW.mastery_volume_id\n AND OLD.mastery_session_ids_json IS NEW.mastery_session_ids_json BEGIN\n    UPDATE training_evidence_records SET mastery_volume_id=NULL,mastery_session_ids_json=NULL\n    WHERE evidence_id=NEW.evidence_id;\nEND",
     "CREATE TRIGGER paper_review_training_update AFTER UPDATE ON training_evidence_records\nWHEN (OLD.status='active' OR NEW.status='active')\n AND (OLD.status IS NOT NEW.status OR OLD.student_id IS NOT NEW.student_id\n      OR OLD.stable_key IS NOT NEW.stable_key OR OLD.occurred_at IS NOT NEW.occurred_at\n      OR OLD.source_review_revision IS NOT NEW.source_review_revision OR OLD.payload_hash IS NOT NEW.payload_hash\n      OR OLD.criterion_version_id IS NOT NEW.criterion_version_id OR OLD.final_points_json IS NOT NEW.final_points_json\n      OR OLD.source_json IS NOT NEW.source_json OR OLD.mastery_volume_id IS NOT NEW.mastery_volume_id\n      OR OLD.mastery_session_ids_json IS NOT NEW.mastery_session_ids_json) BEGIN\n    INSERT INTO paper_review_training_change\n    SELECT OLD.mastery_volume_id,OLD.mastery_session_ids_json,OLD.occurred_at\n    WHERE OLD.status='active' AND (NEW.status<>'active' OR OLD.occurred_at IS NOT NEW.occurred_at\n        OR OLD.mastery_volume_id IS NOT NEW.mastery_volume_id\n        OR OLD.mastery_session_ids_json IS NOT NEW.mastery_session_ids_json);\n    INSERT INTO paper_review_training_change\n    SELECT NEW.mastery_volume_id,NEW.mastery_session_ids_json,NEW.occurred_at WHERE NEW.status='active';\nEND",
+    "CREATE INDEX questions_by_origin ON questions(origin_type, id)",
     "CREATE TRIGGER qv_authoring_works_del AFTER DELETE ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.source_question_id, 1 WHERE OLD.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_authoring_works_ins AFTER INSERT ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.source_question_id, 1 WHERE NEW.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
     "CREATE TRIGGER qv_authoring_works_upd AFTER UPDATE ON authoring_works FOR EACH ROW BEGIN\n    INSERT INTO question_versions (question_id, version)\n        SELECT OLD.source_question_id, 1 WHERE OLD.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\n    INSERT INTO question_versions (question_id, version)\n        SELECT NEW.source_question_id, 1 WHERE NEW.source_question_id IS NOT NULL AND true\n        ON CONFLICT(question_id) DO UPDATE SET version = version + 1;\nEND",
@@ -947,10 +963,34 @@
     [
       "069_standard_causes",
       "6987bc09ef94f64b7b10c771e7b14dee"
+    ],
+    [
+      "070_math_generation",
+      "7a0106f294867b60ffd5cbd30f244dad"
     ]
   ],
   "schema": {
     "indexes_and_triggers": [
+      [
+        "index",
+        "generation_active_card",
+        "create unique index generation_active_card on generation_board_cards(board_id, node_id, version) where active=1"
+      ],
+      [
+        "index",
+        "generation_board_runs",
+        "create index generation_board_runs on generation_runs(board_id, created_at)"
+      ],
+      [
+        "index",
+        "generation_children",
+        "create index generation_children on question_derivations(parent_id,parent_version)"
+      ],
+      [
+        "index",
+        "generation_tree",
+        "create index generation_tree on lineage_nodes(root_id)"
+      ],
       [
         "index",
         "idx_authoring_assets_work",
@@ -1505,6 +1545,11 @@
         "index",
         "idx_variant_students_student",
         "create index idx_variant_students_student on variant_students(student_id, variant_id)"
+      ],
+      [
+        "index",
+        "questions_by_origin",
+        "create index questions_by_origin on questions(origin_type, id)"
       ],
       [
         "index",
@@ -4794,6 +4839,667 @@
           ]
         ]
       },
+      "generation_attempts": {
+        "checks": [],
+        "columns": {
+          "attempt": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "message_hash": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "messages": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "phase": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "response": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "run_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "slot": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "status": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "usage": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_runs",
+            "run_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "id"
+            ],
+            0
+          ],
+          [
+            [
+              "run_id",
+              "slot",
+              "phase",
+              "attempt"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_board_cards": {
+        "checks": [],
+        "columns": {
+          "active": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "board_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "node_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "reviewed": [
+            "integer",
+            1,
+            "0",
+            0,
+            0
+          ],
+          "state": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "targets": [
+            "text",
+            1,
+            "'[]'",
+            0,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "x": [
+            "real",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "y": [
+            "real",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_boards",
+            "board_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "node_id",
+            "node_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "version",
+            "version",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "board_id",
+              "node_id",
+              "version"
+            ],
+            1
+          ],
+          [
+            [
+              "id"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_boards": {
+        "checks": [],
+        "columns": {
+          "id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "layout": [
+            "text",
+            1,
+            "'{}'",
+            0,
+            0
+          ],
+          "revision": [
+            "integer",
+            1,
+            "0",
+            0,
+            0
+          ],
+          "updated_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [],
+        "unique_constraints": [
+          [
+            [
+              "id"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_checks": {
+        "checks": [],
+        "columns": {
+          "node_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "result": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "run_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_runs",
+            "run_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "node_id",
+            "node_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "version",
+            "version",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "node_id",
+              "version"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_items": {
+        "checks": [],
+        "columns": {
+          "card_id": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "error": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "kind": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "run_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "slot": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ],
+          "status": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_board_cards",
+            "card_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "generation_runs",
+            "run_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "run_id",
+              "slot"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_publications": {
+        "checks": [],
+        "columns": {
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "node_id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "question_id": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "question_content_versions",
+            "node_id",
+            "node_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "version",
+            "version",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "node_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "generation_reviews": {
+        "checks": [],
+        "columns": {
+          "action": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "card_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "id": [
+            "integer",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_board_cards",
+            "card_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": []
+      },
+      "generation_runs": {
+        "checks": [],
+        "columns": {
+          "board_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "card_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "confirmation": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "expires": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "job_id": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "node_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "phase": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "plan": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "plan_hash": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "status": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "submit_token": [
+            "text",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_board_cards",
+            "card_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "generation_boards",
+            "board_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "node_id",
+            "node_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "version",
+            "version",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "confirmation"
+            ],
+            0
+          ],
+          [
+            [
+              "id"
+            ],
+            0
+          ],
+          [
+            [
+              "submit_token"
+            ],
+            0
+          ]
+        ]
+      },
       "grading_question_links": {
         "checks": [
           "confidence >= 0.0 and confidence <= 1.0",
@@ -6868,6 +7574,90 @@
           [
             [
               "question_tag_id"
+            ],
+            0
+          ]
+        ]
+      },
+      "lineage_nodes": {
+        "checks": [],
+        "columns": {
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "head": [
+            "integer",
+            1,
+            "1",
+            0,
+            0
+          ],
+          "id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "origin_type": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "published": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "question_id": [
+            "integer",
+            0,
+            "none",
+            0,
+            0
+          ],
+          "root_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "lineage_nodes",
+            "root_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "questions",
+            "question_id",
+            "id",
+            "NO ACTION",
+            "SET NULL"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "id"
+            ],
+            0
+          ],
+          [
+            [
+              "question_id"
             ],
             0
           ]
@@ -9322,6 +10112,156 @@
         ],
         "unique_constraints": []
       },
+      "question_content_versions": {
+        "checks": [],
+        "columns": {
+          "content": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "created_at": [
+            "text",
+            0,
+            "current_timestamp",
+            0,
+            0
+          ],
+          "digest": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "node_id": [
+            "text",
+            1,
+            "none",
+            1,
+            0
+          ],
+          "version": [
+            "integer",
+            1,
+            "none",
+            2,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "lineage_nodes",
+            "node_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "node_id",
+              "version"
+            ],
+            0
+          ]
+        ]
+      },
+      "question_derivations": {
+        "checks": [],
+        "columns": {
+          "child_id": [
+            "text",
+            0,
+            "none",
+            1,
+            0
+          ],
+          "parent_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "parent_version": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "run_id": [
+            "text",
+            1,
+            "none",
+            0,
+            0
+          ],
+          "slot": [
+            "integer",
+            1,
+            "none",
+            0,
+            0
+          ]
+        },
+        "foreign_keys": [
+          [
+            "generation_items",
+            "run_id",
+            "run_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "generation_items",
+            "slot",
+            "slot",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "lineage_nodes",
+            "child_id",
+            "id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "parent_id",
+            "node_id",
+            "NO ACTION",
+            "NO ACTION"
+          ],
+          [
+            "question_content_versions",
+            "parent_version",
+            "version",
+            "NO ACTION",
+            "NO ACTION"
+          ]
+        ],
+        "unique_constraints": [
+          [
+            [
+              "child_id"
+            ],
+            0
+          ],
+          [
+            [
+              "run_id",
+              "slot"
+            ],
+            0
+          ]
+        ]
+      },
       "question_document_items": {
         "checks": [
           "json_valid(asset_paths_json)",
@@ -10449,7 +11389,9 @@
         "unique_constraints": []
       },
       "questions": {
-        "checks": [],
+        "checks": [
+          "origin_type in ('legacy','imported','ai_variant','ai_original','teacher_original','teacher_adapted')"
+        ],
         "columns": {
           "answer_text": [
             "text",
@@ -10518,6 +11460,13 @@
             "integer",
             1,
             "0",
+            0,
+            0
+          ],
+          "origin_type": [
+            "text",
+            1,
+            "'legacy'",
             0,
             0
           ],

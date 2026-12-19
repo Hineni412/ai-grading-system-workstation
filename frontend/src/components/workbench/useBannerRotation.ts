@@ -1,8 +1,10 @@
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 
-export function useBannerRotation(pages: Readonly<Ref<string[]>>, blocked: Readonly<Ref<boolean>>) {
+export function useBannerRotation(pages: Readonly<Ref<string[]>>, blocked: Readonly<Ref<boolean>>, initialPage?: string) {
   const root = ref<HTMLElement>()
-  const index = ref(0)
+  // 重新核对成绩时轮播会短暂只剩进度页。不要把这个占位页当成用户的选择。
+  const selected = ref(initialPage)
+  const index = computed(() => Math.max(0, pages.value.indexOf(selected.value ?? '')))
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
   const paused = ref(reduced.matches)
   const hover = ref(false)
@@ -16,7 +18,7 @@ export function useBannerRotation(pages: Readonly<Ref<string[]>>, blocked: Reado
   let start = 0
   const elapsed = ref(0)
   function select(i: number) {
-    index.value = i
+    selected.value = pages.value[i]
     elapsed.value = 0
     sync()
   }
@@ -37,7 +39,7 @@ export function useBannerRotation(pages: Readonly<Ref<string[]>>, blocked: Reado
   }
   function visibility() { visible.value = !document.hidden }
   function motion() { paused.value = reduced.matches }
-  watch(() => pages.value.join(), () => select(0))
+  watch(() => pages.value.join(), () => { elapsed.value = 0; sync() })
   watch([blocked, paused, hover, active, visible, inView], sync)
   onMounted(() => {
     document.addEventListener('visibilitychange', visibility)

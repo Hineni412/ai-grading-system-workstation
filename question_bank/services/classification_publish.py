@@ -17,7 +17,7 @@ from question_bank.services.pool_type_service import pool_question_snapshot
 from question_bank.question_types import is_type_key
 
 
-def _candidate(base, field, groups, *, release_id, revision):
+def _candidate(base, field, groups, *, release_id, revision, automatic=False):
     payload = copy.deepcopy(base.payload)
     catalog = copy.deepcopy(load_taxonomy_catalog_for_release(base))
     nodes = {n['stable_key']: n for n in payload['core_nodes']}
@@ -29,7 +29,11 @@ def _candidate(base, field, groups, *, release_id, revision):
             key_map[gid] = ''
             continue
         if group['action'] == 'existing':
-            key_map[gid] = group['target_id']
+            key = key_map[gid] = group['target_id']
+            if automatic:
+                term = next(t for t in catalog['terms'] if t['id'] == key)
+                for target in (nodes[key], term):
+                    target.setdefault('aliases', []).append(group['name'])
             continue
         suffix = sha256((release_id + ':' + gid).encode()).hexdigest()[:12]
         section = group['section_id']
@@ -68,7 +72,7 @@ def _candidate(base, field, groups, *, release_id, revision):
                 'curriculum_anchors': anchors, 'rationale': group['reason'], 'confidence': 0.9,
                 'review_priority': 'normal', 'evidence_source_ids': [source]})
             payload['mappings'].append({'fine_term_id': key, 'stable_key': key,
-                'mapping_role': 'primary', 'rationale': '教师确认的分类词与同名节点一对一关联。'})
+                'mapping_role': 'primary', 'rationale': '分类词与同名节点一对一关联。'})
             payload['relations'].append({'relation_key': '', 'source_key': key, 'target_key': section,
                 'relation_type': 'parent', 'basis_kind': 'empirical_evidence', 'strength': 'required',
                 'rationale': group['reason'], 'evidence_source_ids': [source], 'source_locator': source})
@@ -101,8 +105,9 @@ def _candidate(base, field, groups, *, release_id, revision):
     catalog['revision'] = revision
     catalog['expected_approved_knowledge_count'] = sum(t['dimension'] == 'knowledge' and t['status'] == 'approved' for t in catalog['terms'])
     payload.update(release_id=release_id, taxonomy_revision=revision, predecessor_release_id=base.release_id)
-    payload['sources'].append({'source_id': source, 'kind': 'teacher_classification_review',
-        'title': '教师确认的分类储备整理', 'reference': source})
+    payload['sources'].append({'source_id': source, 'reference': source,
+        'kind': 'intake_type' if automatic else 'teacher_classification_review',
+        'title': '六册核对后的入库题型' if automatic else '教师确认的分类储备整理'})
     for r in payload['relations']:
         r['relation_key'] = stable_record_hash('release-relation', release_id, r['source_key'], r['target_key'], r['relation_type'])
     payload['taxonomy_catalog'] = catalog
@@ -111,6 +116,119 @@ def _candidate(base, field, groups, *, release_id, revision):
     from question_bank.knowledge_graph_release.validation import validate_release
     validate_release(candidate, catalog).raise_for_errors()
     return candidate, catalog, key_map
+
+
+def _type_spelling(name):
+    """Only fold equivalent wording. Retain numbers, signs and mathematical qualifiers."""
+    import unicodedata
+    # Preserve x² vs x₂ vs x2, A vs a, AB vs A、B and ratios like 1:2.
+    word = unicodedata.normalize('NFC', name.split('题型·')[-1]).strip().rstrip('。')
+    word = word.replace('，', ',').replace('：', ':')
+    for variant, canonical in (('图像', '图象'), ('求解', '解'), ('利用', '用'), ('运用', '用'),
+                               ('使用', '用'), ('的', ''), ('求取', '求'), ('计算', '求'),
+                               ('判别', '判断'), ('判定', '判断'), ('作辅助线', '构造辅助线')):
+        word = word.replace(variant, canonical)
+    return word.removesuffix('问题').removesuffix('题')
+
+
+def intake_descendant(conn, current, frozen):
+    """Only an unbroken sequence of additive intake releases permits rebasing."""
+    seen = set()
+    while current != frozen:
+        if current in seen or not current.startswith('kgr_intake_'):
+            return False
+        seen.add(current)
+        row = conn.execute('SELECT predecessor_release_id FROM knowledge_graph_releases WHERE release_id=?',
+                           (current,)).fetchone()
+        if not row or not row[0] or row[0] == current:
+            return False
+        current = row[0]
+    return True
+
+
+def publish_intake_type(conn, db_path, data_root, proposal, *, job_id, frozen_keys, frozen_release, active):
+    """Caller holds BEGIN IMMEDIATE until both publication and assignment succeed."""
+    from question_bank.taxonomy.curriculum_catalog import load_curriculum_catalog
+    from question_bank.solution_evidence.knowledge_links import (
+        inherit_release_links_many, refresh_question_scope_summary_many)
+    from question_bank.services.question_write_service import refresh_derived_ownership_tags_many
+    if not conn.in_transaction or not isinstance(proposal, dict):
+        return ''
+    fields = ('name', 'section_id', 'definition', 'include_scope', 'exclude_scope')
+    if any(not isinstance(proposal.get(k), str) or not proposal[k].strip()
+           or len(proposal[k]) > (40 if k == 'name' else 240) for k in fields):
+        return ''
+    group = {k: proposal[k].strip() for k in fields}
+    section, name = group['section_id'], group['name']
+    spelling = _type_spelling(name)
+    import re
+    if (any(re.search(r'[\x00-\x1f]|第\s*[零一二三四五六七八九十百\d]+\s*题|本题|如图所示|'
+                      r'小[明红华强丽]|(?:^|\s)Q\d+\b|\d{2,}(?:厘米|千米|米|元|人|秒|分钟|年)', value)
+            for value in group.values())
+            or any(len(value) < 4 or value in {'暂无定义', '暂无说明', '不适用此项'}
+                   for value in (group['definition'], group['include_scope'], group['exclude_scope']))
+            or group['include_scope'] == group['exclude_scope']):
+        return ''
+    sections = {s['knowledge_id']: s['display_name'] for v in load_curriculum_catalog()['volumes']
+                for ch in v['chapters'] for s in ch['sections']}
+    if (not spelling or section not in sections or '｜' in name or '题型·' in name
+            or any(c in name for c in '\r\n') or len(spelling) < 2):
+        return ''
+    row = conn.execute("SELECT payload_json FROM knowledge_graph_releases WHERE release_id=? AND status='active'",
+                       (active,)).fetchone()
+    if not row:
+        return ''
+    from question_bank.stored_json import load_stored_json
+    base = KnowledgeGraphRelease.from_mapping(load_stored_json(row[0]))
+    nodes = {n['stable_key']: n for n in base.payload['core_nodes'] if n['status'] == 'active'}
+    # The shipped graph is sparse. Require an active parent for the proposal
+    # and every published type in the frozen request, even in sparse volumes.
+    if section not in nodes:
+        return ''
+    # Verify coverage against the release on which the request was frozen.
+    # Newer additive releases participate in deduplication below.
+    published = {r[0] for r in conn.execute(
+        "SELECT stable_key FROM knowledge_graph_node_profiles WHERE release_id=? AND status='active'",
+        (frozen_release,)) if is_type_key(r[0])}
+    if not published or frozen_keys != published:
+        return ''
+    matches = []
+    for key, node in nodes.items():
+        if not is_type_key(key):
+            continue
+        if not key.startswith(section + '_t'):
+            continue
+        names = [v.split('题型·')[-1] for v in [node['display_name'], *node.get('aliases', [])]]
+        if name in names:
+            return key
+        if any(_type_spelling(v) == spelling for v in names):
+            matches.append(key)
+    if len(matches) > 1:
+        return ''
+    group.update(id='intake', action='existing' if matches else 'new',
+                 target_id=matches[0] if matches else '', section_label=sections[section],
+                 reason='已核对七上至九下教材目录及当前已发布的全部标准题型。')
+    revision = max(13, conn.execute(
+        'SELECT COALESCE(MAX(taxonomy_revision),0)+1 FROM knowledge_graph_releases').fetchone()[0])
+    release_id = f'kgr_intake_{revision}'
+    try:
+        candidate, catalog, keys = _candidate(base, 'types', [group], release_id=release_id,
+                                               revision=revision, automatic=True)
+    except (ClassificationReserveInvalid, ValueError, StopIteration):
+        return ''
+    stage_release(db_path, candidate, actor_ref='intake', source_reference=str(job_id),
+                  taxonomy_catalog=catalog, external_connection=conn)
+    activate_release(db_path, release_id, expected_active_release_id=active, actor_ref='intake',
+                     reason='六册题型核对', external_connection=conn)
+    versions = conn.execute("SELECT v.question_id,v.evidence_version_id FROM question_solution_evidence_versions v "
+        "JOIN questions q ON q.id=v.question_id WHERE q.is_deleted=0 AND v.status IN ('approved','proposed')").fetchall()
+    inherit_release_links_many(conn, db_path=db_path, versions=[(r[0], r[1]) for r in versions],
+                               graph_release_id=release_id)
+    affected = {r[0] for r in versions}
+    refresh_question_scope_summary_many(conn, affected, db_path=db_path, data_root=data_root)
+    refresh_derived_ownership_tags_many(conn, affected, data_root=data_root)
+    return keys['intake']
+
 
 
 def publish_classifications(*, db_path: Path, data_root: Path, prepared: Mapping[str, Any],

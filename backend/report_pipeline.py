@@ -80,10 +80,9 @@ def run_report_pipeline(
     db = open_grading_repositories(Path(db_path))
     try:
         context.raise_if_cancelled()
-        context.raise_if_cancelled()
         personal_summary = dict.fromkeys(_PERSONAL_RESULT_COUNTS, 0)
         if not import_option_only:
-            context.report(0.02, "report_pipeline", "正在生成个人报告")
+            context.report(0.02, "report_pipeline", "正在整理跨场卡点和个人报告")
             personal_summary = generate_pending_personal_reports(
                 context,
                 db=db,
@@ -152,6 +151,20 @@ def generate_pending_personal_reports(
     targets = pending_personal_report_ids(
         states["students"], regenerate_existing=regenerate_existing,
     )
+    # 已有正文的学生只补缺失或证据变化的跨场结论，不重写教师已保存的正文。
+    saved = {row["student_id"] for row in states["students"]
+             if row["can_generate"] and not row["read_error"]} - targets
+    if saved:
+        from backend.reporting.analysis_report_exporter import pending_report_reviews
+        from backend.session_analysis import assemble_session_analysis
+
+        try:
+            source = assemble_session_analysis(db, session_id, data_root=data_root, page_only=True,
+                                               include_answer_evidence=True)
+            targets.update(pending_report_reviews(db, source, reports_dir, saved))
+        except Exception as exc:
+            context.raise_if_cancelled()
+            LOGGER.warning("saved report cross-exam check unavailable (%s)", type(exc).__name__)
     if not targets:
         return dict.fromkeys(_PERSONAL_RESULT_COUNTS, 0)
     if exporter_factory is None:
@@ -173,19 +186,23 @@ def generate_pending_personal_reports(
             reports_dir=Path(reports_dir),
         )
         # 叙述与索引写入受控缓存目录供在线读取；临时 HTML 出参随目录清理。
-        exporter.export_session(
-            int(session_id),
-            PERSONAL_ANALYSIS_REPORT_TYPE,
-            student_ids=targets,
-            regenerate_existing=regenerate_existing,
-            html_only=True,
-            progress_callback=lambda done: context.report(
-                lo + (hi - lo) * min(total, int(done)) / total,
-                progress_stage,
-                f"正在生成个人报告 {min(total, int(done))}/{total}",
-            ),
-            cancel_check=context.raise_if_cancelled,
-        )
+        try:
+            exporter.export_session(
+                int(session_id),
+                PERSONAL_ANALYSIS_REPORT_TYPE,
+                student_ids=targets,
+                regenerate_existing=regenerate_existing,
+                html_only=True,
+                progress_callback=lambda done: context.report(
+                    lo + (hi - lo) * min(total, int(done)) / total,
+                    progress_stage,
+                    f"正在整理跨场卡点和个人报告 {min(total, int(done))}/{total}",
+                ),
+                cancel_check=context.raise_if_cancelled,
+            )
+        finally:
+            # 只补跨场结论时，个人报告正文目录的修改时间不变。
+            _PIPELINE_STATUS_CACHE.clear()
     return {
         key: int(exporter.last_personal_summary.get(key, 0))
         for key in _PERSONAL_RESULT_COUNTS
@@ -387,14 +404,15 @@ def _report_pipeline_plan(
 
     from backend.session_analysis import assemble_session_analysis, enrich_personal_questions
 
-    cause_data = assemble_session_analysis(repositories, int(session_id), page_only=True)
+    cause_data = assemble_session_analysis(repositories, int(session_id), page_only=True, include_answer_evidence=True)
     personal_states = personal_report_states(
         repositories, int(session_id), Path(reports_dir), data=cause_data, include_generation_scope=True,
     )["students"]
     personal_pending_ids = pending_personal_report_ids(
         personal_states, regenerate_existing=regenerate_existing,
     )
-    personal_total = sum(entry["can_generate"] for entry in personal_states)
+    eligible = {entry["student_id"] for entry in personal_states if entry["can_generate"]}
+    personal_total = len(eligible)
     report_data = None
     if personal_pending_ids:
         # 个人报告需要作答、题面和题库依据。错因预估可共用这份文字数据。
@@ -415,17 +433,17 @@ def _report_pipeline_plan(
         int(session_id),
         PERSONAL_ANALYSIS_REPORT_TYPE,
         reports_dir=Path(reports_dir),
-        student_ids=personal_pending_ids,
+        student_ids=eligible,
         # 错因预估已在上面按手动口径算过，这里不重复计算。
         include_causes=False,
         regenerate_existing=regenerate_existing,
-        prepared_data=report_data,
-    ) if personal_pending_ids else {
+        prepared_data=report_data or cause_data,
+    ) if eligible else {
         "call_count": 0,
         "cache_hits": 0,
         "estimated_total_tokens": 0,
     }
-    complete = not cause_plan["pending_questions"] and not personal_pending_ids
+    complete = not cause_plan["pending_questions"] and not personal_plan["call_count"]
     return {
         "auto_generate": bool(state.get("auto_generate", True)),
         "configured": configured,
@@ -440,7 +458,7 @@ def _report_pipeline_plan(
         },
         "themes": {"pending_patterns": 0, "call_count": 0, "estimated_tokens": 0},
         "personal_reports": {
-            "pending": len(personal_pending_ids),
+            "pending": int(personal_plan["call_count"]),
             "total": personal_total,
             "call_count": int(personal_plan["call_count"]),
             "cache_hits": int(personal_plan["cache_hits"]),

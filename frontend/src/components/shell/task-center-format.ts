@@ -16,6 +16,7 @@ const names: Record<string, string> = {
   individual_report: '生成学生个人报告', question_bank_sync: '考试试题入库与分析',
   question_import: '试卷导入', tagging_sync: '题目标签与判定点分析',
   criterion_backfill: '补齐题目判定点', question_bank_repair: '补齐题库资料',
+  question_generation: '数学 AI 生题',
   classification_organize: '整理分类储备', classification_publish: '确认分类建议',
   chapter_type_organize: '整理章节题型建议',
   question_type_pool: '整理题型储备', question_type_pool_publish: '发布新题型',
@@ -77,7 +78,7 @@ export function questionImportOutcome(job: JobResponse): TaskOutcome {
   }
   const note = '题目记录已入库。标签和判定点分析另行处理。'
   if (status === 'needs_review') {
-    return { label: '等待教师核对', tone: 'warning', note }
+    return { label: '已入库', tone: 'success', note: '试卷已保存，可随时在试卷库打开原卷对照。' }
   }
   if (status === 'imported' || (count(result.imported_papers) > 0
     && items(result.imported_paper_ids) > 0 && count(result.question_count) > 0)) {
@@ -94,6 +95,19 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '正在取消', tone: 'neutral', note: '已请求取消，等待当前处理阶段停止。' }
   }
   const result = job.result
+  if (job.job_type === 'question_generation' && job.status === 'succeeded') {
+    if (result.status === 'unknown') return { label: '结果未知', tone: 'warning', note: '请在生题记录核实请求结果，暂不重复发送。' }
+    if (result.needs_review) return { label: '待处理', tone: 'warning', note: '请到生题白板查看题卡上的提示。' }
+    if (result.status === 'failed' || result.status === 'partial') {
+      return { label: result.status === 'failed' ? '未完成' : '部分完成', tone: 'warning', note: '请在生题记录中查看原因。' }
+    }
+    if (Array.isArray(result.model_usage)) {
+      const calls = result.model_usage.flatMap(u =>
+        u && typeof u.model === 'string' && Number.isInteger(u.calls)
+          ? [(u.role === 'general' ? '通用' : '命题') + ' · ' + u.model + ' ' + u.calls + ' 次'] : [])
+      if (calls.length) return { label: '已完成', tone: 'success', note: calls.join('，') }
+    }
+  }
   if (job.job_type === 'question_import' && TERMINAL_JOB_STATUSES.has(job.status)) {
     return questionImportOutcome(job)
   }
@@ -135,6 +149,13 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     const reason = result.stop_category === 'first_batch_rejected' ? '首批分析未通过校验。' : '任务已停止。'
     return { label: result.outcome === 'failed' ? '未完成' : '部分完成', tone: 'warning',
       note: `${reason}${notSent} 道题未发送，可从题库继续补齐。` }
+  }
+  const pendingClassification = items(result.classification_pending_question_ids)
+  if (pendingClassification && ['question_bank_repair', 'knowledge_link'].includes(job.job_type)) {
+    const attention = count(result.needs_attention_count)
+    return { label: '部分完成', tone: 'warning',
+      note: (attention ? `仍有 ${attention} 道题的资料需要处理。` : '')
+        + `${pendingClassification} 道题的分类请求需要核对。可在题库任务记录中免费恢复已有返回。` }
   }
   if (job.job_type === 'question_bank_repair'
     && typeof result.needs_attention_count === 'number' && Number.isFinite(result.needs_attention_count)) {
@@ -180,7 +201,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '待核对分值', tone: 'warning', note: '评分步骤已就绪，请进入本场赋分核对并保存。' }
   }
   if (job.job_type === 'config_generation' && result.config_saved === true && items(result.classification_pending_source_refs)) {
-    return { label: '评分依据已保存', tone: 'success', note: '知识点或关键步骤关联可在题库继续补齐。' }
+    return { label: '评分依据已保存', tone: 'success', note: '可在本场分析结果中核对分类记录，不影响批改。' }
   }
   const summary = mapping(result.summary)
   const failed = count(result.failed_count) || count(result.failed) || items(result.failed_question_ids)
@@ -197,7 +218,7 @@ export function taskOutcome(job: JobResponse): TaskOutcome {
     return { label: '未完成', tone: 'error', note: '本次处理已结束，但业务结果未完成；请返回原操作页面检查。' }
   }
   if (['class_analysis_generate', 'class_analysis'].includes(job.job_type) && result.status === 'not_configured') {
-    return { label: '未完成', tone: 'warning', note: 'AI 整理未运行：请先在 设置 → AI 与数据 绑定内容生成模型，再到成绩中心点「AI 整理」。' }
+    return { label: '未完成', tone: 'warning', note: 'AI 整理未运行：请先在 设置 → AI 与数据 绑定通用模型，再到成绩中心点「AI 整理」。' }
   }
   if (partial) {
     const reason = result.exam_intake_complete === false ? '题库入库尚未完成。'
@@ -302,6 +323,7 @@ const pageTargets: Record<string, { path: string; source: WorkspaceRouteId }> = 
   question_import: { path: '/question-bank', source: 'question-bank' },
   tagging_sync: { path: '/question-bank', source: 'question-bank' },
   question_bank_repair: { path: '/question-bank', source: 'question-bank' },
+  question_generation: { path: '/question-generation', source: 'question-bank' },
   criterion_backfill: { path: '/question-bank', source: 'question-bank' },
   knowledge_link: { path: '/question-bank', source: 'question-bank' },
   answer_draft: { path: '/question-bank', source: 'question-bank' },

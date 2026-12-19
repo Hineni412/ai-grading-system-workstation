@@ -218,7 +218,7 @@ async function loadRoute(): Promise<void> {
   if (store.sessionId !== id || !store.workspace) return
   activeStage.value = defaultStage.value
   const { scanReviewSession, scanReviewScrollTop: savedTop, scanReviewQuestion, scanReviewSpotCheck,
-    scanReviewFilter, scanReviewComparing } = router.options.history.state
+    scanReviewFilter } = router.options.history.state
   const scanReviewScrollTop = scanReviewSession === id ? savedTop : null
   // 仅在进入时定位工作台点选的步骤，后续仍按教师切换和批改进度显示。
   if (typeof route.query.stage === 'string') {
@@ -237,7 +237,6 @@ async function loadRoute(): Promise<void> {
     questionId: typeof scanReviewQuestion === 'string' ? scanReviewQuestion : null,
     spotCheck: scanReviewSpotCheck === true,
     filter: scanReviewFilter === 'pending' || scanReviewFilter === 'spot' ? scanReviewFilter : 'all',
-    comparing: scanReviewComparing === true,
   }
 }
 

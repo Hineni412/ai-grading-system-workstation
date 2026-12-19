@@ -9,6 +9,7 @@ import brandMarkUrl from '../../assets/brand-mark.svg'
 import { gradingRunRouteDefinition, navigationGroups, scoreImportRouteDefinition, settingsNavigationItems, type WorkspaceRouteDefinition } from '../../navigation'
 import { useSessionStore } from '../../stores/session'
 import { moveNavigationFocus } from '../../lib/navigation-focus'
+import { prepareDestination } from '../../router/warmup'
 import AppIcon from './AppIcon.vue'
 import ExamContextSwitcher from './ExamContextSwitcher.vue'
 import { resolveNavigationTarget } from './navigation-target'
@@ -34,6 +35,7 @@ const router = useRouter()
 function prepareRoute(event: Event) {
   const link = event.target instanceof Element && event.target.closest<HTMLAnchorElement>('a.app-sidebar__route-link')
   if (!link) return
+  prepareDestination(router, link.pathname)
   void loadRouteLocation(router.resolve(link.pathname)).catch(() => {})
 }
 const sessionStore = useSessionStore()

@@ -148,6 +148,44 @@ def render_report(report: dict) -> str:
         series = [" / ".join(f"{value:.1f}" for value in row["memory"][key].values()) for key in MEMORY]
         lines.append(f"| {PAGES[page]} | {PHASES[phase]} | " + " | ".join(series) + " |")
 
+    screens = [
+        (number, row) for number, run in enumerate(report["runs"], 1)
+        for row in run["operations"] if row.get("visible_ms") is not None
+    ]
+    if screens:
+        lines += [
+            "",
+            "浏览器从开始导航到当前考试名称和最近考试首行都绘制完成的耗时，单位为毫秒。"
+            "完整应用单列接管后相同内容的绘制时间。启动浏览器单独计时。首次打开总耗时还包含测试窗口和测量环境的初始化。",
+            "",
+            "| 轮次 | 工作台 | 浏览器进程启动 | 导航至内容可见 | 导航至完整应用绘制 | 启动至内容可见 |",
+            "|---:|---|---:|---:|---:|---:|",
+        ]
+        for number, row in screens:
+            navigation = row["visible_ms"]
+            total = row["before_navigation_ms"] + navigation if "before_navigation_ms" in row else "—"
+            lines.append(f"| {number} | {PHASES[row['phase']]} | {row.get('browser_launch_ms', '—')} | "
+                         f"{navigation} | {row.get('app_visible_ms') or '—'} | {total} |")
+
+    exam_reads = [
+        (number, row, request)
+        for number, run in enumerate(report["runs"], 1)
+        for row in run["operations"] for request in row["api"]
+        if "exam_read_ms" in request
+    ]
+    if exam_reads:
+        lines += [
+            "",
+            "考试数据从请求交给读取线程到文件读取和版本核对完成的耗时。请求总耗时还包括接口处理和传输。"
+            "仅列出实际读取已保存数据的请求，按请求发起时所在页面归类。",
+            "",
+            "| 轮次 | 页面 | 操作 | 请求 | 读取毫秒 | 请求总毫秒 |",
+            "|---:|---|---|---|---:|---:|",
+        ]
+        for number, row, request in exam_reads:
+            lines.append(f"| {number} | {PAGES[row['page']]} | {PHASES[row['phase']]} | "
+                         f"`{request['path']}` | {request['exam_read_ms']} | {request['ms']} |")
+
     slowest = {}
     for run in report["runs"]:
         for row in run["operations"]:

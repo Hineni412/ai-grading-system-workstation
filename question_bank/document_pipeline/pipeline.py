@@ -8,8 +8,6 @@ from collections.abc import Iterable, Mapping
 from dataclasses import asdict
 from pathlib import Path, PurePosixPath
 
-from docx import Document
-
 from .adapters import (
     ImagePreprocessor,
     LocalOcrAdapter,
@@ -45,7 +43,7 @@ from .contracts import (
     snapshot_to_payload,
 )
 from .math_omml import build_math_expression
-from .word_renderer import SharedWordQuestionRenderer, WordStyleProfile, validate_docx
+from .word_renderer import WordStyleProfile, validate_docx
 
 _QUESTION_MARKER = re.compile(
     r"^\s*(?:第\s*)?(?P<number>\d{1,3})(?:\s*题|[.．、)）:]|\s)",
@@ -297,36 +295,24 @@ class QuestionDocumentPipeline:
         if not selected:
             raise DocumentPipelineValidationError("export contains no question")
 
-        profile = style or WordStyleProfile()
-        renderer = SharedWordQuestionRenderer(
-            style=profile,
-            asset_resolver=self.resolve_asset,
-        )
-        document = Document()
-        document.add_heading(command.title, level=0)
-        fallbacks = []
-        for question in selected:
-            document.add_heading(f"{question.question_number}.", level=2)
-            fallbacks.extend(
-                renderer.add_text(
-                    document,
-                    question.question_text,
-                    question_id=question.question_id,
-                    expressions=question.math_expressions,
-                )
-            )
-            if (
-                command.include_answers
-                and question.answer.status == ReviewState.TEACHER_VERIFIED
-            ):
-                document.add_paragraph("答案：")
-                fallbacks.extend(
-                    renderer.add_text(
-                        document,
-                        question.answer.text,
-                        question_id=f"{question.question_id}-answer",
-                    )
-                )
+        from question_bank.exporters.print_settings import PaperPrintLayout
+        from question_bank.exporters.print_layout import PrintDraft
+        from question_bank.exporters.print_word import word_document
+        from .legacy_exports import PublishedMathMetadata
+
+        spec = PaperPrintLayout().model_dump()
+        profile = style or WordStyleProfile(body_size_pt=spec["fonts"][3] * .75)
+        if style is not None:
+            spec["fonts"][3] = spec["fonts"][4] = spec["fonts"][5] = style.body_size_pt / .75
+        rows, fallbacks = [], []
+        for index, q in enumerate(selected, 1):
+            approved = command.include_answers and q.answer.status == ReviewState.TEACHER_VERIFIED
+            metadata = PublishedMathMetadata(q.content_revision, q.math_expressions, None)
+            rows.append(dict(id=index, question_text=q.question_text, _display_number=q.question_number,
+                             answer_text=q.answer.text if approved else "", _answer_key=approved,
+                             _metadata=metadata, _fallbacks=fallbacks, _source_id=q.question_id))
+        spec["answer_key"] = any(row["_answer_key"] for row in rows)
+        document = word_document(PrintDraft(command.title), spec, rows, self.workspace_root, "student")
 
         output = Path(command.output_path).resolve()
         output.parent.mkdir(parents=True, exist_ok=True)

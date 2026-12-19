@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import sqlite3
 from collections import Counter, defaultdict
@@ -413,7 +414,14 @@ def load_exams(db, reports_dir, sessions, student_ids, *, data_root, sources=Non
     reader = ExamReader(db, reports_dir, data_root)
     with reader.stack:
         for sid, name in sessions.items():
-            exams, _, data = reader.read(sid, name)
+            try:
+                exams, _, data = reader.read(sid, name)
+            except Exception as exc:
+                if sources is None:
+                    raise
+                # 报告只把往场当作辅助材料，单场不可读不应中断其他场次与本场正文。
+                logging.getLogger(__name__).warning("personal prior exam unavailable (%s)", type(exc).__name__)
+                continue
             # Reuse a cold read only for this report. A warm projection requires no class read.
             if sources is not None and data is not None:
                 sources[sid] = replace(data, students=[s for s in data.students if s.student_id in student_ids],

@@ -5,7 +5,12 @@ import json
 from pathlib import Path
 
 from backend.class_analysis import ClassAnalysisStateStore
-from integration.data_generation import data_versions, file_state, grading_read_token, question_bank_read_token
+from integration.data_generation import (
+    data_versions,
+    file_state,
+    grading_read_token,
+    question_bank_read_token,
+)
 
 from .classroom_results import prior_exam
 
@@ -25,7 +30,7 @@ def source_version(db, session_id, reports_dir, bank_path=None):
     analysis_path = ClassAnalysisStateStore(reports_dir)._path(session_id)
     # Saved lesson revisions use logical versions, independent of the local file ID.
     bank = question_bank_read_token(bank_path, include_file_identity=False)
-    return json.loads(json.dumps([grading, file_state(analysis_path), bank, "classroom-v7"], default=str))
+    return json.loads(json.dumps([grading, file_state(analysis_path), bank, "classroom-v8"], default=str))
 
 
 def build(db, *, session_id, class_name, reports_dir, data_root, bank_path,

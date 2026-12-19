@@ -48,7 +48,6 @@ export interface ReviewOverviewPosition {
   questionId: string | null
   spotCheck: boolean
   filter: OverviewFilter
-  comparing: boolean
 }
 
 export interface InterventionSummary {

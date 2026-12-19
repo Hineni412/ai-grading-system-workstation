@@ -203,7 +203,7 @@ async function submit(method: 'local' | 'whole_paper' = 'local'): Promise<void> 
     if (method === 'whole_paper' && !readToken.value) {
       if (!await confirm({
         title: '用 AI 整卷识读？',
-        message: `将把${answerFile ? '这份试卷与答案' : '这个文件'}一次发送给内容生成模型，可能产生一次模型调用费用。返回后请逐题核对，后续 AI 分析单独确认。`,
+        message: `将把${answerFile ? '这份试卷与答案' : '这个文件'}一次发送给通用模型，可能产生一次模型调用费用。返回后请逐题核对，后续 AI 分析单独确认。`,
         confirmLabel: '确认整卷识读',
       })) return
       readToken.value = createClientRequestToken()

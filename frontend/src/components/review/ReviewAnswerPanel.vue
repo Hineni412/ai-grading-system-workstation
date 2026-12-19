@@ -262,8 +262,8 @@ watch([() => props.sessionId, () => props.questionId, currentPartOnly], loadPrev
     aria-label="题目与答案"
     @keydown.esc="closeOnEscape"
   >
-    <header v-if="props.embedded !== true" class="review-answer-panel__header">
-      <h3><button type="button" class="review-answer-panel__drag-handle"
+    <header v-if="props.embedded !== true" class="review-answer-panel__header question-heading">
+      <h3 class="question-number"><button type="button" class="review-answer-panel__drag-handle"
         aria-label="移动题目与答案题卡，按方向键调整位置" title="拖动题卡或按方向键微调"
         @pointerdown="startDrag" @pointermove="moveCard" @pointerup="stopDrag"
         @pointercancel="stopDrag" @lostpointercapture="stopDrag" @keydown="moveWithKeys"
@@ -276,7 +276,7 @@ watch([() => props.sessionId, () => props.questionId, currentPartOnly], loadPrev
     </header>
 
     <div v-show="!collapsed" :key="`${sessionId}:${questionId}`" class="review-answer-panel__scroll">
-      <section class="review-answer-panel__section review-answer-panel__stem"
+      <section class="review-answer-panel__section review-answer-panel__stem question-reading"
         :aria-labelledby="diagnosis ? undefined : 'review-answer-question-title'" :aria-label="diagnosis ? '原题' : undefined">
         <h4 v-if="!diagnosis" id="review-answer-question-title">{{ currentPartOnly ? `第 ${subIndex} 小问题干` : '原题' }}</h4>
         <div v-else-if="subIndex !== null && !partUnavailable" class="diagnosis-stem-switch">

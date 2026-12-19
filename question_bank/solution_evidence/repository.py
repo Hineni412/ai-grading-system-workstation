@@ -849,7 +849,7 @@ class SolutionEvidenceProjectionWriter:
                 question_ref=str(question.question_id),
                 model_name=model_name,
                 operation_id=operation_id,
-                persist_proposals=True,
+                persist_proposals=False,
             )
             normalized_payload = convergence.payload
             additional_allowed = convergence.canonical_term_ids

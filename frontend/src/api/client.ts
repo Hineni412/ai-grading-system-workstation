@@ -13,6 +13,8 @@ export interface ApiRequestOptions<T> {
   decode: ResponseDecoder<T>
   signal?: AbortSignal
   timeoutMs?: number
+  cache?: RequestCache
+  priority?: RequestPriority
   onResponseHeaders?: (headers: Headers) => void
   notModified?: () => T
 }
@@ -235,6 +237,8 @@ export function createApiClient(
               method,
               headers,
               body,
+              ...(options.cache && { cache: options.cache }),
+              ...(options.priority && { priority: options.priority }),
               signal: controller.signal,
             })
             const responseRequestId = response.headers.get('x-request-id')?.trim() || requestId

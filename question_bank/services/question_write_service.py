@@ -397,6 +397,7 @@ class _TagAnalysisWriteBatch:
         confidence: float | None,
         taxonomy_governance: object | None,
         fill_missing_only: bool = False,
+        pending_fields: Sequence[str] = (),
         beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> bool:
         resolver = self._resolver
@@ -416,6 +417,7 @@ class _TagAnalysisWriteBatch:
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
             fill_missing_only=fill_missing_only,
+            pending_fields=pending_fields,
             beyond_volume_solution=beyond_volume_solution,
             connection=self.connection,
             question_input=self.question_inputs.get(int(question_id)),
@@ -456,8 +458,6 @@ class QuestionBankWriteService:
     def add_question(self, question: QuestionCreate) -> int:
         """Insert an imported question through the canonical write boundary."""
 
-        _validate_question_create(question)
-        stem, stem_source = prepare_stem_for_import(question.question_text.strip())
         initialize_database(self.db_path, data_root=self.data_root)
         from question_bank.services.duplicate_analysis_copy_service import (
             copy_duplicate_analysis,
@@ -465,40 +465,47 @@ class QuestionBankWriteService:
         )
         with connect(self.db_path, data_root=self.data_root, projection_write_kind='materials') as conn:
             conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute(
-                """
-                INSERT INTO questions (
-                    paper_id, question_number, question_type, question_text,
-                    answer_text, source_file, page_range, image_paths,
-                    difficulty, needs_review, has_images, needs_image_review
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    question.paper_id,
-                    question.question_number.strip(),
-                    _clean_optional(question.question_type),
-                    stem,
-                    _clean_optional(question.answer_text),
-                    _clean_optional(question.source_file),
-                    _clean_optional(question.page_range),
-                    json.dumps(question.image_paths, ensure_ascii=False),
-                    _clean_optional(question.difficulty),
-                    int(question.needs_review),
-                    int(question.has_images),
-                    int(question.needs_image_review),
-                ),
-            )
-            question_id = int(cursor.lastrowid)
-            save_question_rich_content(
-                question_id, root=self.data_root / "question_bank" / "rich_content", **stem_source,
-            )
-            # Explicit input takes precedence over labels inherited from an
-            # identical older question. The duplicate helper fills empty types.
-            _insert_imported_tags(conn, question_id, question.tags)
+            question_id = self.insert_in_transaction(conn, question)
             source_id = link_new_question_duplicate(conn, question_id=question_id, data_root=self.data_root)
         if source_id is not None:
             copy_duplicate_analysis(self.db_path, source_question_id=source_id,
                                     target_question_id=question_id, data_root=self.data_root)
+        return question_id
+
+    def insert_in_transaction(self, conn, question: QuestionCreate) -> int:
+        """Insert canonical material inside an import or generation publication transaction."""
+        _validate_question_create(question)
+        stem, stem_source = prepare_stem_for_import(question.question_text.strip())
+        cursor = conn.execute(
+            """
+            INSERT INTO questions (
+                paper_id, question_number, question_type, question_text,
+                answer_text, source_file, page_range, image_paths,
+                difficulty, needs_review, has_images, needs_image_review
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                question.paper_id,
+                question.question_number.strip(),
+                _clean_optional(question.question_type),
+                stem,
+                _clean_optional(question.answer_text),
+                _clean_optional(question.source_file),
+                _clean_optional(question.page_range),
+                json.dumps(question.image_paths, ensure_ascii=False),
+                _clean_optional(question.difficulty),
+                int(question.needs_review),
+                int(question.has_images),
+                int(question.needs_image_review),
+            ),
+        )
+        question_id = int(cursor.lastrowid)
+        save_question_rich_content(
+            question_id, root=self.data_root / "question_bank" / "rich_content", **stem_source,
+        )
+        # Explicit input takes precedence over labels inherited from an
+        # identical older question. The duplicate helper fills empty types.
+        _insert_imported_tags(conn, question_id, question.tags)
         return question_id
 
     def save_tag_analysis(
@@ -512,6 +519,7 @@ class QuestionBankWriteService:
         confidence: float | None = None,
         taxonomy_governance: object | None = None,
         fill_missing_only: bool = False,
+        pending_fields: Sequence[str] = (),
         beyond_volume_solution: Mapping[str, Any] | None = None,
     ) -> bool:
         """Persist one governed analysis without rewriting unrelated tags."""
@@ -528,6 +536,7 @@ class QuestionBankWriteService:
                 confidence=confidence,
                 taxonomy_governance=taxonomy_governance,
                 fill_missing_only=fill_missing_only,
+                pending_fields=pending_fields,
                 beyond_volume_solution=beyond_volume_solution,
             )
         initialize_database(self.db_path, data_root=self.data_root)
@@ -542,6 +551,7 @@ class QuestionBankWriteService:
             taxonomy_governance=taxonomy_governance,
             resolver=resolver,
             fill_missing_only=fill_missing_only,
+            pending_fields=pending_fields,
             beyond_volume_solution=beyond_volume_solution,
         )
         if not saved:
@@ -560,6 +570,7 @@ class QuestionBankWriteService:
         taxonomy_governance: object | None,
         resolver: CurrentKnowledgeResolver,
         fill_missing_only: bool = False,
+        pending_fields: Sequence[str] = (),
         beyond_volume_solution: Mapping[str, Any] | None = None,
         connection=None,
         question_input: Any | None = None,
@@ -579,9 +590,6 @@ class QuestionBankWriteService:
             ).fetchone()
             if question is None:
                 return False
-            present_types = {str(row[0]) for row in conn.execute(
-                "SELECT DISTINCT tag_type FROM question_tags WHERE question_id=? AND TRIM(tag_value)<>''",
-                (int(question_id),))} if fill_missing_only else set()
             derived = derived_by_question.pop(int(question_id)) if (
                 derived_by_question is not None and int(question_id) in derived_by_question
             ) else _derived_ownership(
@@ -592,7 +600,11 @@ class QuestionBankWriteService:
             )
             # prerequisite 也属派生维度（来自 supporting_prerequisite 关联），
             # 重打时同样清理非手工旧值后由 _derived_ownership 重写。
-            covered = tuple(_TAG_ANALYSIS_MAP.values()) + (
+            # 只替换本次确实核对过的维度。漏项不能清空之前的有效值。
+            covered = tuple(
+                dimension for field, dimension in _TAG_ANALYSIS_MAP.items()
+                if field not in pending_fields and "tag_analysis" not in pending_fields
+            ) + (
                 *_RETIRED_ANALYSIS_TAG_TYPES,
                 "prerequisite",
                 _TAG_STATUS_TYPE,
@@ -664,7 +676,10 @@ class QuestionBankWriteService:
                     )
                 )
             rows = _dedupe_tag_rows(rows)
-            if fill_missing_only:
+            if fill_missing_only or pending_fields:
+                present_types = {str(row[0]) for row in conn.execute(
+                    "SELECT DISTINCT tag_type FROM question_tags WHERE question_id=? AND TRIM(tag_value)<>''",
+                    (int(question_id),))}
                 rows = [row for row in rows if row[1] not in present_types]
             conn.executemany(
                 """
@@ -697,7 +712,7 @@ class QuestionBankWriteService:
                     difficulty_value = (
                         f"{max(1.0, min(10.0, max_formula)):.1f}"
                     )
-            if fill_missing_only:
+            if fill_missing_only or "part_features" in pending_fields or "tag_analysis" in pending_fields:
                 try:
                     retain_difficulty = 1 <= float(question['difficulty']) <= 10
                 except (TypeError, ValueError):
@@ -719,7 +734,7 @@ class QuestionBankWriteService:
                         else None
                     ),
                     (_clean_optional(question['reason']) or _clean_optional(analysis.reason))
-                    if fill_missing_only else _clean_optional(analysis.reason),
+                    if fill_missing_only or not analysis.reason else _clean_optional(analysis.reason),
                     int(question_id),
                 ),
             )
@@ -729,7 +744,10 @@ class QuestionBankWriteService:
             )
 
             if not fill_missing_only:
-                record_predicted_patterns(conn, int(question_id), analysis.predicted_error_patterns)
+                incomplete = {"tag_analysis", "predicted_error_patterns"}.intersection(pending_fields)
+                if not incomplete or analysis.predicted_error_patterns:
+                    record_predicted_patterns(conn, int(question_id), analysis.predicted_error_patterns,
+                                              replace_candidates=not incomplete)
             # 标准难度：独立表存储特征与公式版本。
             if part_records:
                 from question_bank.services import standard_difficulty
@@ -1454,7 +1472,7 @@ class QuestionBankWriteService:
     ) -> QuestionWriteResult:
         """Append a single direct key step without rewriting criteria or exam snapshots."""
         from question_bank.services.question_read_service import QuestionBankReadService
-        from question_bank.services.repair_preview import manual_skill_points, stored_repair_rows
+        from question_bank.services.repair_preview import manual_skill_points, repair_preview
         from question_bank.solution_evidence.contracts import requires_key_step
         from question_bank.solution_evidence.knowledge_links import (
             LINK_JOB_KIND, TEACHER_KIND, carry_forward_effective_links, replace_point_links,
@@ -1476,7 +1494,10 @@ class QuestionBankWriteService:
                 (graph_release_id, skill_key),
             ).fetchone():
                 raise ValueError("Unknown key step")
-            item = stored_repair_rows(reader, [question_id]).get(question_id, {})
+            # A teacher may still complete an old protected point explicitly.
+            # Eligibility is independent of the daily material-repair queue.
+            reserve = repair_preview(reader, 'all', [question_id], response_mode='reserve')
+            item = next(iter(reserve['items']), {})
             if (item.get('evidence_version_id') != evidence_version_id
                     or (part_id, point_id) not in manual_skill_points(item)):
                 raise QuestionWriteConflict(current)
@@ -1736,6 +1757,49 @@ class QuestionBankWriteService:
         self._schedule_upload_recycle(upload_id)
         return upload
 
+    def upload_part(self, filename: str, size: int, digest: str, token: str,
+                    offset: int, chunk: bytes) -> dict:
+        """Probe with an empty body. Only publish a fully verified upload."""
+        from question_bank.atomic_files import write_json_atomic
+        safe = _safe_client_filename(filename)
+        suffix = Path(safe).suffix.casefold()
+        if (suffix not in {".docx", ".pdf"} or not 0 < size <= self.max_upload_bytes
+                or not re.fullmatch("[0-9a-f]{64}", digest)
+                or (token and not re.fullmatch("[0-9a-f]{32}", token))
+                or not 0 <= offset <= size or len(chunk) > min(4 * 1024**2, size - offset)):
+            raise ValueError("invalid chunk")
+        if not token:
+            if chunk:
+                raise ValueError("missing token")
+            token = uuid.uuid4().hex
+            root = self._controlled_staging_path("uploads", token)
+            root.mkdir(parents=True)
+            upload = StagedImportUpload(upload_id=token, filename=safe, suffix=suffix,
+                                        size=size, sha256=digest)
+            with track_storage_paths(self.data_root, root):
+                write_json_atomic(root / "upload.json", {**upload.to_dict(), "partial": True})
+            self._schedule_upload_recycle(token)
+            return {"token": token, "offset": 0}
+        manifest = self._controlled_staging_path("uploads", token, "upload.json")
+        path = self._controlled_staging_path("uploads", token, f"source{suffix}")
+        with _shared_request_lock(manifest), track_storage_paths(self.data_root, path, manifest):
+            meta = json.loads(manifest.read_text(encoding="utf-8"))
+            if (meta.get("upload_id") != token or meta.get("filename") != safe or meta.get("size") != size
+                    or meta.get("sha256") != digest or meta.get("payload_recycled_at")
+                    or meta.get("archived_source")):
+                raise ValueError("upload changed")
+            current = path.stat().st_size if path.exists() else 0
+            if meta.get("partial") and chunk and offset == current:
+                with path.open("ab") as target:
+                    target.write(chunk)
+                current += len(chunk)
+            if current == size and meta.get("partial"):
+                if _file_size_and_sha256(path) != (size, digest):
+                    raise ValueError("upload checksum mismatch")
+                meta.pop("partial")
+                write_json_atomic(manifest, meta)
+            return {"token": token, "offset": current}
+
     def _schedule_upload_recycle(self, upload_id: str) -> None:
         schedule_storage_reclaim(
             self.data_root, "import_uploads", upload_id,
@@ -1832,6 +1896,8 @@ class QuestionBankWriteService:
         with _shared_request_lock(manifest_path):
             try:
                 manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if manifest.get("partial"):
+                    raise ValueError("upload is not complete")
                 raw_filename = str(manifest["filename"])
                 safe_filename = _safe_client_filename(raw_filename)
                 upload = StagedImportUpload(
@@ -2768,6 +2834,7 @@ def _paper_delete_asset_candidates(
     scope: _PaperDeleteScope,
 ) -> list[str]:
     raw_selected: list[object] = [row["source_file"] for row in paper_rows]
+    raw_selected.extend(f"question_bank/rich_content/paper_{row['id']}.review.json" for row in paper_rows)
     deleted = json.dumps(scope.delete_question_ids)
     selected_questions = "IN (SELECT value FROM json_each(?))"
     if scope.delete_question_ids:
@@ -3413,6 +3480,16 @@ def _catalog_ownership_indexes() -> tuple[dict[str, str], dict[str, str]]:
     return section_ids, scope_values
 
 
+def teacher_owns_classification(conn: sqlite3.Connection, question_id: int, version: str | None) -> bool:
+    return bool(conn.execute(
+        "SELECT 1 FROM question_tags WHERE question_id=? AND source IN ('manual','teacher') "
+        "AND tag_type IN ('knowledge_point','secondary_type','exam_scope','curriculum_section') "
+        "UNION ALL SELECT 1 FROM own_evidence_point_knowledge_links WHERE question_id=? "
+        "AND source_kind='teacher' AND (? IS NULL OR evidence_version_id=?) LIMIT 1",
+        (question_id, question_id, version, version)).fetchone())
+
+
+
 def sync_question_type_labels(
     conn: sqlite3.Connection, question_id: int, primary_type_key: str,
     secondary_type_keys: Iterable[str], resolver: CurrentKnowledgeResolver, *,
@@ -3428,6 +3505,8 @@ def sync_question_type_labels(
     expected = expected_release_id or release_id
     if active is None or str(active[0]) != expected:
         raise ValueError("question type release changed before persistence")
+    if source != 'manual' and teacher_owns_classification(conn, question_id, expected_evidence_version_id):
+        return ()
     primary = str(primary_type_key or "").strip()
     secondary = tuple(str(key).strip() for key in secondary_type_keys)
     if ((not primary and secondary) or len(secondary) > 2 or len(set(secondary)) != len(secondary)
@@ -3491,7 +3570,7 @@ def sync_question_type_labels(
         chapter = curriculum_knowledge_node(chapter_of(primary))
         from question_bank.services.exam_reference import is_entrance_paper
         entrance = bool(paper and is_entrance_paper(dict(paper)))
-        new_model_type = bool(not has_type and manual_ownership is None and chapter
+        new_model_type = bool((not has_type or allow_cross_volume) and manual_ownership is None and chapter
                               and (entrance or allow_cross_volume
                                    or (volume and chapter['volume_id'] == volume['id'])))
     if new_model_type:

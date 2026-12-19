@@ -43,12 +43,13 @@ if ($BatchMode) {
             try {
                 $request = ConvertFrom-Json -InputObject $line
                 if ($null -eq $application) {
-                    foreach ($programId in @('kwps.Application', 'wps.Application', 'Word.Application')) {
+                    foreach ($programId in $officePrograms) {
                         try { $application = New-Object -ComObject $programId; break } catch {}
                     }
                     if ($null -eq $application) { throw 'No compatible Office application' }
                     $application.Visible = $false
                     try { $application.DisplayAlerts = 0 } catch {}
+                    if ($WordOnly) { $application.AutomationSecurity = 3 }
                 }
                 Convert-OfficeDocument $application $request.input $request.output
                 [Console]::WriteLine('P4PDF:{"ok":true}')

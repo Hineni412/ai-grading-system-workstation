@@ -131,13 +131,13 @@ def _read_assistant_progress(
 ) -> ExamProgress:
     session_id = int(session["id"])
     batch_id = preflight["scan_batch_id"]
-    expected = {paper["student_id"]: _original_pages(data_root, paper) for paper in papers}
+    expected = {paper["student_id"]: paper for paper in papers}
     # Older assistant results have only a task ID. Bind them using both original pages and their student.
     current = [
         row for row in assignments
         if row["student_id"] in expected and row["front_image"]
         and row["assistant_scan_batch_id"] in (None, batch_id)
-        and _original_pages(data_root, row) == expected[row["student_id"]]
+        and _same_original_pages(data_root, row, expected[row["student_id"]])
     ]
     if not any(row["assistant_task_id"] for row in current):
         return ExamProgress("created", progress, {"question_count": 0, "item_count": 0})
@@ -169,10 +169,15 @@ def _read_assistant_progress(
     return ExamProgress(state, progress, review)
 
 
-def _original_pages(root: Path, paper: dict[str, Any]) -> tuple[Path | None, Path | None]:
-    front, back = paper.get("front_image"), paper.get("back_image")
-    return (resolve_original_page_path(root, front) if front else None,
-            resolve_original_page_path(root, back) if back else None)
+def _same_original_pages(root: Path, saved: dict[str, Any], current: dict[str, Any]) -> bool:
+    # 这里只比较原页身份。相同定位无需重复访问磁盘，旧版绝对路径仍按原规则解析。
+    for field in ("front_image", "back_image"):
+        left, right = saved.get(field), current.get(field)
+        if left == right or (not left and not right):
+            continue
+        if not left or not right or resolve_original_page_path(root, left) != resolve_original_page_path(root, right):
+            return False
+    return True
 
 
 def _read_review_summary(

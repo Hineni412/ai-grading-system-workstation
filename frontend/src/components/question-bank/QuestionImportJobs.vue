@@ -6,11 +6,12 @@ import FeedbackBanner from '@/components/design-system/FeedbackBanner.vue'
 import { isAmbiguousWriteError } from '../../api/errors'
 import AppButton from '@/components/design-system/AppButton.vue'
 
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, toRef } from 'vue'
+import { Files, FolderOpen, CircleCheck, Copy, FileWarning } from '@lucide/vue'
+import { usePaperImport } from '../../stores/paper-import'
 
 import {
   questionBankApi,
-  chapterTypeCostNote,
   analysisIntakeCostNote, analysisRequestPlan,
   questionJobFailures,
   questionJobFailuresCsv,
@@ -25,40 +26,26 @@ import { useConfirm } from '../../composables/useConfirm'
 import { useQuestionBankStore } from '../../stores/question-bank'
 import { questionImportOutcome, taskOutcome } from '../shell/task-center-format'
 
-const props = withDefaults(defineProps<{
-  pendingTaxonomyCount?: number
-  pendingTaxonomyState?: 'idle' | 'loading' | 'ready' | 'empty' | 'error'
-}>(), {
-  pendingTaxonomyCount: 0,
-  pendingTaxonomyState: 'ready',
-})
-
-const pendingTaxonomyLabel = computed(() => {
-  if (props.pendingTaxonomyState === 'idle' || props.pendingTaxonomyState === 'loading') return '读取中'
-  if (props.pendingTaxonomyState === 'error') return '读取失败'
-  return String(props.pendingTaxonomyCount)
-})
-
-const emit = defineEmits<{
-  reviewTaxonomy: []
-}>()
-
 const bank = useQuestionBankStore()
 const jobStore = useJobStore()
 const { confirm } = useConfirm()
 const busy = ref(false)
 const feedback = ref('')
 const queueWarning = ref(false)
-const queuedFiles = ref<Array<{ name: string; state: string; failed?: boolean }>>([])
+const emit = defineEmits<{ proof: [id: number], close: [] }>()
+const batch = usePaperImport()
+const summary = computed(() => batch.totals)
+const firstIssue = computed(() => batch.results.find(item => item.issues > 0))
 let announceNewJobs = false
 
 // 导入时可指定教材册别，用来补齐文件名推断不出的年级/学期/教材版本。
 const volumeOptions = ref<CurriculumVolume[]>([])
-const importVolumeId = ref('')
+const importVolumeId = toRef(batch, 'volume')
 const volumeState = ref<'loading' | 'ready' | 'error'>('loading')
 
 onMounted(() => {
-  void jobStore.refreshTracked(reference => ['question_import', 'tagging_sync', 'question_bank_sync', 'chapter_type_organize'].includes(reference.jobType))
+  batch.visible = true
+  void jobStore.refreshTracked(reference => ['question_import', 'tagging_sync', 'question_bank_sync', 'chapter_type_organize', 'question_bank_repair'].includes(reference.jobType))
   void loadVolumes()
 })
 async function loadVolumes() {
@@ -70,7 +57,7 @@ async function loadVolumes() {
     const remembered = globalThis.localStorage
       ?.getItem(CURRICULUM_SCOPE_STORAGE_KEY)
       ?.trim()
-    if (remembered && catalog.volumes.some((volume) => volume.id === remembered)) {
+    if (!batch.rows.length && remembered && catalog.volumes.some((volume) => volume.id === remembered)) {
       importVolumeId.value = remembered
     }
   } catch {
@@ -81,17 +68,20 @@ async function loadVolumes() {
 const jobs = computed(() => {
   const all = Object.values(jobStore.jobs)
   const parents = all.filter(job => job.job_type === 'question_import' || job.job_type === 'tagging_sync'
+    || (job.job_type === 'question_bank_repair' && (job.status === 'failed' || job.status === 'cancelled'
+      || job.result.outcome === 'partial'))
     || (job.job_type === 'question_bank_sync' && (Number.isSafeInteger(job.result.chapter_type_job_id) || typeof job.result.chapter_type_state === 'string')))
   const attached = new Set(parents.map(job => job.result.chapter_type_job_id))
   return [...parents, ...all.filter(job => job.job_type === 'chapter_type_organize' && !attached.has(job.id))].sort((left, right) => right.id - left.id)
 })
-const hasRunningJobs = computed(() => jobs.value.some(job => !TERMINAL_JOB_STATUSES.has(job.status)))
+const hasRunningJobs = computed(() => batch.running || jobs.value.some(job => !TERMINAL_JOB_STATUSES.has(job.status)))
 defineExpose({ hasRunningJobs })
 onBeforeUnmount(() => {
+  batch.visible = false
   announceNewJobs = true
   for (const job of jobs.value) if (!TERMINAL_JOB_STATUSES.has(job.status)) jobStore.announce(job.id)
 })
-const jobTypeLabels: Record<string, string> = { question_import: '试卷导入', tagging_sync: 'AI 标注', question_bank_sync: '考试题目入库', chapter_type_organize: '章节题型整理' }
+const jobTypeLabels: Record<string, string> = { question_import: '试卷导入', tagging_sync: 'AI 标注', question_bank_sync: '考试题目入库', chapter_type_organize: '章节题型整理', question_bank_repair: '补齐题库资料' }
 
 const statusLabels: Record<string, string> = {
   queued: '等待中',
@@ -182,7 +172,7 @@ function importDetailSummary(result: Record<string, unknown>): string {
 function importFileCounts(file: Record<string, unknown>): string {
   const questions = safeCount(file, 'question_count')
   return questions > 0
-    ? `${questions} 题 · 已对应答案 ${safeCount(file, 'answer_match_count')} 题 · 待核对 ${safeCount(file, 'questions_needing_review')} 题`
+    ? `${questions} 题 · 已对应答案 ${safeCount(file, 'answer_match_count')} 题`
     : ''
 }
 
@@ -213,6 +203,7 @@ function jobCompletionNote(job: JobResponse): string {
   if (job.payload.recover_of_job_id) return job.detail || '本地恢复已有返回，不调用模型；关联完整度另见待处理清单。'
   if (!TERMINAL_JOB_STATUSES.has(job.status)) return job.detail || job.stage || '任务等待服务处理'
   if (job.job_type === 'question_import') return questionImportOutcome(job).note
+  if (job.job_type === 'question_bank_repair') return taskOutcome(job).note || job.detail
   if (job.status === 'failed') return '标签或判定点没有完成；已保存结果不会撤销。'
   if (job.status === 'cancelled') return '任务已取消；已保存结果不会撤销。'
   if (Array.isArray(job.result.not_sent_question_ids) && job.result.not_sent_question_ids.length > 0) return taskOutcome(job).note
@@ -223,55 +214,12 @@ function jobCompletionNote(job: JobResponse): string {
   return '分析任务已结束，请核对各项结果。'
 }
 
-async function chooseFiles(event: Event): Promise<void> {
+function chooseFiles(event: Event): void {
   const input = event.currentTarget as HTMLInputElement
   const files = [...(input.files ?? [])]
   input.value = ''
-  if (files.length === 0 || busy.value) return
-  busy.value = true
   feedback.value = ''
-  queueWarning.value = false
-  const volume = importVolumeId.value || undefined
-  let submitted = 0
-  let unknown = 0
-  queuedFiles.value = files.map(({ name }) => ({ name, state: '等待上传' }))
-  for (const [index, file] of files.entries()) {
-    const row = queuedFiles.value[index]!
-    if (!/\.(docx|pdf)$/i.test(file.name) || !file.size || file.size > 200 * 1024 * 1024) {
-      row.failed = true
-      row.state = !file.size ? '空文件，请重新选择' : file.size > 200 * 1024 * 1024 ? '超过 200 MB' : '仅支持 .docx 和 .pdf'
-      continue
-    }
-    let submitting = false
-    try {
-      row.state = '正在安全上传'
-      const upload = await questionBankApi.stageImport(file)
-      row.state = '正在核对导入请求'
-      const request = await questionBankApi.createImportRequest(upload.upload_id)
-      submitting = true
-      row.state = '正在提交任务'
-      const job = await questionBankApi.submitImportJob(request.request_id, volume)
-      jobStore.track(job, { announce: announceNewJobs })
-      row.state = `已提交任务 #${job.id}`
-      submitted++
-    } catch (error) {
-      row.failed = true
-      if (submitting && isAmbiguousWriteError(error)) {
-        unknown++
-        row.state = '提交结果待核对'
-      } else {
-        row.state = submitting ? '提交失败' : '上传或核对失败'
-      }
-    }
-  }
-  busy.value = false
-  queueWarning.value = submitted < files.length
-  const failed = files.length - submitted - unknown
-  feedback.value = [
-    submitted ? `${submitted} 份已提交，可在任务记录查看进度。` : '',
-    failed ? `${failed} 份未提交，请检查后重新选择这些文件。` : '',
-    unknown ? `${unknown} 份提交结果不明，请先查看任务记录，避免重复上传。` : '',
-  ].join('')
+  void batch.scan(files)
 }
 
 async function startTagging(): Promise<void> {
@@ -297,11 +245,11 @@ async function startTagging(): Promise<void> {
     if (!volumeId) return
     const preview = await questionBankApi.previewTagging(ids, volumeId)
     if (!await confirm({ title: '启动 AI 标注？',
-      message: `将对已选 ${count} 道题分析入库。${analysisIntakeCostNote(analysisRequestPlan(count, count, preview.link_plan?.request_limit))}${chapterTypeCostNote(preview)}`, confirmLabel: '启动' })) return
+      message: `将对已选 ${count} 道题分析入库。${analysisIntakeCostNote(analysisRequestPlan(count, count, preview.link_plan?.request_limit))}`, confirmLabel: '启动' })) return
     submitting = true
     const job = await questionBankApi.submitTagging(
       ids, volumeId, undefined, undefined, false, undefined,
-      preview.planned_requests ? { ...preview, confirmed: true, request_limit: preview.planned_requests } : undefined,
+      undefined,
       { ...(preview.link_plan ?? { question_count: count, request_limit: 2 * Math.ceil(count / 8) }),
         completion_version: 1, classification_request_limit: count, confirmed: true },
     )
@@ -398,19 +346,25 @@ function downloadFailures(job: JobResponse): void {
     <FeedbackBanner v-else-if="volumeState === 'error'" tone="warning" description="教材册别暂时无法读取。继续上传将按文件名推断册别。" action-label="重试" @action="loadVolumes" />
     <label v-else-if="volumeOptions.length" class="qb-volume-picker">
       <span>教材册别</span>
-      <TSelect v-select-input class="app-select" v-model="importVolumeId" :disabled="busy" aria-label="选择导入试卷的教材册别">
+      <TSelect v-select-input class="app-select" v-model="importVolumeId" :disabled="busy || batch.running || batch.started" aria-label="选择导入试卷的教材册别">
         <TOption value="" label="不指定（仅按文件名推断）" />
         <TOption v-for="volume in volumeOptions" :key="volume.id" :value="volume.id" :label="(volume.label)" />
       </TSelect>
       
     </label>
 
-    <div class="qb-jobs__actions">
+    <div v-if="!batch.started" class="paper-pickers">
       <label class="qb-file-picker">
-        <input type="file" accept=".docx,.pdf" multiple :disabled="busy || volumeState === 'loading'" @change="chooseFiles">
+        <input type="file" webkitdirectory multiple :disabled="busy || batch.running || volumeState === 'loading'" @change="chooseFiles">
+        <FolderOpen :size="23" aria-hidden="true" />
+        <span><strong>选择整个文件夹</strong><small>含子文件夹，自动跳过重复文件</small></span>
+      </label>
+      <label class="qb-file-picker">
+        <input type="file" accept=".docx,.pdf" multiple :disabled="busy || batch.running || volumeState === 'loading'" @change="chooseFiles">
+        <Files :size="23" aria-hidden="true" />
         <span>
-          <strong>{{ busy ? '正在处理…' : '选择 Word / PDF' }}</strong>
-          <small>可多选 .docx 和 .pdf，每份不超过 200 MB。选好后立即上传。</small>
+          <strong>选择 Word / PDF</strong>
+          <small>可多选 .docx 和 .pdf，每份不超过 200 MB</small>
         </span>
       </label>
       <AppButton v-if="bank.selectedCount" variant="secondary"
@@ -423,14 +377,46 @@ function downloadFailures(job: JobResponse): void {
     </div>
     <FeedbackBanner v-if="feedback" :tone="queueWarning ? 'warning' : 'info'" :description="feedback" />
 
-    <ul v-if="queuedFiles.length" class="qb-upload-queue" aria-label="本次文件队列">
-      <li v-for="(file, index) in queuedFiles" :key="index" :class="{ 'is-error': file.failed }">
-        <span>{{ file.name }}</span><strong>{{ file.state }}</strong>
-      </li>
-    </ul>
+    <section v-if="batch.rows.length || batch.ignored" class="import-summary" aria-label="本次文件队列">
+      <header aria-live="polite">
+        <strong v-if="batch.scanning">正在检查重复文件…</strong>
+        <strong v-else-if="batch.started">{{ batch.running ? '正在导入' : '导入结束' }} · 已入库 {{ summary.saved }} 份，共 {{ summary.questions }} 题</strong>
+        <strong v-else>找到 {{ batch.rows.length }} 份试卷 · 可导入 {{ batch.ready }} 份</strong>
+        <span v-if="summary.skipped > summary.auxiliary">跳过重复 {{ summary.skipped - summary.auxiliary }} 份</span>
+        <span v-if="summary.auxiliary">辅助文件 {{ summary.auxiliary }} 份</span>
+        <span v-if="summary.errors" class="warn">{{ summary.errors }} 份未完成</span>
+        <span v-if="batch.ignored">忽略其他文件 {{ batch.ignored }} 个</span>
+      </header>
+      <progress v-if="batch.started && batch.running" :max="batch.rows.length" :value="summary.saved + summary.skipped + summary.errors" />
+      <ul>
+        <li v-for="item in batch.results" :key="item.index">
+          <CircleCheck v-if="item.imported" :size="16" class="ok" />
+          <Copy v-else-if="item.skipped" :size="16" />
+          <FileWarning v-else-if="item.failed" :size="16" class="warn" />
+          <Files v-else :size="16" />
+          <span class="filename" :title="item.name">{{ item.name }}</span>
+          <small v-if="item.note">{{ item.note }}</small>
+          <span :class="{ ok: item.imported, warn: item.failed }">{{ item.label }}{{ item.imported ? ' · ' + item.questions + ' 题' : '' }}</span>
+          <AppButton v-if="item.auxiliary && !batch.running" size="small" variant="ghost" @click="batch.importAsPaper(item.index)">按试卷导入</AppButton>
+          <AppButton v-if="item.paper" variant="ghost" size="small" @click="emit('proof', item.paper)">
+            {{ item.issues ? item.issues + ' 处疑点' : '原卷对照' }}
+          </AppButton>
+        </li>
+      </ul>
+      <p v-if="!batch.started">解析成功后自动入库。有疑点的题目可以稍后校对。</p>
+      <p v-else-if="summary.issues">本次导入发现 {{ summary.issues }} 处疑点，试卷已经入库。</p>
+      <footer>
+        <AppButton v-if="!batch.started" variant="primary" :disabled="batch.running || !batch.ready" @click="batch.start()">开始导入（{{ batch.ready }}）</AppButton>
+        <template v-else>
+          <AppButton v-if="summary.retry && !batch.running" @click="batch.start(true)">重试 {{ summary.retry }} 份</AppButton>
+          <AppButton v-if="firstIssue" @click="emit('proof', firstIssue.paper)">核对疑点（{{ summary.issues }}）</AppButton>
+          <AppButton v-if="!batch.running" variant="ghost" @click="batch.reset()">继续导入</AppButton>
+          <AppButton v-if="!batch.running" variant="primary" @click="emit('close')">返回试卷库</AppButton>
+        </template>
+      </footer>
+    </section>
+    <p v-else>文件按内容去重。解析成功后自动入库，可随时对照原卷修改。</p>
 
-    <AppButton v-if="pendingTaxonomyCount || !['ready', 'empty'].includes(pendingTaxonomyState)" class="justify-self-start" variant="secondary"
-      @click="emit('reviewTaxonomy')">查看分类储备 <span class="app-button__count">新词观察 {{ pendingTaxonomyLabel }}</span></AppButton>
     <details v-if="jobs.length" class="qb-job-history">
       <summary>查看任务记录（{{ jobs.length }}）</summary>
       <div class="qb-job-list">
@@ -440,6 +426,7 @@ function downloadFailures(job: JobResponse): void {
               <strong>{{ job.payload.recover_of_job_id ? '本地恢复' : jobTypeLabels[job.job_type] }} #{{ job.id }}</strong>
               <span>{{ job.job_type === 'question_import' && TERMINAL_JOB_STATUSES.has(job.status)
                 ? questionImportOutcome(job).label
+                : job.job_type === 'question_bank_repair' ? taskOutcome(job).label
                 : statusLabels[job.status] || job.status }} · {{ Math.round(job.progress * 100) }}%</span>
             </div>
             <progress :value="job.progress" max="1">{{ Math.round(job.progress * 100) }}%</progress>
@@ -449,7 +436,7 @@ function downloadFailures(job: JobResponse): void {
             <details v-if="summary?.chapters.length" class="qb-import-detail">
               <summary>{{ summary.note }}</summary>
               <div v-for="chapter in summary.chapters" :key="chapter.label" class="qb-import-detail__group">
-                <p>{{ chapter.label }}已整理题型 · 新增 {{ chapter.newTypeCount }} 类 · 本次处理 {{ chapter.questionCount }} 题 · 待归类 {{ chapter.unclassifiedCount }} 题</p>
+                <p>{{ chapter.label }}<span v-if="chapter.newTypeCount"> · 新增 {{ chapter.newTypeCount }} 类</span><span v-if="chapter.questionCount"> · 处理 {{ chapter.questionCount }} 题</span></p>
                 <p v-for="type in chapter.types" :key="type.name">{{ type.name }} · {{ type.questionCount }} 题</p>
               </div>
             </details>
@@ -459,6 +446,7 @@ function downloadFailures(job: JobResponse): void {
             <div v-for="(file, index) in recordList(job.result.files)" :key="index">
               <strong v-if="typeof file.filename === 'string'">{{ file.filename }}</strong>
               <p v-if="importFileCounts(file)">{{ importFileCounts(file) }}</p>
+              <AppButton v-if="Number(file.paper_id) > 0" variant="ghost" size="small" @click="emit('proof', Number(file.paper_id))">原卷对照</AppButton>
               <p v-for="(reason, reasonIndex) in importReviewReasons(file)" :key="reasonIndex">{{ reason }}</p>
             </div>
             <FeedbackBanner v-for="dup in duplicatePapers(job.result)" :key="`dup-${dup.paperId}`" tone="warning">
@@ -504,8 +492,8 @@ function downloadFailures(job: JobResponse): void {
                   </ul>
                 </section>
                 <section v-if="conflictHints(job.result).length" class="qb-import-detail__group is-danger">
-                  <h4>答案不同，需核对</h4>
-                  <p class="qb-import-detail__note">新入库的题已标记为待复核，请核对答案后确认。</p>
+                  <h4>同题答案不同</h4>
+                  <p class="qb-import-detail__note">已分别入库，可对照原卷查看。</p>
                   <ul>
                     <li v-for="(entry, index) in conflictHints(job.result)" :key="`conflict-${index}`">
                       <span>本卷第 {{ entry.questionNumber }} 题 ↔ {{ matchedLabel(entry) }}</span>
@@ -532,7 +520,7 @@ function downloadFailures(job: JobResponse): void {
               本地恢复：本次补写结果 {{ safeCount(job.result, 'recovered_count') }} 道，
               仍无法恢复 {{ Array.isArray(job.result.failed_question_ids) ? job.result.failed_question_ids.length : 0 }} 道；模型请求 0 次。关联是否齐全另见待处理清单。
             </FeedbackBanner>
-            <FeedbackBanner v-else-if="job.job_type !== 'question_import' && job.result.outcome === 'partial'" tone="warning">
+            <FeedbackBanner v-else-if="!['question_import', 'question_bank_repair'].includes(job.job_type) && job.result.outcome === 'partial'" tone="warning">
               部分完成：成功
               {{ safeCount(job.result, 'tagged_count') || safeCount(job.result, 'question_count') }}，
               跳过 {{ safeCount(job.result, 'skipped_complete_count') }}，
@@ -564,7 +552,7 @@ function downloadFailures(job: JobResponse): void {
               请求取消
             </AppButton>
             <AppButton type="button" variant="secondary" size="small" @click="jobStore.refresh(job.id)">刷新</AppButton>
-            <AppButton v-if="job.job_type === 'tagging_sync' && TERMINAL_JOB_STATUSES.has(job.status)"
+            <AppButton v-if="['tagging_sync', 'question_bank_repair'].includes(job.job_type) && TERMINAL_JOB_STATUSES.has(job.status)"
               type="button" variant="secondary" size="small" :disabled="busy" @click="recover(job)">
               本地恢复已有结果 · 不调用模型
             </AppButton>
@@ -604,3 +592,19 @@ function downloadFailures(job: JobResponse): void {
     />
   </section>
 </template>
+
+<style scoped>
+.paper-pickers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.paper-pickers label { gap: 14px; min-height: 86px; padding: 16px; color: var(--color-accent); }
+.import-summary { display: grid; gap: 12px; font-size: var(--font-size-dense); }
+.import-summary header, .import-summary footer, .import-summary li { display: flex; align-items: center; gap: 12px; }
+.import-summary footer { justify-content: flex-end; }
+.import-summary progress { width: 100%; accent-color: var(--color-accent); height: 6px; }
+.import-summary ul { max-height: 33vh; overflow: auto; list-style: none; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: 10px; }
+.import-summary li { min-height: 44px; padding: 6px 12px; color: var(--color-text-muted); }
+.import-summary li + li { border-top: 1px solid var(--color-border); }
+.filename { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; color: var(--color-text); }
+.import-summary .ok { color: var(--color-success, #147759); }
+.import-summary .warn { color: var(--color-warning, #995500); }
+.qb-jobs p { margin: 0; color: var(--color-text-secondary); }
+</style>

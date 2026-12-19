@@ -130,7 +130,7 @@ function mountTopicSummary(ctx){
  if(main.length||other.length||improved.length){
   lp.classList.add('combinedView4');
   lp.prepend(panel);
-  document.querySelectorAll('.page>.card').forEach(b=>{if(b.querySelector('.v2-wcard,.v2-fixed-line'))b.hidden=true})
+  document.querySelectorAll('.page>.card:not(.recurring)').forEach(b=>{if(b.querySelector('.v2-wcard,.v2-fixed-line'))b.hidden=true})
  }
 
  panel.addEventListener('click',ev=>{

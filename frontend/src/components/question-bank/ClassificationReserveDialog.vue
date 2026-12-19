@@ -267,7 +267,7 @@ onBeforeUnmount(() => {
     <div v-else-if="ready && groups.length" class="qb-focus-layout">
       <nav class="qb-focus-nav" aria-label="本次分类建议" @keydown="moveChoice">
         <p class="qb-focus-nav__caption">{{ publishable.length }} 组可确认 · 请逐组核对</p>
-        <button v-for="group in groups" :key="group.id" type="button" :class="{ 'is-active': current?.id === group.id }" :aria-pressed="current?.id === group.id" @click="activeGroup = group.id">
+        <button class="app-choice-mark" v-for="group in groups" :key="group.id" type="button" :class="{ 'is-active': current?.id === group.id }" :aria-pressed="current?.id === group.id" @click="activeGroup = group.id">
           <span class="qb-classification-group-title">
             <span>{{ group.name || '继续储备' }}</span>
             <span class="qb-selection-note" :class="{ 'is-hidden': !selected.includes(group.id) }">已勾选</span>

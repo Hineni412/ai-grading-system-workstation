@@ -285,8 +285,8 @@ function markTitle(mark: PaperMark): string {
 }
 
 .paper-mark.is-partial {
-  border-color: var(--color-warning);
-  background: color-mix(in srgb, var(--color-warning) 22%, transparent);
+  border-color: var(--color-warning-active);
+  background: color-mix(in srgb, var(--color-warning-mark) 22%, transparent);
 }
 
 .paper-mark.is-zero {
@@ -332,8 +332,8 @@ function markTitle(mark: PaperMark): string {
   display: inline-block;
   padding: 0 4px;
   border-radius: 3px;
-  background: var(--color-warning);
-  color: var(--card);
+  background: var(--color-warning-mark);
+  color: var(--color-warning);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
 }
@@ -382,8 +382,8 @@ function markTitle(mark: PaperMark): string {
 }
 
 .paper-mark__sub.is-partial {
-  border-color: var(--color-warning);
-  background: color-mix(in srgb, var(--color-warning) 26%, var(--card));
+  border-color: var(--color-warning-active);
+  background: color-mix(in srgb, var(--color-warning-mark) 26%, var(--card));
 }
 
 .paper-mark__sub.is-zero {
@@ -408,7 +408,7 @@ function markTitle(mark: PaperMark): string {
   height: 5px;
   margin-inline-start: 3px;
   border-radius: 50%;
-  background: var(--color-warning);
+  background: var(--color-warning-mark);
   vertical-align: 1px;
 }
 </style>

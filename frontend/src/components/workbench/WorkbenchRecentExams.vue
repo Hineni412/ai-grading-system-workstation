@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, ChevronRight, Undo2 } from '@lucide/vue'
+import { Check, ChevronDown, ChevronRight, Undo2 } from '@lucide/vue'
 import AppButton from '../design-system/AppButton.vue'
 import StatePanel from '../design-system/StatePanel.vue'
 import StatusBadge from '../design-system/StatusBadge.vue'
@@ -15,7 +15,7 @@ const props = defineProps<{
   items: RecentSessionSummary[]; sessionId: number | null; state: ResourceState
   undoLabel: string; selectionError: string; currentAction?: { action: string; path: string }
 }>()
-defineEmits<{ select: [id: number, path?: string]; retry: []; undo: []; choose: [] }>()
+defineEmits<{ select: [id: number, path?: string]; retry: []; undo: []; choose: []; prepareResults: [] }>()
 const notice = computed(() => overviewReadIssue(props.state, '最近考试'))
 const quantityLabel = computed(() => {
   const imported = props.items.filter(item => item.session.kind === 'zhixue_import').length
@@ -73,7 +73,7 @@ function moveFocus(event: KeyboardEvent, index: number) {
           <template #leading><Undo2 :size="15" aria-hidden="true" /></template>{{ undoLabel }}
         </AppButton>
         <AppButton v-if="items.length && sessionId !== null" variant="ghost" size="small" @click="$emit('choose')">
-          切换考试<ChevronRight :size="14" aria-hidden="true" />
+          切换考试<ChevronDown :size="14" aria-hidden="true" />
         </AppButton>
       </div>
     </header>
@@ -88,19 +88,20 @@ function moveFocus(event: KeyboardEvent, index: number) {
       <caption class="sr-only">点击考试名称切换考试，聚焦名称后可用上下键移动，回车选择。</caption>
       <thead>
         <tr>
-          <th scope="col">考试</th><th scope="col">创建日期</th>
+          <th scope="col" class="app-choice-heading">考试</th><th scope="col">创建日期</th>
           <th scope="col" class="is-num">{{ quantityLabel }}</th><th scope="col">进度</th><th scope="col">操作</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="({ session, progress, review, actions, done, showProgress, label, current, imported, next }, index) in rows"
-          :key="session.id" :class="{ 'is-current': current }">
+          :key="session.id" class="app-choice-mark" :class="{ 'is-current': current }">
           <td class="workbench-exams-name">
             <div>
-              <StatusBadge v-if="current" tone="info" label="当前" />
               <button :id="`workbench-exam-${session.id}`" type="button" :aria-current="current ? 'true' : undefined"
+                :elementtiming="index === 0 ? 'workbench-recent' : undefined"
                 :title="current ? session.name : `切换到${session.name}`" @keydown="moveFocus($event, index)"
                 @click="$emit('select', session.id)">{{ session.name }}</button>
+              <StatusBadge v-if="current" tone="info" label="当前" />
             </div>
           </td>
           <td class="workbench-exam-date">{{ formatSessionDate(session.created_at) }}</td>
@@ -131,7 +132,9 @@ function moveFocus(event: KeyboardEvent, index: number) {
           </td>
           <td class="workbench-exam-result">
             <AppButton :id="`workbench-next-${session.id}`" variant="ghost" size="small" :aria-describedby="`workbench-exam-${session.id}`"
-              @click="$emit('select', session.id, next.path)">{{ next.action }}</AppButton>
+              @pointerenter="current && next.path === '/results' && $emit('prepareResults')"
+              @focus="current && next.path === '/results' && $emit('prepareResults')"
+              @click="$emit('select', session.id, next.path)">{{ next.action }}<ChevronRight :size="14" aria-hidden="true" /></AppButton>
           </td>
         </tr>
       </tbody>

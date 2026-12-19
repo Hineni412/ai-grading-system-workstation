@@ -152,7 +152,7 @@ function collapseOnBlank(event: MouseEvent) {
         <template v-if="store.selectionIsFull">，已达批量上限</template>
       </span>
       <span v-if="!cleared.length" class="qb-selection-bar__actions">
-        <AppButton variant="primary" size="small" :disabled="!store.selectedCount || assembly.loadState === 'loading' || assembly.loadState === 'error'" @click="addSelectionToAssembly">加入试卷篮</AppButton>
+        <AppButton variant="primary" size="small" :disabled="!store.selectedCount || assembly.loadState === 'loading' || assembly.loadState === 'error'" @click="addSelectionToAssembly">加入组卷篮</AppButton>
         <AppButton ref="selectionToggle" type="button" variant="ghost" size="small" :disabled="!store.selectedCount" @click="clearChecked">清空选择</AppButton>
       </span>
     </div>
@@ -160,7 +160,7 @@ function collapseOnBlank(event: MouseEvent) {
     <StatePanel v-if="store.listState === 'loading' && store.questions.length === 0" kind="loading" title="正在读取试题…" />
     <StatePanel v-else-if="store.listState === 'error'" kind="error" :title="store.listError" retry-label="重新加载" @retry="retry" />
     <StatePanel v-else-if="store.listState === 'empty'" kind="empty" :title="paperMode ? '这份试卷还没有入库题目' : '当前范围没有试题'" />
-    <div v-else v-content-change="store.page" class="qb-question-list">
+    <div v-else v-content-change="store.page" class="qb-question-list" :class="{ 'qb-paper-list': paperMode }">
       <QuestionCard v-for="question in cards" :key="question.id" :question="question" :paper-mode="paperMode" :badge-label="questionLabels?.[question.id]" @similar="openSimilar" />
     </div>
 

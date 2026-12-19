@@ -147,7 +147,7 @@ function shortcut(e: KeyboardEvent) {
         <span v-else>按覆盖卷组数排序，点色段看原题。</span>
       </div>
       <div :class="['ce-skills',{numbered:byNumber && !lesson}]">
-        <div class="ce-skill-row ce-labels">
+        <div class="ce-skill-row ce-labels app-choice-heading">
           <span>{{ target }}</span>
           <span v-if="lesson">卷组</span>
           <span v-else-if="!byNumber" class="ce-legend"><span v-for="t in tiers" :key="t"><i :class="t"/>{{ tierNames[t] }}</span></span>
@@ -155,10 +155,10 @@ function shortcut(e: KeyboardEvent) {
           <span>{{ lesson ? '明显薄弱' : '题单' }}</span>
         </div>
         <div ref="skillList" class="ce-skill-list">
-          <div v-for="line in lines" :key="line.row.key ?? 'unlinked'" class="ce-skill-row ce-row" :class="{selected:line.row===skill}">
+          <div v-for="line in lines" :key="line.row.key ?? 'unlinked'" class="ce-skill-row ce-row app-choice-mark" :class="{selected:line.row===skill}">
             <button type="button" class="ce-name" :title="line.hint" :aria-pressed="line.row===skill" @click="emit('select',line.row)">
               {{ examTargetName(line.row) }}
-              <BookmarkCheck v-if="lesson && line.picked" :size="14" aria-label="试卷篮已选"/>
+              <BookmarkCheck v-if="lesson && line.picked" :size="14" aria-label="组卷篮已选"/>
               <i v-if="line.flag" class="ce-mark" aria-label="优先讲" />
               <small v-if="lesson && !line.row.typical.length">暂无题卡</small>
             </button>
@@ -192,7 +192,7 @@ function shortcut(e: KeyboardEvent) {
           </div>
         </div>
       </div>
-      <div v-if="lesson" class="ce-foot"><span><i class="ce-mark" /> 优先讲</span><span><BookmarkCheck :size="14" /> 试卷篮已选</span></div>
+      <div v-if="lesson" class="ce-foot"><span><i class="ce-mark" /> 优先讲</span><span><BookmarkCheck :size="14" /> 组卷篮已选</span></div>
     </section>
     <section ref="cardEl" class="ce-panel ce-card" tabindex="0" aria-label="典型题卡片" aria-keyshortcuts="A D 1 2 3 Enter R B">
       <div class="ce-head">
@@ -233,14 +233,14 @@ function shortcut(e: KeyboardEvent) {
             <small>同档 {{ pick.same_tier_count }} 题 / {{ pick.group_count }} 组</small>
           </div>
           <div class="ce-card-actions">
-            <QuestionAnswerPreview ref="answer" :key="item.id" size="small" :title="'第 '+(item.question_number || item.id)+' 题'"
+            <QuestionAnswerPreview ref="answer" :key="item.id" size="small" caption="答案" :title="'第 '+(item.question_number || item.id)+' 题'"
               :load-question="signal => loadAnswer(item!.id,signal)" />
-            <AppIconButton label="相似题" :icon="Files" size="small" aria-haspopup="dialog" @click="emit('similar',item)" />
-            <QuestionBasketButton size="small" :pressed="isInBasket(item.id)" @click="toggleBasket(item.id)" />
+            <AppIconButton label="相似题" caption="相似题" variant="secondary" :icon="Files" size="small" aria-haspopup="dialog" @click="emit('similar',item)" />
+            <QuestionBasketButton size="small" :caption="isInBasket(item.id) ? '已入篮' : '入篮'" :pressed="isInBasket(item.id)" @click="toggleBasket(item.id)" />
             <button type="button" class="ce-link" @click="browse"><Maximize2 :size="15" /> 放大浏览</button>
           </div>
           <div :key="item.id" class="ce-stem"><QuestionCard :question="item" compact /></div>
-          <div v-if="lesson" class="ce-shortcuts">A / D 切换{{ target }}　 1–3 切换难度　 R 查看答案　 B 加入或移出试卷篮</div>
+          <div v-if="lesson" class="ce-shortcuts">A / D 切换{{ target }}　 1–3 切换难度　 R 查看答案　 B 加入或移出组卷篮</div>
         </template>
         <div v-else-if="itemStates.get(pick.question_id)==='error'" class="ce-blank">
           典型题暂时无法读取。<button class="ce-link" type="button" @click="emit('readCard',pick.question_id)">重试</button>

@@ -23,7 +23,7 @@ const { root, bar, panel, cards, side, layout, snap, moving, begin, move, end, p
 const percent = computed(() => Math.round(props.progress * 100))
 const summary = computed(() => props.running + ' 个进行中，' + props.attention + ' 个待处理')
 const taskTitle = computed(() => '任务中心 · ' + summary.value + (props.name ? ' · ' + props.name + ' ' + percent.value + '%' : ''))
-const basketTitle = computed(() => basket.value ? '试卷篮（B） · ' + basket.value.count + ' 题 · 约 ' + basket.value.minutes + ' 分钟 ' + basket.value.status : '')
+const basketTitle = computed(() => basket.value ? '组卷篮（B） · ' + basket.value.count + ' 题 · 约 ' + basket.value.minutes + ' 分钟 ' + basket.value.status : '')
 const help = '拖动整组，靠近左右边缘自动收纳'
 const positionLabel = computed(() => side.value ? '切换为自由浮窗' : '贴到最近的侧边')
 const trigger = ref<HTMLElement>()
@@ -42,7 +42,7 @@ watch(dockPanel, async (name, previous) => {
       : document.querySelector<HTMLElement>('.app-sidebar__tasks, .app-topbar button')
     target?.focus({ preventScroll: true })
   }
-})
+}, { immediate: true })
 watch(() => route.path, () => { dockPanel.value = null })
 
 function outside(event: PointerEvent) {
@@ -90,8 +90,8 @@ onBeforeUnmount(() => {
         :aria-expanded="assemblyBasketOpen" :aria-label="basketTitle" aria-keyshortcuts="B"
         :title="basketTitle" @click="assemblyBasketOpen = !assemblyBasketOpen">
         <ShoppingBasket :size="21" aria-hidden="true" />
-        <span class="wd-name">试卷篮</span>
-        <small aria-label="试卷篮摘要">
+        <span class="wd-name">组卷篮</span>
+        <small aria-label="组卷篮摘要">
           <span :class="{ 'sr-only': basket.warning || basket.status === '读取中' }" aria-live="polite">{{ basket.count }}</span>
           <span v-if="basket.warning || basket.status === '读取中'" role="status">{{ basket.status }}</span>
           <template v-else>{{ basket.limit ? '/' + basket.limit : ' 题' }}</template>
@@ -123,10 +123,10 @@ onBeforeUnmount(() => {
       :role="opened ? 'dialog' : undefined" :tabindex="opened ? -1 : undefined" :aria-labelledby="opened ? 'wd-title' : undefined">
       <header v-if="opened" class="wd-header" :title="help" @pointerdown="begin($event, 'panel')">
         <GripVertical :size="18" class="wd-grip" />
-        <h2 id="wd-title">{{ tasks ? '任务中心' : '试卷篮' }}</h2>
+        <h2 id="wd-title">{{ tasks ? '任务中心' : '组卷篮' }}</h2>
         <template v-if="assemblyBasketOpen"><span :title="basket?.title">{{ basket?.title }}</span><kbd>B</kbd></template>
         <slot v-else name="actions" />
-        <button type="button" :aria-label="tasks ? '关闭任务中心' : '收起试卷篮'" @click="dockPanel = null"><X :size="18" /></button>
+        <button type="button" :aria-label="tasks ? '关闭任务中心' : '收起组卷篮'" @click="dockPanel = null"><X :size="18" /></button>
       </header>
       <div v-show="assemblyBasketOpen" id="workspace-basket" class="assembly-basket" />
       <slot v-if="tasks" />

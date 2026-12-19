@@ -125,9 +125,7 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
             repository=repository, gateway=None,
             tag_writer=ExistingTagProjectionWriter(write_service=writer,
                 tagging_service=SimpleNamespace(taxonomy_governance=taxonomy_governance), fill_missing_only=True,
-                allow_classification_gaps=(
-                    (source_job.payload.get('link_authorization') or {}).get('completion_version') == 1
-                    or 'classification_requests' in (source_job.payload.get('request_plan') or {}))),
+                allow_classification_gaps=True),
             evidence_writer=SolutionEvidenceProjectionWriter(
                 mapping_repository=CurrentFineTermResolver.from_active_database(db),
                 evidence_repository=SolutionEvidenceRepository(db), taxonomy_governance=taxonomy_governance),
@@ -201,6 +199,10 @@ def recover_tagging_sync_job(*, context: JobContext, source_job: Any,
                     and after.get(q, {}).get("criteria_ready") and q not in type_remaining
                     and (q not in link_scope or completion['completion_by_question'].get(q, {}).get('workflow')
                          in {'complete', 'awaiting_classification'})]
+        unresolved = {row['question_id'] for row in classification_recovery['remaining']}
+        unresolved.update(row['question_id'] for row in link_recovery['receive_failures']
+                          if row['question_id'] not in recovered_parts)
+        complete = [q for q in complete if q not in unresolved]
         remaining = [q for q in ids if q not in complete]
         recovered = [q for q in complete if q in initial_pending or q in recovered_parts]
         for item in completion['items']:
@@ -880,8 +882,7 @@ def _run_unified_tagging_analysis(
         write_service=tag_write_service,
         tagging_service=ai_service,
         fill_missing_only=bool(context.payload.get('repair_missing_only')),
-        allow_classification_gaps=((context.payload.get('link_authorization') or {}).get('completion_version') == 1
-                                  or context.payload.get('intake_completion') is True),
+        allow_classification_gaps=True,
     )
     evidence_writer = SolutionEvidenceProjectionWriter(
         mapping_repository=mapping_repository,

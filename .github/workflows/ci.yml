@@ -35,13 +35,18 @@ jobs:
         with:
           node-version: '24.13.1'
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            question_bank/generation/weduboard/figure/package-lock.json
       - name: Install locked Python dependencies
         run: python -m pip install -r requirements.txt -r requirements-test.txt -c constraints.txt
       - name: Check Python for undefined names
         run: python -m ruff check --isolated --target-version py312 --select F821 --output-format github .
       - name: Use declared npm version
         run: npm install --global npm@11.8.0
+      - name: Install offline math renderer
+        working-directory: question_bank/generation/weduboard/figure
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install frontend dependencies and test browser
         working-directory: frontend
         run: |

@@ -1,8 +1,6 @@
 """Teacher lesson drafts and immutable source slices in the report data root.
 
-Drafts live in ``.review_lessons/session_{sid}/{class}/deck/`` so the earlier
-v1 draft files in the parent directory stay untouched and unread by this
-format.
+Read compatible parent drafts in place. All new revisions go under deck/.
 """
 from __future__ import annotations
 
@@ -55,6 +53,11 @@ class LessonStore:
 
     def load(self, required=True):
         value = read_json(self.path)
+        if value is None and self.legacy_path.is_file():
+            legacy = read_json(self.legacy_path)
+            if (legacy and legacy.get("format") == "deck" and legacy.get("source_id")
+                    and self.source_root(legacy["source_id"]).joinpath("deck.json").is_file()):
+                value = legacy
         if value is None and required:
             raise LessonError("此范围还没有讲评稿，请先起草。", "review_lesson_missing", 404)
         return value
@@ -101,7 +104,7 @@ class LessonStore:
         write_json_atomic(self.source_root(source_id) / f"content-{encoded(card_id)}.json", content)
 
     def create(self, build):
-        from .plan import default_plan
+        from .plan import initial_plan
         with LOCK:
             current = self.load(False)
             if current is not None:
@@ -109,7 +112,7 @@ class LessonStore:
             meta, deck, contents = build()
             source_id = new_source_id()
             draft = {**meta, "format": "deck", "source_id": source_id,
-                     "plan": default_plan(deck), "revision": 1,
+                     "plan": initial_plan(deck), "revision": 1,
                      "created_at": now(), "saved_at": now()}
             self.publish_source(source_id, deck, contents)
             write_json_atomic(self.path, draft)

@@ -58,7 +58,7 @@ body:has(.settings-drawer[data-state=open]) [data-slot=sheet-overlay] { backgrou
 .settings-field .app-input { width: 100%; }
 .settings-field-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .settings-check { display: flex; align-items: center; gap: 7px; font-size: var(--font-size-caption); color: var(--color-text-secondary); }
-.settings-data { --settings-space-originals: var(--color-accent); --settings-space-grading-database: var(--color-info); --settings-space-reports: var(--color-chart-strong); --settings-space-bank: var(--color-warning); --settings-space-bank-database: color-mix(in srgb, var(--color-warning) 55%, var(--color-bg-surface)); --settings-space-cache: var(--color-ai); --settings-space-backups: color-mix(in srgb, var(--color-ai) 55%, var(--color-bg-surface)); --settings-space-update-copies: var(--color-text-muted); }
+.settings-data { --settings-space-originals: var(--color-accent); --settings-space-grading-database: var(--color-info); --settings-space-reports: var(--color-chart-strong); --settings-space-bank: var(--color-warning-mark); --settings-space-bank-database: color-mix(in srgb, var(--color-warning-mark) 55%, var(--color-bg-surface)); --settings-space-cache: var(--color-chart-medium); --settings-space-backups: color-mix(in srgb, var(--color-chart-medium) 55%, var(--color-bg-surface)); --settings-space-update-copies: var(--color-text-muted); }
 .settings-data { display: flex; flex-direction: column; gap: var(--space-3); }
 .settings-restore-list { max-height: min(320px, 40dvh); scroll-padding-top: var(--control-height-large); overflow-y: auto; margin: 4px 0; }
 .settings-maintenance .settings-panel__heading h2 { font-size: var(--font-size-h3); }
@@ -75,7 +75,7 @@ body:has(.settings-drawer[data-state=open]) [data-slot=sheet-overlay] { backgrou
 .settings-usage-bar button { padding: 0; min-height: 0; border: 0; border-radius: 0; flex-basis: 0; min-width: 2px; cursor: pointer; }
 .settings-space-content [data-group="exam"] { background: var(--color-accent); }
 .settings-space-content [data-group="bank"] { background: var(--color-success); }
-.settings-space-content [data-group="system"] { background: color-mix(in srgb, var(--color-warning) 68%, var(--color-warning-subtle)); }
+.settings-space-content [data-group="system"] { background: color-mix(in srgb, var(--color-warning-mark) 68%, var(--color-warning-subtle)); }
 .settings-usage-legend { gap: clamp(12px, 3cqw, 44px); }
 .settings-usage-legend button { padding: 0; background: transparent; border: 0; text-align: left; cursor: pointer; line-height: 1.6; }
 .settings-usage-legend span { color: var(--color-text-secondary); font-size: var(--font-size-caption); gap: 6px; }
@@ -167,7 +167,7 @@ body:has(.settings-drawer[data-state=open]) [data-slot=sheet-overlay] { backgrou
 .settings-free-card .settings-note { margin: 4px 0 8px; }
 .settings-free-card__head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: var(--font-size-dense); }
 .settings-free-card__head > span { color: var(--color-text-muted); font-size: var(--font-size-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.settings-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 12px; background: var(--color-warning-subtle); border: 1px solid color-mix(in srgb, var(--color-warning) 32%, transparent); border-radius: var(--radius-control); font-size: var(--font-size-caption); color: var(--color-warning); margin-bottom: 14px; }
+.settings-outcome { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 9px 12px; background: var(--color-warning-subtle); border: 1px solid color-mix(in srgb, var(--color-warning-mark) 32%, transparent); border-radius: var(--radius-control); font-size: var(--font-size-caption); color: var(--color-warning); margin-bottom: 14px; }
 .settings-progress { width: 160px; max-width: 260px; height: 4px; accent-color: var(--color-accent); }
 .settings-keep-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 10px 0; }
 .settings-keep-columns > div { padding: var(--space-3); background: var(--color-bg-subtle); border-radius: var(--radius-control); font-size: var(--font-size-dense); }

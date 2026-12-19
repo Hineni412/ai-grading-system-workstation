@@ -14,7 +14,7 @@ function createEdits() {
   // 保存队列可能把连续修改合在一次请求中。若后面又改了标题、设置或整份试卷，
   // 不能用前一个操作的快照撤销这些修改。
   assembly.$onAction(({ name }) => {
-    if (name === 'save' || name === 'updateSettings' || name === 'restoreRecord') sequence++
+    if (name === 'save' || name === 'saveClassDraft' || name === 'updateSettings' || name === 'restoreRecord') sequence++
   })
 
   async function edit(label: string, save: () => Promise<boolean>) {

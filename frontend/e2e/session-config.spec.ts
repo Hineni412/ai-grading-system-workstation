@@ -183,7 +183,7 @@ test('an official account saves a typed model and preserves a separately configu
   await save.click()
   await expect(dialog).toBeHidden()
   try {
-    // A saved account can have a dedicated model for materials and reports.
+    // A legacy account can retain its old config_model field.
     expect((await page.request.put(endpoint, { data: { config_model: 'TEST-reports' } })).ok()).toBe(true)
     await page.reload()
     await panel.locator('.model-account-row').filter({ hasText: account }).getByRole('button', { name: '编辑' }).click()
@@ -196,6 +196,30 @@ test('an official account saves a typed model and preserves a separately configu
       name: account, provider_id: 'gemini', api_protocol: 'gemini',
       grading_model: 'gemini-TEST.Preview-v2', ocr_model: 'gemini-TEST.Preview-v2', config_model: 'TEST-reports',
     }))
+    const general = panel.getByRole('group', { name: '通用模型', exact: true })
+    const author = panel.getByRole('group', { name: '命题模型', exact: true })
+    await expect(general).toContainText('已分配')
+    await expect(author).toContainText('未启用')
+    await author.getByRole('button', { name: '分配给此账号' }).click()
+    const assignedModel = author.locator('input[placeholder="选择或输入模型名"]')
+    await assignedModel.fill('TEST-math-only')
+    const saveRouting = panel.getByRole('button', { name: '保存修改' })
+    await saveRouting.click()
+    await expect(saveRouting).toBeDisabled()
+    await expect(panel.locator('.model-task-actions')).toContainText('已保存')
+    await page.reload()
+    await expect(assignedModel).toHaveValue('TEST-math-only')
+    await expect(author).toContainText('系统暂未开启真实命题')
+    await page.screenshot({ path: test.info().outputPath('task-routing.png') })
+    const current = await (await page.request.get('/api/model-profiles')).json()
+    expect(current.task_bindings.general.model).toBe('gemini-TEST.Preview-v2')
+    expect(current.task_bindings.question_generation.model).toBe('TEST-math-only')
+    await author.getByRole('button', { name: '取消分配' }).click()
+    await saveRouting.click()
+    await expect(panel.locator('.model-task-actions')).toContainText('已保存')
+    await page.reload()
+    await expect(author).toContainText('未启用')
+    await expect(general).toContainText('已分配')
   } finally {
     await page.request.delete(endpoint)
   }

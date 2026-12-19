@@ -25,6 +25,7 @@
 .review-answer-panel__drag-handle span { color: var(--color-accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .review-answer-panel__reference-label { margin-inline-end: var(--space-1); color: var(--color-text-secondary); font-size: var(--font-size-dense); }
 .review-answer-panel__header {
+  flex-wrap: nowrap;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -37,7 +38,7 @@
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: var(--font-size-h3);
+  font-size: var(--font-size-question);
 }
 
 .review-answer-panel__drag-handle {

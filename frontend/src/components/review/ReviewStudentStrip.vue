@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight } from '@lucide/vue'
 import { ref, watch } from 'vue'
 import AppIconButton from '../design-system/AppIconButton.vue'
 import type { ResultsCenterItem } from '../../api/results-center'
+import { scoreHeatBackground } from '../results-center/matrix-inspection'
 import { reviewStatus } from './review-status'
 
 export interface StudentStripEntry {
@@ -43,12 +44,15 @@ function stripStatusLabel(status: string): string {
 // 与成绩明细热度图同一套刻度：已出分按得分率着色，未评分/失败用中性灰。
 function stripChipStyle(item: ResultsCenterItem | null): Record<string, string> | undefined {
   if (!item) return undefined
+  const score = item.score_awarded
   const scored = ['ai_ready', 'teacher_final'].includes(item.score_status)
-    && item.score_awarded !== null && item.max_score > 0
+    && score !== null && item.max_score > 0
   const color = reviewStatus[item.score_status].color
   if (!scored) return { '--review-status-color': color }
-  const rate = Math.max(0, Math.min(1, item.score_awarded! / item.max_score))
-  return { '--review-status-color': color, '--review-score-background': `hsl(${Math.round(7 + rate * 126)} 45% 93%)`, '--review-score-color': 'var(--color-text-primary)' }
+  return {
+    '--review-status-color': color,
+    '--review-score-background': scoreHeatBackground(score / item.max_score),
+  }
 }
 
 function questionNavEnabled(direction: -1 | 1): boolean {

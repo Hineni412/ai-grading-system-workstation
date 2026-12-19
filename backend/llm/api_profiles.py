@@ -24,10 +24,8 @@ _DEPRECATED_OBJECTIVE_PROFILE_KEYS = {
 PROFILE_FIELD_REMOVE = object()
 _PROFILE_PROCESS_LOCK = threading.RLock()
 _LOCK_TIMEOUT_SECONDS = 10.0
-MODEL_TASK_KEYS = (
-    "content_generation",
-    "grading",
-)
+MODEL_TASK_KEYS = ("general", "question_generation")
+_LEGACY_TASKS = ("grading", "content_generation")
 _TASK_BINDING_REQUIRED_KEYS = frozenset({"profile_name", "model"})
 _TASK_BINDING_OPTIONAL_KEYS = frozenset({"batch_model", "reasoning_effort"})
 logger = logging.getLogger(__name__)
@@ -178,7 +176,7 @@ def _is_blank(value: Any) -> bool:
 
 
 def _validated_task_bindings(data: Any) -> dict[str, dict[str, str]]:
-    if not isinstance(data, dict) or set(data) - set(MODEL_TASK_KEYS):
+    if not isinstance(data, dict) or set(data) - set(MODEL_TASK_KEYS + _LEGACY_TASKS):
         raise ValueError("Model task bindings are invalid")
     normalized: dict[str, dict[str, str]] = {}
     allowed_keys = _TASK_BINDING_REQUIRED_KEYS | _TASK_BINDING_OPTIONAL_KEYS
@@ -213,8 +211,51 @@ def _normalized_persisted_task_bindings(data: Any) -> dict[str, dict[str, str]]:
     if not isinstance(data, dict):
         raise ValueError("Model task bindings are invalid")
     return _validated_task_bindings(
-        {key: value for key, value in data.items() if key in MODEL_TASK_KEYS}
+        {key: value for key, value in data.items() if key in MODEL_TASK_KEYS + _LEGACY_TASKS}
     )
+
+
+def math_generation_enabled() -> bool:
+    return os.environ.get("YUEZHI_ENABLE_MATH_GENERATION") == "1"
+
+
+def task_bindings(profiles, saved):
+    """Compute the two routes without changing existing files or picking a side in a conflict."""
+    names = {p.get("name") for p in profiles}
+    current = active_api_profile(profiles)
+    general = saved.get("general")
+    if not general:
+        previous = [saved[k] for k in _LEGACY_TASKS if k in saved]
+        if previous:
+            if all(item == previous[0] for item in previous):
+                general = previous[0]
+        elif current:
+            general = {"profile_name": current.get("name"), "model": current.get("grading_model")
+                       or current.get("ocr_model") or current.get("config_model") or ""}
+    return {task: dict(binding) if binding and binding.get("profile_name") in names else
+            {"profile_name": None, "model": ""}
+            for task, binding in (("general", general), ("question_generation", saved.get("question_generation")))}
+
+
+def routed_profile(profiles, binding):
+    """All SDK entry points for one task use the same account, endpoint and model."""
+    selected = next((p for p in profiles if p.get("name") == binding.get("profile_name")), None)
+    model = binding.get("model")
+    if not selected or not model:
+        return {}
+    result = dict(selected)
+    result.pop("reasoning_effort", None)
+    effort = binding.get("reasoning_effort")
+    if effort:
+        if not accepts_effort(selected, model, effort):
+            return {}
+        result["reasoning_effort"] = effort
+        if profile_provider(selected) == "custom" and not selected.get("provider_id"):
+            result["base_url"] = normalize_openai_base_url(result.get("base_url"))
+            result["provider_id"] = "custom"
+    result.update(ocr_model=model, grading_model=model, config_model=model,
+                  config_base_url=result.get("base_url"), config_api_key=result.get("api_key"))
+    return result
 
 
 class ApiProfileStore:
@@ -273,45 +314,13 @@ class ApiProfileStore:
                         with track_storage_files(temporary_path):
                             temporary_path.unlink()
 
-    def profile_for_task(self, task: str) -> dict[str, Any]:
+    def task_profiles(self) -> dict[str, dict[str, Any]]:
         profiles = self.load()
-        fallback = active_api_profile(profiles)
-        binding = self.load_task_bindings().get(str(task), {})
-        profile_name = str(binding.get("profile_name") or "").strip()
-        selected = next(
-            (
-                profile
-                for profile in profiles
-                if str(profile.get("name") or "").strip() == profile_name
-            ),
-            fallback,
-        )
-        result = dict(selected)
-        result.pop("reasoning_effort", None)
-        model = str(binding.get("model") or "").strip()
-        if not model:
-            return result
-        effort = binding.get("reasoning_effort")
-        if (
-            profile_name == str(selected.get("name") or "").strip()
-            and effort and accepts_effort(selected, model, effort)
-        ):
-            result["reasoning_effort"] = effort
-            if profile_provider(selected) == "custom" and not selected.get("provider_id"):
-                result["base_url"] = normalize_openai_base_url(result.get("base_url"))
-                result["provider_id"] = "custom"
-        if task == "content_generation":
-            result.update({
-                "config_base_url": result.get("base_url"),
-                "config_api_key": result.get("api_key"),
-                "config_model": model,
-            })
-        elif task == "grading":
-            result.update({
-                "ocr_model": model,
-                "grading_model": model,
-            })
-        return result
+        bindings = task_bindings(profiles, self.load_task_bindings())
+        return {key: routed_profile(profiles, binding) for key, binding in bindings.items()}
+
+    def profile_for_task(self, task: str) -> dict[str, Any]:
+        return self.task_profiles().get("general" if task in _LEGACY_TASKS else task, {})
 
     def _ensure_migrated_unlocked(self) -> None:
         if not self.legacy_paths or _migration_marker_path(self.path).exists():
@@ -571,7 +580,7 @@ def resolve_profile_for_task(store: Any, task: str) -> dict[str, Any]:
     resolver = getattr(store, "profile_for_task", None)
     if callable(resolver):
         return dict(resolver(task))
-    return dict(active_api_profile(store.load()))
+    return {} if task == "question_generation" else dict(active_api_profile(store.load()))
 
 
 def normalize_question_allowlist(value: Any) -> list[str]:
@@ -598,17 +607,13 @@ def get_objective_replacement_config_from_profile(profile: dict[str, Any]) -> di
 
 
 def get_objective_api_config() -> dict[str, Any]:
-    profile = active_api_profile(get_api_profile_store().load())
-    # This legacy channel has its own endpoint and credentials.
-    policy = policy_overrides_from_profile(profile)
-    policy.pop("provider_id", None)
-    policy.pop("api_protocol", None)
-
+    profile = resolve_profile_for_task(get_api_profile_store(), "general")
     return {
-        "base_url": profile.get("objective_base_url") or os.getenv("LLM_OBJECTIVE_BASE_URL", ""),
-        "api_key": profile.get("objective_api_key") or os.getenv("LLM_OBJECTIVE_API_KEY", ""),
-        "model": profile.get("objective_model") or os.getenv("LLM_OBJECTIVE_MODEL", ""),
-        "temperature": float(profile.get("objective_temperature", 0.0)),
-        "enabled": bool(profile.get("objective_enabled", False)),
-        "policy_profile": policy,
+        "base_url": profile.get("base_url") or "",
+        "api_key": profile.get("api_key") or "",
+        "model": profile.get("ocr_model") or "",
+        "temperature": 0.0,
+        "enabled": bool(profile.get("api_key") and profile.get("ocr_model")),
+        "policy_profile": policy_overrides_from_profile(profile),
+        "reasoning_effort": profile.get("reasoning_effort"),
     }

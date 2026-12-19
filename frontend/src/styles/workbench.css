@@ -1,3 +1,12 @@
+/* 在 Windows 上用同一套字形排中英文，减少首屏反复匹配字体和中间字重。 */
+.app-shell--workbench {
+  --font-family-sans: "Microsoft YaHei UI", "Segoe UI", "PingFang SC", system-ui, sans-serif;
+  --font-family-display: var(--font-family-sans);
+  --font-weight-medium: 400;
+  --font-weight-semibold: 700;
+  font-family: var(--font-family-sans);
+  text-rendering: auto;
+}
 .workbench-view { min-width: 0; --workbench-gutter: clamp(16px, 2vw, 32px); --page-inset-x: var(--workbench-gutter); }
 .workbench-view.page-enter-from { opacity: 1; }
 .workbench-view.page-enter-active { transition: none; }
@@ -113,7 +122,6 @@
 .workbench-exams-table th:nth-child(3) { width: 6em; }
 .workbench-exams-table th:nth-child(4) { width: 38%; }
 .workbench-exams-table th:nth-child(5) { width: 8em; }
-.workbench-exams-table.app-table tbody tr.is-current { background: var(--color-bg-selected); }
 .workbench-exams-name > div { display: flex; align-items: center; gap: var(--space-2); }
 .workbench-exams-name .status-badge { flex: none; }
 .workbench-exams-name button { min-width: 0; min-height: var(--control-height-small); padding: var(--space-1) 0; border: 0; background: transparent; font: inherit; font-weight: var(--font-weight-medium); color: var(--color-text-primary); text-align: start; cursor: pointer; overflow-wrap: anywhere; }

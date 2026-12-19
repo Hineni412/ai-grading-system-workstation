@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from datetime import datetime
 
 from backend.api.app import ApiError
+from backend.api.exam_pages import ExamPageRoute
 from backend.api.dependencies import (
     get_backups_dir,
     get_config_source_service,
@@ -92,7 +93,7 @@ from backend.files.session_cleanup import (
     session_lifecycle_guard,
 )
 
-router = APIRouter(prefix="/api", tags=["sessions"])
+router = APIRouter(prefix="/api", tags=["sessions"], route_class=ExamPageRoute)
 _SESSION_NAME_CONFLICT_MESSAGE = "已存在同名考试，请换一个名称。"
 
 
@@ -635,7 +636,8 @@ def list_sessions(
     review_service: ReviewApplicationService = Depends(get_review_application_service),
     workspace: ScanGradingWorkspace = Depends(get_scan_grading_read_workspace),
 ) -> SessionListResponse:
-    return _session_index(include_deleted, sessions, templates_dir, db, review_service, workspace, {})
+    with db.reuse_reads():
+        return _session_index(include_deleted, sessions, templates_dir, db, review_service, workspace, {})
 
 
 def _session_index(

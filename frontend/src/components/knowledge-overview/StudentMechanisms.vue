@@ -145,8 +145,8 @@ function showPaper(title: string, events: Evidence[], event: Evidence, trigger: 
       <div class="portrait-comparison">
         <LearningRadar :dimensions="profile.dimensions" :span="profile.radar_span" :selected="selected" @select="selected = $event" />
         <div class="dimensions">
-          <div class="column-labels"><span>考查维度</span><span>对照项</span><span>差值</span><span>表现</span></div>
-          <button v-for="(d, i) in profile.dimensions" :key="d.dimension" type="button"
+          <div class="column-labels app-choice-heading"><span>考查维度</span><span>对照项</span><span>差值</span><span>表现</span></div>
+          <button class="app-choice-mark" v-for="(d, i) in profile.dimensions" :key="d.dimension" type="button"
             :aria-pressed="selected === i" @click="selected = i">
             <b>{{ d.dimension }}</b><span>{{ d.comparison.count }}</span>
             <span>{{ d.comparison.gap == null ? '—' : (d.comparison.gap > 0 ? '+' : '') + d.comparison.gap }}</span>

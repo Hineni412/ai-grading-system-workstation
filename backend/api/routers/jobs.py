@@ -227,6 +227,7 @@ def submit_job(
 ) -> JobResponse:
     clean_job_type = str(job_type).strip()
     if clean_job_type in {
+        "question_generation",
         "review_lesson_export",
         "review_lesson_ai",
         "import_diagnosis",

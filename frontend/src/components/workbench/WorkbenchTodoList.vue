@@ -69,7 +69,7 @@ function collapseWaiting() {
             <span class="workbench-numeric">{{ row.progress.label }}</span>
           </div>
           <AppButton :id="`workbench-open-${row.id}`" :aria-describedby="`workbench-copy-${row.id}`" size="small"
-            :variant="!secondary && row === need[0] ? 'primary' : 'secondary'" @click="emit('open', row.path)">{{ row.action }}</AppButton>
+            :variant="!secondary && row === need[0] ? 'primary' : 'secondary'" @click="emit('open', row.path)">{{ row.action }}<ChevronRight :size="14" aria-hidden="true" /></AppButton>
         </div>
       </div>
     </section>

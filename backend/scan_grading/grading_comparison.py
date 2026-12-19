@@ -97,17 +97,43 @@ def _point(step, steps):
     }
 
 
+_FAILURE_CODES = frozenset({
+    "invalid_model_score", "empty_steps", "unknown_step", "wrong_part", "duplicate_step",
+    "missing_step", "step_total", "answer_only", "step_evidence", "step_reason", "step_score",
+    "invalid_step", "missing_question_result", "missing_model_score", "missing_answer_field",
+    "request_timeout", "response_format_error", "duplicate_question_result", "invalid_objective_score_scale",
+    "question_type_mismatch", "objective_region_not_found", "paper_key_mismatch", "missing_paper_result",
+})
+
+
+def _failures(rubric, items):
+    """同一请求可以有数个不同原因。仅留场内评分项序位与白名单类别。"""
+    from backend.grading_workflow import rubric_scoring_item_scores
+    from .ai_batch_grading_service import _question_sort_key
+
+    order = sorted(rubric_scoring_item_scores(rubric), key=_question_sort_key)
+    units = {qid: n for n, qid in enumerate(order, 1)}
+    for item in items:
+        codes = item.get("detail_failures") or {}
+        for qid in item.get("target_detail_question_ids") or [item.get("question_id")]:
+            reason = codes.get(qid, item.get("reason"))
+            yield {"unit": units.get(qid), "reason": reason if reason in _FAILURE_CODES else "other"}
+
+
 class GradingComparison:
     """Pass one instance per experimental arm. Sample numbers are local ordinals only."""
 
     def __init__(self):
         self._samples = {}
         self._versions = {
-            "prompt": _versions("scoring_prompt_rules.py", "compact_grading_prompt.py",
+            "prompt": _versions("scoring_prompt_rules.py", "compact_grading_prompt.py", "operation_labels.py",
                                 "ai_batch_grading_service.py", "objective_batch_recognition_service.py"),
-            "validation": _versions("solution_answer_guard.py", "operation_evidence.py", "../cause_math.py",
+            "validation": _versions("solution_answer_guard.py", "operation_evidence.py", "operation_diagnostics.py",
+                                    "../cause_math.py", "../verified_operations.py", "../media/image_preprocessor.py",
+                                    "../llm/structured_output.py",
                                     "../error_causes.py", "../../question_bank/taxonomy/key_step_matching.py",
                                     "../../question_bank/taxonomy/key_step_aspects.py",
+                                    "../../question_bank/taxonomy/linked_operations.py",
                                     "../../question_bank/taxonomy/catalogs/key_step_cues.json"),
         }
 
@@ -150,8 +176,14 @@ class GradingComparison:
                 "review": bool(meta.get("needs_human_review") or meta.get("need_review")),
                 "steps": [_point(step, steps) for step in steps],
             })
+            diagnostics = meta.pop("_operation_diagnostics", None)
+            if diagnostics is not None:
+                units[-1]["diagnostics"] = diagnostics
+            if meta.get("single_result_from_score"):
+                units[-1]["single_result_from_score"] = True
         self._samples[number] = {
             "sample": number, "structure": _digest(structure), "failed": len(result.fallback_items),
+            "failures": list(_failures(params["rubric"], result.fallback_items)) if result.fallback_items else [],
             "basis": _digest([params["rubric"], params["answer_key"]]),
             "requests": sorted(receipts, key=lambda r: r["scope"]), "units": units,
         }

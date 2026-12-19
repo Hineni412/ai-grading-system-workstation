@@ -742,6 +742,19 @@ class ReviewApplicationService:
         manual_context: dict[str, Any] | None = None,
     ) -> dict[str, int]:
         """Count scored items using the review queue's rubric and status rules."""
+        # 普通整卷只需要待复核数量。相同的输入只判定一次，仍按原题号、原标记和题型判断。
+        # 有教师锁、合并赋分或历史题号排序冲突时，沿用完整队列的逐项处理。
+        if manual_context is None:
+            rubric = _load_review_rubric(session, self.db)
+            if not combined_scoring_groups(rubric):
+                _, _, _, types = _load_scoring_item_map(rubric)
+                pending: Counter[str] = Counter()
+                for row in self.db.reviews.iter_review_groups(session_id):
+                    qid = str(row["question_id"] or "").strip()
+                    if qid and _row_needs_ai_review(row, types.get(qid), _compact_review_metadata(row["raw_json"], qid)):
+                        pending[qid] += row["item_count"]
+                if len({tuple(_question_sort_key(qid)) for qid in pending}) == len(pending):
+                    return {"question_count": len(pending), "item_count": sum(pending.values())}
         questions = self.list_questions(session_id, session, scope="ai_review", manual_context=manual_context)
         return {"question_count": len(questions), "item_count": sum(q.total_count for q in questions)}
 
@@ -1680,6 +1693,7 @@ def _detail_metadata_for_qid(raw_json: dict[str, Any], question_id: str) -> dict
         for key in (
             "question_id",
             "presentation_deduction",
+            "clerical_slip",
             "presentation_deduction_pending_review",
             "equation_check",
             "final_answer_simplification",

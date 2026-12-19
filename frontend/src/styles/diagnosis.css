@@ -222,7 +222,6 @@
 .diagnosis-table tr[data-question-id] { cursor: pointer; }
 .diagnosis-table tr[data-question-id]:hover { background: var(--color-bg-subtle); }
 .diagnosis-table tr[aria-current='true'] td { background: var(--color-bg-selected); }
-.diagnosis-table tr[aria-current='true'] td:first-child { box-shadow: inset 3px 0 var(--color-accent); }
 .diagnosis-table td:last-child { text-align: center; }
 .diagnosis-table .class-analysis__ratebar { flex: 1; min-width: 20px; height: 6px; margin: 0; }
 .diagnosis-question, .diagnosis-issue { white-space: normal; padding-inline: 0; text-align: start; color: inherit; }

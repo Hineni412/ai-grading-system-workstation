@@ -1163,7 +1163,7 @@ watch(pageStepMarks, () => {
 }
 
 .paper-viewer__legend i.is-partial {
-  background: var(--color-warning);
+  background: var(--color-warning-mark);
 }
 
 .paper-viewer__legend i.is-zero {
@@ -1197,8 +1197,8 @@ watch(pageStepMarks, () => {
   display: inline-block;
   padding: 0 4px;
   border-radius: 3px;
-  background: var(--color-warning);
-  color: var(--card);
+  background: var(--color-warning-mark);
+  color: var(--color-warning);
   font-size: var(--font-size-caption);
   font-weight: var(--font-weight-medium);
 }
@@ -1279,7 +1279,7 @@ watch(pageStepMarks, () => {
 .paper-list__tag {
   padding: 1px 5px;
   border-radius: 3px;
-  background: color-mix(in srgb, var(--color-warning) 20%, transparent);
+  background: color-mix(in srgb, var(--color-warning-mark) 20%, transparent);
   color: var(--foreground);
   font-size: var(--font-size-caption);
 }
@@ -1316,7 +1316,7 @@ watch(pageStepMarks, () => {
 }
 
 .paper-rubric-point.has-mark .paper-rubric-point__goal { cursor: pointer; }
-.paper-rubric-point.is-linked { box-shadow: inset 3px 0 0 var(--primary); background: var(--muted); }
+.paper-rubric-point.is-linked { background: var(--color-bg-selected); }
 .paper-list__answer :deep(.question-html) { min-width: 0; }
 
 .paper-list__muted {

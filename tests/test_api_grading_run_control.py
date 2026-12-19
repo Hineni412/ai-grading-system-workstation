@@ -1533,8 +1533,9 @@ def _check_system_solution_grading():
 def _check_step_selection():
     from backend.scan_grading.ai_batch_grading_service import MajorQuestionSpec
     from backend.scan_grading.compact_grading_prompt import compact_plan
+    from backend.scan_grading.operation_labels import SHORT_LABELS
     from backend.scan_grading.operation_evidence import retain_operations
-    from question_bank.taxonomy.key_step_aspects import ASPECTS, match_aspect
+    from question_bank.taxonomy.key_step_aspects import ASPECTS, REFINED, match_aspect
     from question_bank.taxonomy.key_step_matching import StepIndex, public_index
 
     prefix = "sk_bnu24_math_"
@@ -1564,14 +1565,229 @@ def _check_step_selection():
     assert "g8_upper_7_3_201" in reverse and "g7_lower_2_3_101" not in reverse
     assert "g8_upper_4_3_206" not in select("用待定系数法求二次函数解析式")
     assert "g7_lower_5_2_103" not in select("尺规作线段垂直平分线")
+    assert "g8_upper_6_1_202" not in select("用平方差公式进行化简")
+    assert "g8_upper_6_1_202" in select("比较两组数据的方差")
     assert not select("独立完成下列问题", tags={"Q": {"error_type": ["移项"], "prerequisite": ["去分母"]}})
     index = public_index()
     extra = prefix + "g8_lower_4_3_x2b9c0"
     current = StepIndex({**index.names, extra: "用十字相乘分解二次三项式"})
     assert "g8_lower_4_3_x2b9c0" in select("十字相乘法", index=current)
     assert extra in current.select([("A", 16, extra + " " + prefix + "g7_upper_3_2_201")])
-    assert not select("十字相乘法")
+    cross = prefix + "g8_lower_4_3_c0f45a3611d3a"
+    assert cross[len(prefix):] in select("十字相乘法")
+    assert not select("十字相乘法", index=StepIndex({k: v for k, v in index.names.items() if k != cross}))
     assert not select(extra + "0", index=current)
+    from integration.question_tag_projection_service import _operation_keys, _type_overlaid_question
+    from backend.scan_grading.ai_batch_grading_service import build_ai_major_prompt
+    from backend.scan_grading.ai_grader import _normalize_question_tag_context
+
+    parallel = prefix + "g9_upper_3_3_901"
+    similar = prefix + "g9_upper_3_1_901"
+    judging = prefix + "g9_upper_3_2_902"
+    evidence = {"parts": [{"part_id": part, "evidence_points": [{"evidence_point_id": pid}]}
+                          for part, pid in [("P1", "p"), ("P2", "other")]]}
+    direct = dict(role="direct", resolution_status="resolved", weight=1.0)
+    frozen = dict(evidence=evidence, links={
+        "p": [dict(direct, stable_key=parallel), dict(direct, stable_key=similar, role="supporting_prerequisite")],
+        "other": [dict(direct, stable_key=judging)]})
+    from types import SimpleNamespace
+    keys = _operation_keys(frozen, {"part_id": "P1"}, ["p", "other"], SimpleNamespace(node=index.names.get),
+                           single=False)
+    assert keys == (parallel,)
+    overlay = _type_overlaid_question(frozen, "type")
+    assert [link["stable_key"] for link in overlay["links"]["p"] if link["role"] == "direct"] == ["type"]
+    paired = MajorQuestionSpec("Q", ["P1", "P2"], {"parts": [
+        dict(part_id="P1", task_requirements=["移项变号"]),
+        dict(part_id="P2", task_requirements=["有理数除法"])]}, {}, 2)
+    tags = _normalize_question_tag_context({"P1": {"knowledge_point": ["type"], "operation_keys": keys}})
+    initial = compact_plan(paired)
+    filled = compact_plan(paired, tags)
+    for part in paired.detail_question_ids:
+        assert initial.choices_for(part).items() <= filled.choices_for(part).items()
+    local = next(c for c, (k, _) in filled.choices_for("P1").items() if k == parallel)
+    assert local not in filled.choices_for("P2") and len(filled.guidance) <= len(initial.guidance) + 24
+    assert not compact_plan(paired, tags, action_parts={"P2"}).choices_for("P1")
+    # 前一问已补过动作。另一问还要有本问依据才能再补，原字母和细项都应可用。
+    substitute = prefix + "g7_upper_3_1_202"
+    overlap = prefix + "g8_lower_2_4_901"
+    linked = {"P1": {"operation_keys": [substitute]}, "P2": {"operation_keys": [overlap]}}
+    basis = "分别求解再取交集确定公共解"
+    for scope, reason, expected in (("P1", basis, False), ("P2", "不允许" + basis, False), ("P2", basis, True)):
+        answer = {"parts": [dict(part_id=scope, step_milestones=[dict(justification=reason)])]}
+        example = MajorQuestionSpec("Q", ["P1", "P2"], paired.rubric, answer, 2)
+        result = compact_plan(example, linked)
+        for part in example.detail_question_ids:
+            assert initial.choices_for(part).items() <= result.choices_for(part).items()
+            offered = {k for k, _ in result.choices_for(part).values()}
+            assert (substitute in offered) == (part == "P1")
+            assert (overlap in offered) == (part == "P2" and expected)
+        assert len(result.guidance) <= len(initial.guidance) + 24
+    identical = MajorQuestionSpec("Q", ["P1", "P2"], {"parts": [
+        dict(part_id=q, task_requirements=["移项变号"]) for q in ("P1", "P2")]}, answer, 2)
+    scoped = compact_plan(identical, linked)
+    code = next(c for c, (k, _) in scoped.choices_for("P2").items() if k == overlap)
+    assert code not in scoped.choices_for("P1") and f"P2专用:{code}=" in scoped.guidance
+    tags["P1"]["operation_anchors"] = [parallel + ":private-point"]
+    for actual in (filled, None):
+        prompt = build_ai_major_prompt(paired, {"items": []}, question_tag_context=tags, plan=actual)[1]
+        assert "operation_keys" not in prompt and parallel not in prompt and "type" in prompt
+        assert "operation_anchors" not in prompt and "private-point" not in prompt
+    # 合问保留前九个字母。第十个来自本步直接依据，其他分段与单写的坐标对不能借用。
+    geo, read = prefix + "g8_upper_3_2_101", prefix + "g8_upper_3_2_201"
+    cube, rational = prefix + "g8_upper_2_2_104", prefix + "g8_upper_2_3_106"
+    existing = [read, prefix + "g7_lower_1_3_201", prefix + "g7_lower_1_3_202",
+                *(prefix + "g8_upper_" + s for s in ("2_3_102", "2_3_104", "2_3_105", "2_1_105", "1_1_101"))]
+    steps = [dict(step_id="s", measured_skills=existing, evidence_point_ids=["u"]),
+             dict(step_id="t", evidence_point_ids=["v"])]
+    one = MajorQuestionSpec("Q", ["P"], {"parts": [dict(part_id="P", steps=steps)]}, {}, 2)
+    points = [dict(evidence_point_id="u", justification="负数的立方根"),
+              dict(evidence_point_id="v", justification="折叠后到轴的距离决定横坐标")]
+    frozen = dict(evidence={"parts": [dict(part_id="P", evidence_points=points)]},
+                  links={"u": [dict(direct, stable_key=cube)], "v": [dict(direct, stable_key=geo)]})
+    anchors = []
+    keys = _operation_keys(frozen, {"part_id": "P"}, ["u", "v"], SimpleNamespace(node=index.names.get),
+                           single=True, anchors=anchors)
+    prior = compact_plan(one, {"P": {"operation_keys": keys}})
+    merged = compact_plan(one, _normalize_question_tag_context(
+        {"P": {"operation_keys": keys, "operation_anchors": anchors}}))
+    assert prior.choices.items() <= merged.choices.items() and len(merged.guidance) <= len(compact_plan(one).guidance) + 24
+    assert merged.choices["I"][0] == cube and merged.choices["J"][0] == geo and "J=由几何条件求坐标" in merged.guidance
+    derivation = "由直角三角形推得x=7，y=9，M(7,9)"
+    for sid, ink, ops, expected in (
+        ("t", derivation, ["对J", "对A"], geo),
+        ("t", derivation, ["对由几何条件确定点的坐标"], geo),
+        ("s", derivation, ["对J"], None),
+        ("t", "M(7,9)", ["对由几何条件求坐标"], None),
+        ("t", "x=7，y=9，M(7,9)", ["对J"], None),
+        ("t", "x=7，y=9，M(7,9)", ["对读点"], read),
+        ("t", "令y=0，M(7,0)", ["对J"], None),
+        ("t", "由折叠得长为7，在负半轴，M(-7,0)", ["对J"], geo),
+        ("s", "∛(-125)=-5", ["对I"], cube),
+        ("s", "(-5)^3=-125", ["对I"], None),
+        ("s", "(√7+5)(√7-5)=7-25", ["对B", "对用乘法公式化简根式"], existing[1]),
+    ):
+        answer = dict(part_id="P", step_id=sid, achievement="full", evidence_box=[1, 2, 30, 40],
+                      student_evidence=ink, score_awarded=1)
+        retain_operations([answer], [dict(answer, ops=ops)], merged)
+        assert answer.get("operation_checks", []) == ([dict(stable_key=expected, state="met")] if expected else [])
+        assert answer["score_awarded"] == 1 and answer["evidence_box"] == [1, 2, 30, 40]
+    from backend.step_diagnosis import _observed_targets
+    # 相邻算式要能证实具体动作和对错。旧的动作标记不能让后续算错倒灌到正确的提取步骤。
+    for ink, pos, state, supported in (
+        ("√12=2√3", 3, "met", True),
+        ("√12=3√3", 3, "independent", True),
+        (r"\sqrt{12}=2\sqrt{3}，2√3+√3=4√3", 3, "independent", False),
+        ("√12=2√3，2√3+√3=4√3", 4, "independent", True),
+        ("3√11-3√11=0", 4, "met", True),
+        ("3√11-3√11=0", 4, "independent", False),
+        ("√2+√3=√5", 4, "independent", False),
+        ("√2+√3=√5", 3, "independent", False),
+        ("1/√7=√7/7", 3, "independent", False),
+        ("(√7+5)²=7+25", 3, "independent", False),
+        ("√8+√2=3√2", 3, "independent", False),
+        ("2(√7+1)=2√7+1", 4, "independent", False),
+    ):
+        key = existing[pos]
+        code = next(code for code, (k, _) in merged.choices.items() if k == key)
+        met = state == "met"
+        row = dict(part_id="P", step_id="s", achievement="full" if met else "none",
+                   score_awarded=int(met), evidence_box=[1, 2, 20, 50], student_evidence=ink,
+                   missing_or_error="" if met else "计算错误", learning_impact="method")
+        retain_operations([row], [dict(row, ops=[("对" if met else "错") + code])], merged)
+        check = dict(stable_key=key, state=state)
+        assert row.get("operation_checks", []) == ([check] if supported else []), ink
+        old = dict(row, operation_checks=[check])
+        assert bool(_observed_targets([dict(key=key)], set(), old, state)) == supported, ink
+    for ink in ("√2+3=5", "√2+√3=√5", "(√2+3)²=2+9", "√2+3=5√3"):
+        assert not _observed_targets([dict(key=prefix + "g8_upper_2_3_110")], set(),
+                                     dict(student_evidence=ink), "independent")
+    from backend.scan_grading.operation_evidence import operation_supported
+    for key, good, wrong in (
+        (rational, r"\frac{1}{\sqrt{7}}=\frac{\sqrt{7}}{7}", "1/√7=√7/5"),
+        (prefix + "g8_upper_2_3_110", "16+25=41", "16+25=51"),
+    ):
+        assert operation_supported(key, "met", good) and not operation_supported(key, "independent", good)
+        assert operation_supported(key, "independent", wrong) and not operation_supported(key, "met", wrong)
+    from backend.cause_evidence import _outcomes
+    old = dict(key_steps=[], state="independent", learning_impact="method")
+    frozen_step = dict(record=dict(student_evidence="√2+√3=√5", achievement="none"),
+                       valid=True, single=False, direct={existing[4]})
+    source = dict(active=set(existing))
+    assert not _outcomes(old, frozen_step, source, False)
+    assert _outcomes(dict(old, teacher_step=True), frozen_step, source, False)[existing[4]][0] == "independent"
+    frozen_step["record"]["student_evidence"] = "2√3+√3=4√3"
+    assert _outcomes(old, frozen_step, source, False)[existing[4]][0] == "independent"
+    for ink, ops, expected in (
+        (derivation, ["错J", "错A"], geo),
+        (derivation, ["错由几何条件求坐标"], geo),
+        ("由折叠得x=7，y=9，M(9,7)", ["错J", "错A"], read),
+        ("M(9,7)", ["错A", "错J"], None),
+        ("由坐标求距离，M(7,9)，OM=√130", ["错J"], None),
+    ):
+        row = dict(part_id="P", step_id="t", achievement="none", evidence_box=[1, 2, 30, 40],
+                   student_evidence=ink, score_awarded=0, missing_or_error="结论不成立", learning_impact="method")
+        retain_operations([row], [dict(row, ops=ops)], merged)
+        assert row.get("operation_checks", []) == ([dict(stable_key=expected, state="independent")] if expected else [])
+        targets = _observed_targets([dict(key=geo), dict(key=read)], {geo}, row, "independent")
+        assert targets == ([dict(key=expected)] if expected else [])
+        row["carried_error_from"] = "s"
+        retain_operations([row], [dict(row, ops=ops)], merged)
+        assert not row.get("operation_checks")
+    points[0].update(justification="分母有理化", observable_evidence="1/√7=√7/7")
+    points[1].update(depends_on=["u"], target="合并得最终结果", justification="合并")
+    frozen["links"] = {"v": [dict(direct, stable_key=rational)]}
+    anchors, moves = [], {}
+    _operation_keys(frozen, {"part_id": "P"}, ["u", "v"], SimpleNamespace(node=index.names.get),
+                    single=True, anchors=anchors, moves=moves)
+    assert anchors == [rational + ":u"] and moves == {"v": "u"} and list(frozen["links"]) == ["v"]
+    anchors, moves = [], {}
+    _operation_keys(frozen, {"part_id": "P"}, ["v"], SimpleNamespace(node=index.names.get),
+                    single=True, anchors=anchors, moves=moves)
+    assert not anchors and not moves
+    from question_bank.taxonomy.linked_operations import observed_work
+    for suffix, yes, no in (
+        ("1_1_106", "AB=AC-BC=11-5=6", "AB=AC-DE=6"),
+        ("7_2_971", "两式均等于平方和，所以等量代换得u=v", "AB²+BC²=AC²，故DE²+EF²=DF²"),
+        ("2_3_106", "1/√7=√7/7", "最终结果=√7/7"),
+        ("2_1_105", "√7-3<0，|√7-3|=3-√7", "结果=3-√7"),
+        ("2_3_104", "3√11-3√11=0", "√11-√7=√11"),
+        ("2_3_110", "16+25=41", "代入x=4得x²=16"),
+    ):
+        key = prefix + "g8_upper_" + suffix
+        assert observed_work(key, yes) and not observed_work(key, no)
+    for task, right, wrong in (
+        ("由几何条件求坐标", geo, read),
+        ("根据折叠等距确定点的坐标", geo, read),
+        ("按横纵坐标顺序读点", read, geo),
+        ("由平行线截得对应线段列比例", parallel, similar),
+        ("三组对应边成比例判相似", judging, prefix + "g9_upper_3_2_901"),
+        ("由矩形推出对角线相等", prefix + "g9_upper_1_3_902", prefix + "g9_upper_1_3_904"),
+        ("证明矩形的对角线相等", prefix + "g9_upper_1_3_902", prefix + "g9_upper_1_3_904"),
+        ("由对角线垂直判定菱形", prefix + "g9_upper_1_2_905", prefix + "g9_upper_1_2_902"),
+        ("根式去括号", prefix + "g8_upper_2_3_109", prefix + "g7_upper_3_2_202"),
+        ("中垂线推等距", prefix + "g7_lower_5_2_102", prefix + "g7_lower_5_2_201"),
+        ("尺规作中垂线", prefix + "g7_lower_5_2_201", prefix + "g7_lower_5_2_102"),
+        ("由角平分线定义求半角", prefix + "g7_upper_4_2_202", prefix + "g7_lower_5_2_201"),
+        ("由角平分线得到垂距相等", prefix + "g7_lower_5_2_103", prefix + "g7_lower_5_2_201"),
+        ("两直线交点即方程组的解", prefix + "g8_upper_5_4_201", prefix + "g8_upper_4_4_204"),
+        ("约去分子分母的公因式", prefix + "g8_lower_5_2_901", prefix + "g8_lower_4_2_901"),
+        ("把已知解代入方程组求参数", prefix + "g8_upper_5_1_204", prefix + "g7_upper_5_1_202"),
+    ):
+        assert index.match_action(task, (right, wrong)) == right
+        assert index.match_action(task, (wrong,)) is None
+    for phrase, expected, ink in (("由两底角相等推出两腰相等", "等角对等边", "∠B=∠C，所以AB=BC"),
+                                  ("等腰三角形三线合一", "三线合一", "AB=AC，BD平分底角B，所以AD=DC")):
+        detail = compact_plan(MajorQuestionSpec("Q", ["Q"], {"stem_summary": phrase}, {}, 1))
+        code = next(c for c, (_, name) in detail.choices_for("Q").items() if name == expected)
+        row = dict(step_id="S", part_id="Q", achievement="none", student_evidence=ink,
+                   evidence_box={"x1": 1, "y1": 2, "x2": 100, "y2": 200}, missing_or_error="推理不成立")
+        retain_operations([row], [dict(row, ops=["错" + code, "错" + code[0]])], detail)
+        assert "operation_checks" not in row
+        assert row["aspect_checks"] == [dict(stable_key=prefix + "g7_lower_5_2_101", aspect=expected,
+                                             state="independent")]
+        row["carried_error_from"] = "earlier"
+        retain_operations([row], [dict(row, ops=["错" + code])], detail)
+        assert "aspect_checks" not in row
     # 不同小问的两个字眼不得拼成一个条件，公共标签也不能淹没小问的独有目标。
     assert "g8_upper_5_3_201" not in select("票价", tags={"Q": {"method": ["总收入"]}})
     a = "设未知数，列方程组，去分母，去括号，移项，合并同类项，加减消元，回代"
@@ -1590,6 +1806,11 @@ def _check_step_selection():
     assert {key[len(prefix):].rsplit("_", 3)[0] for key in ASPECTS} == {
         f"g{g}_{v}" for g in (7, 8, 9) for v in ("upper", "lower")
     }
+    assert {prefix + suffix for suffix in SHORT_LABELS} == set(index.names) - (ASPECTS.keys() - REFINED) - {prefix + "g8_upper_5_2_981"}
+    assert len(set(SHORT_LABELS.values())) == len(SHORT_LABELS)
+    assert SHORT_LABELS["g8_lower_5_2_901"] == "约分（约去公因式）"
+    assert SHORT_LABELS["g7_lower_1_3_201"] == "平方差公式"
+    assert SHORT_LABELS["g7_lower_1_3_202"] == "完全平方公式"
     for key, aspects in ASPECTS.items():
         for action, _ in aspects:
             assert index.match_action(action, (key,)) == key and match_aspect(key, action) == action
@@ -1621,6 +1842,186 @@ def _check_step_selection():
                     "移项未变号") == {expand: "met", move: "independent"}
     assert not observed("去括号", "2(x+1)=8，2x+1=8", ["对去括号"], "去括号漏乘常数项")
     assert not observed("去括号", "x=3", ["对去括号"])
+    # 首行省写题干。只从同一小问原式核验，绝不把参考式补入学生笔迹。
+    from types import SimpleNamespace
+    from backend.cause_evidence import _example, _saved_operations
+    from backend.cause_math import ADD, POWER, SUBTRACT
+    rubric = {"stem_summary": "（1）解方程 2(x+3)=14，写出过程。（2）解方程 3(x+2)=14。",
+              "parts": [{"part_id": f"Q8(P{i})", "task_requirements": ["去括号"]} for i in (1, 2)]}
+    scoped = compact_plan(MajorQuestionSpec("Q8", ["Q8(P1)", "Q8(P2)"], rubric, {}, 2))
+    for n, ink, state in [(1, "2x+6=14", "met"), (2, "2x+6=14", "uncertain"),
+                          (1, "x+3=7", "uncertain"), (1, "x=4", "uncertain"), (1, "2x+3=14", "independent")]:
+        wrong = state == "independent"
+        row = dict(part_id=f"Q8(P{n})", step_id="S1", achievement="none" if wrong else "full",
+                   score_awarded=int(not wrong), student_evidence=ink, evidence_box=step["evidence_box"],
+                   learning_impact="local" if wrong else None, missing_or_error="常数项仍为3" if wrong else "")
+        retain_operations([row], [dict(row, ops=["错去括号" if wrong else "对去括号"])], scoped, rubric=rubric)
+        assert row["operation_checks"][0]["state"] == state
+        assert row["score_awarded"] == int(not wrong) and row["student_evidence"] == ink
+        if wrong:
+            assert _example(row, expand, "漏项/漏乘/系数失误", ink) == "去括号时漏乘括号内的项"
+    ops, aspects = check("勾股定理", "6²+8²=36+64=90", ["对计算平方", "错有理数加法"], "36+64写成90")
+    assert ops == [dict(stable_key=ADD, state="independent")]
+    assert aspects == [dict(stable_key=POWER, state="met", aspect="计算乘方")]
+    assert not any(check("勾股定理", "6²+8²=90", ["对计算平方", "错有理数加法"], "仅写平方和"))
+    assert observed("移项", "2x+6=14，2x=14-6=20", ["对移项", "错有理数减法"], "14-6算成20") == {
+        move: "met", SUBTRACT: "independent"}
+    assert not observed("勾股定理", "36+64=90", ["对有理数加法"])
+    goal = "列勾股等式，用完全平方公式展开并算对结果"
+    error = "勾股列式正确，但把(x-2)²写成x²-4"
+    assert observed(goal, "c²=3²+(x-2)²=9+x²-4", ["对勾股等式", "错完全平方公式"], error) == {
+        prefix + "g8_upper_1_1_102": "met", prefix + "g7_lower_1_3_202": "independent"}
+    assert not observed(goal, "c²=3²-(x-2)²=9-x²+4", ["对勾股等式"], error)
+    # 不依赖母题标签。每册至少核对一对同结构的正确、错误操作，并拒绝对错矛盾。
+    from backend.step_trace import record_pattern
+    for suffix, action, wrong, right, kind, pattern in [
+        ("g7_upper_2_4_201", "负数平方", "(-3)²=-9", "(-3)²=9", "符号与变向失误", "负数的平方写成负数"),
+        ("g7_upper_2_3_202", "有理数除法", "12÷(-3)=4", "12÷(-3)=-4", "常规计算/化简失误", "除法求商错误"),
+        ("g7_lower_1_1_201", "同底数幂乘法", "x²×x³=x^6", "x²×x³=x^5", "公式/运算法则错用", "同底数幂相乘时结果指数写错"),
+        ("g7_lower_1_3_202", "完全平方公式", "(x-3)²=x²+9", "(x-3)²=x²-6x+9", "公式/运算法则错用", "完全平方公式漏掉中间项"),
+        ("g8_upper_2_2_102", "算术平方根", "√49=-7", "√49=7", "概念/定理混淆或误用", "算术平方根取负值"),
+        ("g8_lower_2_1_901", "同除负数", "-2x<6，x<-3", "-2x<6，x>-3", "符号与变向失误", "同除负数未改变不等号方向"),
+        ("g9_upper_2_2_904", "判断实根个数", "Δ>0，无实根", "Δ<0，无实根", "公式/运算法则错用", "判别式符号与实根情况对应错误"),
+        ("g9_lower_1_1_902", "特殊角三角函数值", "sin30°=√3/2", "sin30°=1/2", "概念/定理混淆或误用", "特殊角三角函数值用错"),
+    ]:
+        key = prefix + suffix
+        assert observed("综合应用", right, ["对" + action]) == {key: "met"}
+        assert not observed("综合应用", right, ["错" + action], "此处错误")
+        ops, _ = check("综合应用", wrong, ["错" + action], "此处错误")
+        entry = dict(state="independent", operation_checks=ops, mechanism=kind, learning_impact="local", reason="此处错误")
+        record_pattern(entry, wrong)
+        assert entry["action_pattern"] == (key, pattern)
+        # 六册都能用本题短码，错误、正确、矛盾仍按同一笔迹校验。
+        goal = index.names[key]
+        coded = compact_plan(MajorQuestionSpec("Q", ["Q"], {
+            "parts": [{"part_id": "Q", "task_requirements": [goal]}]}, {}, 1))
+        code = next(c for c, pair in coded.choices.items() if pair[0] == key)
+        label = coded.choices[code][1] if len(code) > 1 else SHORT_LABELS.get(suffix, coded.choices[code][1])
+        assert f"{code}={label}" in coded.guidance
+        assert "动作相同必须用码" in coded.guidance and "确无匹配才用动作短名" in coded.guidance
+        assert observed(goal, wrong, ["错" + code], "此处错误") == {key: "independent"}
+        assert observed(goal, right, ["对" + code]) == {key: "met"}
+        assert not observed(goal, right, ["错" + code], "此处错误")
+        assert not observed(goal, right, ["对Z99"])
+        assert not observed(goal, "x=3", ["错" + code], "答案错")
+        # 本问常规候选为空才看等价解法。兄弟小问、否定要求和跨问短码不能补证。
+        sparse = MajorQuestionSpec("Q", ["A", "B"], {"parts": [
+            {"part_id": "A", "steps": [{"equivalent_rules": [goal]}]},
+            {"part_id": "B", "steps": [{"equivalent_rules": ["不得使用" + goal]}]}]}, {}, 1)
+        supplement = compact_plan(sparse)
+        assert key in {pair[0] for pair in supplement.choices_for("A").values()}
+        assert not supplement.choices_for("B")
+        assert "就在源步标错" in supplement.guidance
+
+        # 源步只报对，后步标续。基于源步等式单独核对，不动评分、位置和后步的性质。
+        for work, actions, recover in [(wrong, ["对有理数加法"], True), (right, [], False),
+                                       (wrong, ["疑" + code], False), (wrong, ["错Z99"], False),
+                                       (wrong, ["对" + code], False), ("x=3", [], False)]:
+            source = dict(step, part_id="Q", step_id="S", student_evidence="2+3=5，" + work,
+                          mechanism=kind, learning_impact="local", missing_or_error="本步有误")
+            source.pop("operation_checks", None)
+            later = dict(source, step_id="T", student_evidence=wrong, carried_error_from="S")
+            original = [dict(source, ops=actions), dict(later, ops=["续" + code])]
+            retain_operations([source, later], original, coded)
+            errors = [c for f in ("operation_checks", "aspect_checks") for c in source.get(f, ())
+                      if c["state"] == "independent"]
+            assert [c["stable_key"] for c in errors] == ([key] if recover else [])
+            assert not any(c["state"] == "independent" for f in ("operation_checks", "aspect_checks")
+                           for c in later.get(f, ()))
+            for entry, raw in zip((source, later), original):
+                assert all(entry[k] == v for k, v in raw.items() if k != "ops")
+
+    alignment = prefix + "g8_upper_5_2_202"
+    by_method = compact_plan(MajorQuestionSpec("Q", ["Q"], {"parts": [{"part_id": "Q"}]}, {
+        "parts": [{"part_id": "Q", "step_milestones": [{"justification": index.names[alignment]}]}]}, 1))
+    for work, expected in [("①×3得6a-9b=4", True), ("①×3得6a-9b=12", False),
+                           ("②×3得6a-9b=4", False), ("6a-9b=4", False), ("①×3得6a-3b=4", False)]:
+        source = dict(step, part_id="Q", step_id="S", student_evidence="2a-3b=4①，" + work,
+                      mechanism="漏项/漏乘/系数失误", learning_impact="local", missing_or_error="倍乘漏项")
+        later = dict(source, step_id="T", student_evidence="a=2", carried_error_from="S")
+        retain_operations([source, later], [dict(source, ops=[]), dict(later, ops=[])], by_method)
+        assert not source.get("operation_checks")
+        assert source.get("aspect_checks", []) == (
+            [dict(stable_key=alignment, aspect="对齐系数", state="independent")] if expected else [])
+    assert not observed("综合应用", "7÷0=3", ["错有理数除法"], "商错误")
+    # 模拟同题名额已分好，第二问独有的除法未上榜。补码只能用于该问。
+    from unittest.mock import patch
+
+    from backend.scan_grading.operation_diagnostics import OperationDiagnostics
+    division = prefix + "g7_upper_2_3_202"
+    spec = MajorQuestionSpec("Q", ["Q(P1)", "Q(P2)"], {"parts": []}, {}, 2)
+    book = StepIndex()
+    ranked = [(expand, clear), (expand,), (clear, division)]
+    with patch.object(book, "select", side_effect=ranked * 2):
+        scoped = compact_plan(spec, index=book)
+        limited = compact_plan(spec, index=book, action_parts={"Q(P1)"})
+    assert scoped.extra_part == "Q(P2)" and scoped.choices["I"][0] == division
+    assert "各问限用（含细项）P1:A P2:BI" in scoped.guidance
+    assert "各问限用" not in limited.guidance
+    assert 0 < len(scoped.guidance.split("｜P2:")[1]) + len("｜P2:") <= 24
+    assert not limited.extra_part and list(limited.choices) == ["A"]
+
+    def diagnose(ink, codes, part="Q(P2)", **fields):
+        row = dict(step, part_id=part, student_evidence=ink, missing_or_error="除法符号错", learning_impact="local")
+        row.update(fields)
+        raw = [dict(row, ops=codes)]
+        diag = OperationDiagnostics(raw, scoped, part)
+        retain_operations([row], raw, scoped, diagnostics=diag)
+        assert row["score_awarded"] == 0 and row["evidence_box"] == raw[0]["evidence_box"]
+        stats = diag.snapshot([row])
+        assert stats["proposed"] == sum(stats["outcomes"].values())
+        return stats, row.get("operation_checks", [])
+
+    # 本地不能复算的表达式仍可采信；可复算出相反结论、跨问、缺框和仅有答案时不能采信。
+    ink = "(-3/5)÷(-2/7)=-21/10"
+    stats, checks = diagnose(ink, ["错I", "错I", "错Z", "错无效名称"])
+    assert checks == [{"stable_key": division, "state": "independent"}]
+    assert stats["coded"] == 3 and stats["in_scope"] == 2 and stats["added"] == 1
+    assert stats["outcomes"] == {"accepted": 1, "duplicate": 1, "unknown_code": 1, "unmatched_name": 1}
+    for work, reason, options in (
+        ("12÷(-3)=-4", "conflict", {}), (ink, "wrong_part", {"part": "Q(P1)"}),
+        (ink, "missing_evidence", {"evidence_box": None}), ("x=2，y=1", "result_only", {}),
+        (ink, "incompatible", {"learning_impact": "unknown"}),
+    ):
+        stats, checks = diagnose(work, ["错I"], **options)
+        assert stats["outcomes"] == {reason: 1} and all(c["state"] != "independent" for c in checks)
+    stats, checks = diagnose(ink, ["错I"], carried_error_from="S0")
+    assert not checks and stats["carried"] == 1 and stats["proposed"] == 0
+    stats, checks = diagnose(ink, ["对I", "错I"])
+    assert stats["outcomes"] == {"conflict": 1} and checks[0]["state"] == "uncertain"
+    # 同题其他小问的代码不能借用。缺码时，唯一可复算的错误仍须匹配原有机制。
+    multi = compact_plan(MajorQuestionSpec("Q", ["P1", "P2"], {"parts": [
+        {"part_id": "P1", "task_requirements": ["完全平方公式"]},
+        {"part_id": "P2", "task_requirements": ["算术平方根"]}]}, {}, 2))
+    foreign = next(c for c, (k, _) in multi.choices.items() if k == prefix + "g7_lower_1_3_202")
+    evidence = dict(part_id="P2", step_id="S", achievement="none", student_evidence="√49=-7",
+                    evidence_box=step["evidence_box"], score_awarded=0, missing_or_error="根取负值", learning_impact="local")
+    for codes, cause, found in [(["错" + foreign], "公式/运算法则错用", False),
+                                ([], "概念/定理混淆或误用", True), ([], "审题偏差/抄录错漏", False)]:
+        result = dict(evidence, mechanism=cause)
+        raw = [dict(result, ops=codes)]
+        diag = OperationDiagnostics(raw, multi, "P2")
+        retain_operations([result], raw, multi, diagnostics=diag)
+        assert diag.snapshot([result])["local_only"] == int(found)
+        assert result.get("operation_checks", []) == (
+            [dict(stable_key=prefix + "g8_upper_2_2_102", state="independent")] if found else [])
+    assert not observed("综合应用", "x=-3", ["错同除负数"], "方向错误")
+    assert observed("坐标距离", "y=(-4)²=16", ["对负数平方"]) == {POWER: "met"}
+    assert observed("综合应用", "由三角形内角和得∠A=180°-80°-60°=40°", ["对三角形内角和"]) == {
+        prefix + "g7_lower_4_1_101": "met"}
+    assert not observed("综合应用", "∠A=40°", ["对三角形内角和"])
+    assert _example({"reason": "右边仍是正数"}, move, "符号与变向失误", "2x+6=14\n2x=14+6=20") == "移项未变号"
+    assert not _example({"reason": "移项未变号"}, move, "符号与变向失误", "2x+6=14\n2x=20")
+    # 未关联冻结判定点时，也应保留本步的错法短语。教师确认后不再补用 AI 的独立操作。
+    missed = dict(step_id="S", achievement="none", score_awarded=0, student_evidence="x+4=15",
+                  mechanism="漏项/漏乘/系数失误", missing_or_error="4应变成12", brief="去分母漏乘整数项",
+                  operation_checks=[dict(stable_key=clear, state="independent")])
+    record = SimpleNamespace(scoring_steps=[missed], score=0, teacher_confirmed=False, answer_state="clear")
+    sources = {"active": {clear}, "records": {}}
+    saved = _saved_operations(1, "Q", {}, record, sources)["steps"][0]
+    assert _example(saved, clear, missed["mechanism"], missed["student_evidence"]) == "去分母漏乘整数项"
+    record.teacher_confirmed = True
+    assert not _saved_operations(1, "Q", {}, record, sources)
     assert observed("去分母", "x/2+3=5，x+6=10", ["对去分母"]) == {clear: "met"}
     assert not observed("去分母", "x/2+3=5，x+3=10", ["对去分母"], "漏乘整数项")
     assert observed("解方程组，参考加减消元", "x=3-y，2(3-y)+y=5", ["对代入消元"]) == {
@@ -1677,7 +2078,11 @@ def _check_step_selection():
         assert first["score_awarded"] == 0 and second["score_awarded"] == 2
     assert not check("读点写坐标", "A(2,-3)", ["错坐标"], "坐标错误")[0]
     assert not check("读点写坐标", "x=2,y=-3,A(2,-3)", ["错横纵坐标"], "纵坐标错误")[0]
-    assert check("读点写坐标", "x=2,y=-3,A(-3,2)", ["错横纵坐标"], "顺序颠倒")[0][0]["state"] == "independent"
+    coord = check("读点写坐标", "x=2,y=-3,A(-3,2)", ["错横纵坐标"], "顺序颠倒")[0][0]
+    assert coord["state"] == "independent"
+    assert _example({}, coord["stable_key"], "审题偏差/抄录错漏", "x=2，y=-3，A(-3,2)") == "横纵坐标顺序颠倒"
+    for ink in ("A(-3,2)", "2x=2，y=-3，A(-3,2)", "x=2，y=2，A(2,2)"):
+        assert not _example({}, coord["stable_key"], "审题偏差/抄录错漏", ink)
     for ink, action, expected in (
         ("射线OS，未见作图痕迹", "对作角平分线", "核对成图"),
         ("两组圆弧相交于R", "对作弧", "作相交圆弧"),
@@ -1739,11 +2144,16 @@ def _check_step_selection():
     originals[1]["ops"] = ["错作弧"]
     retain_operations(rows, originals, draw)
     assert rows[0]["aspect_checks"][0]["state"] == "uncertain"
+    raw = [dict(rows[1], ops=["错作弧"])]
+    diag = OperationDiagnostics(raw, draw, "A")
+    retain_operations([rows[1]], raw, draw, diagnostics=diag)
+    assert diag.snapshot([rows[1]])["outcomes"] == {"aspect_only": 1}
+    assert not rows[1].get("operation_checks")
 
 
-def _check_omission_preserves_grade():
+def _check_omission_preserves_grade(tmp_path):
     from copy import deepcopy
-    from backend.scan_grading.ai_batch_grading_service import _detail_from_ai_item, MajorQuestionSpec
+    from backend.scan_grading.ai_batch_grading_service import _build_result, _detail_from_ai_item, MajorQuestionSpec
     from backend.scan_grading.compact_grading_prompt import compact_plan
 
     p = "Q1(P1)"
@@ -1762,6 +2172,67 @@ def _check_omission_preserves_grade():
     manifest = dict(pages=[dict(page="front", composite_bbox=dict(x=0, y=0, w=900, h=1400))])
     # 结果正确且有推导笔迹时，过程失分过半本身不改变分数或复核状态。
     plan = compact_plan(spec)
+    # 前后两行都用 2，中间誊写成 3。数学点保留，独立扣分不能进入薄弱点。
+    from backend.review.service import _detail_metadata_for_qid, _row_needs_ai_review
+    from backend.scan_grading.scoring_prompt_rules import MAJOR_GRADING_RULES
+    from question_bank.solution_evidence.part_assessments import exam_assessment_state
+
+    slip = deepcopy(detail)
+    work = "2(t+1)=12，2t+3=12，2t=12-2=10"
+    slip.update(score_awarded=5, observed_answer=work + "，t=5", error_summary="局部笔误",
+                deduction_reason="展开时把2误写成3，前式及下一行减2均能核实原意",
+                answer_regions=[dict(kind="work", box=box)])
+    slip["step_assessments"][1].update(achievement="equivalent", score_awarded=3,
+        student_evidence=work, reason="前后均按加2变形，正确求值", missing_or_error="")
+    for instructions, current_plan in ((MAJOR_GRADING_RULES, None), (plan.instructions, plan)):
+        assert "局部笔误" in instructions and "保留独立达成点" in instructions
+        graded, error, meta = _detail_from_ai_item(deepcopy(slip), {p}, 80, spec=spec, manifest=manifest,
+                                                  operation_plan=current_plan)
+        assert not error and graded.score_awarded == 4 and graded.error_category == "表达不规范"
+        assert meta["presentation_deduction"] == 1 and meta["clerical_slip"]
+        assert meta["answer_regions"] and all(s.get("evidence_box") for s in meta["step_assessments"])
+        assert [s["score_awarded"] for s in meta["step_assessments"]] == [2, 3]
+        assert not any(s.get("mechanism") for s in meta["step_assessments"])
+        saved = _detail_metadata_for_qid({"detail_metadata": {p: meta}}, p)
+        assert saved["clerical_slip"] and not saved["needs_human_review"]
+        assert not _row_needs_ai_review(dict(deduction_reason=graded.deduction_reason,
+            error_category=graded.error_category, confidence_score=99), "calculation", saved)
+        assessment = {"granularity": "part"}
+        assert exam_assessment_state(assessment, saved, teacher_final=False)["loss_scope"] == "local_only"
+        assert "loss_scope" not in exam_assessment_state(assessment, saved, teacher_final=True, teacher_score=2)
+
+    result_with_slip = _build_result("TEST-student", {"questions": [rubric]}, 5, [graded], [meta], "TEST-slip")
+    assert result_with_slip.student_score == 4 and not result_with_slip.needs_human_review
+    (tmp_path / "slip").mkdir()
+    db, sid = grading_pause_resume__seed(tmp_path / "slip", [(1, "TEST-student")])
+    with db._connect() as connection:
+        paper = connection.execute(
+            "INSERT INTO exam_papers(session_id,front_image,back_image,student_id,ocr_name,match_status,processing_status) "
+            "VALUES(?,'TEST.png','',1,'TEST-student','matched','graded')", (sid,),
+        ).lastrowid
+        connection.commit()
+    db.results.save_session_result(sid, 1, paper, result_with_slip)
+    reopened = open_grading_repositories(db.db_path).results
+    row, = reopened.get_active_assessment_rows(student_ids=[1], session_ids=[sid])
+    assert row["student_score"] == row["score_awarded"] == 4 and row["assessment_state"]["clerical_slip"]
+    assert exam_assessment_state(assessment, row["assessment_state"], teacher_final=False)["loss_scope"] == "local_only"
+
+    for change in (dict(needs_human_review=True), dict(confidence_score=60), dict(deduction_reason=""),
+                   dict(scoring_conflicts=["读数有歧义"]), dict(missing_steps=["推理依据"])):
+        graded, error, meta = _detail_from_ai_item(dict(deepcopy(slip), **change), {p}, 80, spec=spec,
+                                                  manifest=manifest, operation_plan=plan)
+        assert not error and graded.score_awarded == 5 and meta["needs_human_review"]
+        assert not meta.get("clerical_slip") and not meta["presentation_deduction"]
+    for change, expected, review in (
+        (dict(error_summary="未见笔误"), 5, False),
+        (dict(score_awarded=2, step_assessments=detail["step_assessments"]), 2, True),
+        (dict(final_answer_simplification=dict(required=True, equivalent=True, simplified=False,
+              student_evidence="10/2", requirement_evidence="化简")), 4, False),
+    ):
+        graded, error, meta = _detail_from_ai_item(deepcopy({**slip, **change}), {p}, 80, spec=spec,
+                                                  manifest=manifest, operation_plan=plan)
+        assert not error and graded.score_awarded == expected and meta["needs_human_review"] is review
+        assert not meta.get("clerical_slip")
     for flagged in (False, True):
         answer = deepcopy(detail)
         answer["needs_human_review"] = flagged
@@ -1810,6 +2281,8 @@ def _check_alternative_point_scores():
     for instructions in (MAJOR_GRADING_RULES, compact.instructions):
         assert "方法可行或答案正确均不能代替过程证据" in instructions
         assert "一处笔迹支持多点时分别说明" in instructions
+        assert "只漏列条件" in instructions and "后续正确列式、计算、结论照给" in instructions
+        assert "全部依赖才全部扣" in instructions and "已纠正、另有有效依据或独立达标的照给" in instructions
 
     # 同样用配方法解 √(2x+3)=x，结论也相同，仅第二份写出了排除增根的依据。
     work = "x²=2x+3，(x-1)²=4，x=3或-1"
@@ -1848,7 +2321,9 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     plan = compact_plan(spec, tags)
     from question_bank.taxonomy.key_step_matching import StepIndex
     other = compact_plan(spec, tags, index=StepIndex({}))
-    assert other.operations != plan.operations and (other.guidance, other.instructions) == (plan.guidance, plan.instructions)
+    assert other.operations != plan.operations and other.instructions == plan.instructions
+    assert plan.choices and not other.choices and "sk_" not in plan.guidance
+    assert "本题动作 " in plan.guidance and "本题动作 " not in other.guidance
     from backend.scan_grading.scoring_prompt_rules import MECHANISM_RULE
     assert 4 <= len(plan.operations) <= 8 and MECHANISM_RULE in plan.guidance
     assert "移项与有理数加减无法区分" not in plan.guidance
@@ -1868,18 +2343,20 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
         step = fmt["schema"]["properties"]["items"]["items"]["properties"]["grading_details"]["items"]["properties"]["step_assessments"]["items"]
         validate = response_validator({"text": {"format": strict_format(fmt["name"], step=step)}})
         raw = dict(part_id="Q33(P1)", step_id="S1", score_awarded=1, achievement="full",
-                   student_evidence="直角在A", reason="确认直角", missing_or_error="", brief="", mechanism=None,
+                   student_evidence="直角在A", reason="确认直角", mechanism=None,
                    carried_error_from=None, learning_impact=None, evidence_box=dict(x1=540, y1=600, x2=640, y2=640))
         for extra in ({}, {"ops": {}}, {"ops": ["2对", "8错"]}):
             validate({"step": dict(raw, **extra)})
         assert "ops" in step["required"]
+        assert not {"brief", "missing_or_error"}.intersection(step["properties"])
+        assert {"reason", "evidence_box", "student_evidence", "carried_error_from"} <= set(step["required"])
         with pytest.raises(ValueError):
             validate({"step": dict(raw, score_awarded="1")})
         details = []
         for i, q in enumerate(spec.detail_question_ids):
             steps = [dict(raw, part_id=q, ops=["对确认直角条件", "对确认直角条件", "错勾股定理", "9错", "未知"]),
                      dict(raw, part_id=q, step_id="S2", score_awarded=0, achievement="none",
-                          student_evidence="5²+12²=13", missing_or_error="斜边未平方", reason="等式右边未平方",
+                          student_evidence="5²+12²=13", reason="等式右边斜边未平方",
                           learning_impact="local", ops=["错勾股等式", "对直角条件"])]
             details.append(dict(question_id=q, score_awarded=1, observed_answer="直角在A，5²+12²=13",
                                 confidence_score=98, needs_human_review=bool(i), step_assessments=steps))
@@ -1894,12 +2371,75 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     item, = result["accepted"]
     assert [d.score_awarded for d in item["details"]] == [1, 1]
     first, reviewed = item["metadata"]
+    assert "_operation_diagnostics" not in first and "_operation_diagnostics" not in reviewed
     a, b = first["step_assessments"]
+    assert b["missing_or_error"] == b["reason"] == "等式右边斜边未平方"
+    assert b["evidence_box"] == dict(page="front", x=.54, y=.6, w=.1, h=.04)
     assert a["operation_checks"] == [{"stable_key": "sk_bnu24_math_g8_upper_1_1_101", "state": "met",
                                       "source_step_ids": ["S1", "S2"]}]
     assert [c["state"] for c in b["operation_checks"]] == ["independent"]
     assert reviewed["needs_human_review"] and all("operation_checks" not in s for s in reviewed["step_assessments"])
     assert all("ops" not in s for m in item["metadata"] for s in m["step_assessments"])
+
+    # 走完整请求、评分契约和区域换算。首步只报对，下一步明确沿用前错，复核问不可补证。
+    def carried_reply(prompt, images, **kwargs):
+        reply = respond(prompt, images, **kwargs)
+        for detail in reply["items"][0]["grading_details"]:
+            source, later = detail["step_assessments"]
+            source.update(achievement="none", score_awarded=0, student_evidence="6²+8²=36+64=90",
+                          reason="36+64算成90", learning_impact="local", mechanism="常规计算/化简失误",
+                          ops=["对计算平方"])
+            later.update(student_evidence="c=√90", reason="沿用前步结果", learning_impact=None,
+                         carried_error_from="S1", ops=["续求平方根"])
+            detail.update(score_awarded=0, observed_answer="6²+8²=36+64=90，c=√90")
+        return reply
+
+    run = grade_major_question_batch(
+        session_id=1, spec=spec, paper_entries=[PaperEntry("test", 1, "TEST", group)],
+        answer_regions=regions, llm_client=SimpleNamespace(json_from_images_once=carried_reply), grading_model="TEST",
+        batch_index=1, question_tag_context=tags, compact_prompt=True)
+    recorded, = run["accepted"]
+    assert [d.score_awarded for d in recorded["details"]] == [0, 0]
+    accepted_meta, review_meta = recorded["metadata"]
+    source, later = accepted_meta["step_assessments"]
+    assert not accepted_meta["needs_human_review"] and review_meta["needs_human_review"]
+    assert source["evidence_box"] == a["evidence_box"] and later["evidence_box"] == b["evidence_box"]
+    assert source["operation_checks"] == [dict(stable_key="sk_bnu24_math_g7_upper_2_2_201", state="independent")]
+    assert later["carried_error_from"] == "S1"
+    assert all("operation_checks" not in s for s in review_meta["step_assessments"])
+
+    def unsupported_losses(prompt, images, **kwargs):
+        reply = carried_reply(prompt, images, **kwargs)
+        first, other = reply["items"][0]["grading_details"]
+        src, downstream = first["step_assessments"]
+        src.update(student_evidence="AB=6，BC=8", reason="未说明直角条件")
+        downstream.update(student_evidence="c=√(36+64)=10", reason="沿用未写的直角条件")
+        first.update(observed_answer="AB=6，BC=8，c=√(36+64)=10", step_assessments=[downstream, src])
+        src, downstream = other["step_assessments"]
+        src.update(student_evidence="2√(2xy)=√(8xy)", reason="根号内外系数变换错误", mechanism=None)
+        downstream.update(student_evidence="比较相同时间的距离", reason="另解正确，但没有按参考路线比较时间",
+                          carried_error_from=None)
+        other.update(observed_answer="2√(2xy)=√(8xy)，比较相同时间的距离", needs_human_review=False)
+        return reply
+
+    count = len(attempts)
+    disputed = grade_major_question_batch(
+        session_id=1, spec=spec, paper_entries=[PaperEntry("test", 1, "TEST", group)],
+        answer_regions=regions, llm_client=SimpleNamespace(json_from_images_once=unsupported_losses),
+        grading_model="TEST", batch_index=1, question_tag_context=tags, compact_prompt=True)
+    assert len(attempts) == count + 1 and not disputed["failed"]
+    record, = disputed["accepted"]
+    assert [d.score_awarded for d in record["details"]] == [0, 0]
+    carry, alternative = record["metadata"]
+    assert carry["needs_human_review"] and alternative["needs_human_review"]
+    downstream = carry["step_assessments"][0]
+    assert downstream["achievement"] == "uncertain" and "carried_error_from" not in downstream
+    assert all("operation_checks" not in s for m in (carry, alternative) for s in m["step_assessments"])
+    assert "根式等式成立" in record["details"][1].deduction_reason and "等价推导" in record["details"][1].deduction_reason
+    from backend.cause_math import same_root_value
+    assert same_root_value(r"2\sqrt{3}=\sqrt{12}") and not same_root_value("2√3=-√12")
+    assert not same_root_value("2√2xy=√(8xy)")
+    assert not same_root_value("2√(2xy)=√(4xy)") and not same_root_value("2√(2xy)=√(8xz)")
 
     # 对照统计只保留结构和计量，不泄漏笔迹、原图或身份；费用未知不能记作免费。
     from backend.scan_grading.grading_comparison import GradingComparison, differences
@@ -1924,10 +2464,18 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     receipt, = sample["requests"]
     assert receipt["cost"] is None and receipt["tokens"]["total_tokens"] == 20 and receipt["model"] == "gpt-test"
     assert [u["review"] for u in sample["units"]] == [False, True]
+    accepted, skipped = (u["diagnostics"] for u in sample["units"])
+    assert accepted["not_lost"] == 1 and accepted["proposed"] == 1 and accepted["outcomes"] == {"accepted": 1}
+    assert skipped["outcomes"] == {"review": 1} and not skipped["local_only"]
+    assert all("_operation_diagnostics" not in m for result in batch.results_by_paper_key.values()
+               for m in result.raw_json["detail_metadata"].values())
     encoded = json.dumps(snapshot, ensure_ascii=False)
     assert all(secret not in encoded for secret in ("TEST_SECRET", "直角在A", "13²", "Q33", "student_id",
-                                                      "paper_key", "evidence_box", "prompt_file", "5²+12²"))
+                                                      "paper_key", "evidence_box", "prompt_file", "5²+12²", "错勾股等式"))
     copy = experiment.snapshot()
+    for unit in copy["samples"][0]["units"]:
+        unit.pop("diagnostics")
+    assert differences(snapshot, copy) == []
     copy["samples"][0]["units"][0]["steps"][1]["actions"] = []
     assert snapshot == experiment.snapshot()
     assert differences(snapshot, copy) == [{"sample": 1, "unit": 1, "fields": [], "steps": {2: ["actions"]}}]
@@ -1988,11 +2536,171 @@ def _check_compact_solution_prompt(group, regions, rubric, answers):
     assert _local_loss_assessment(goal, shown, 1)["loss_scope"] == "local_only"
 
 
+def _check_legacy_page_input(tmp_path):
+    import hashlib
+    import io
+    import fitz
+    from backend.media.image_preprocessor import open_grading_page, restore_legacy_enhanced_page
+    from backend.scan_grading.ai_batch_grading_service import FullPageEvidenceBuilder, MajorQuestionSpec
+    from backend.scan_grading.objective_batch_recognition_service import (
+        ObjectivePaperAtlasBuilder, ObjectivePaperEntry, ObjectiveQuestionSpec,
+    )
+
+    pdf = tmp_path / "TEST-light.pdf"
+    folder = tmp_path / "_pdf_pages" / pdf.stem
+    folder.mkdir(parents=True)
+    frozen, manifest = folder / "page_001.jpg", folder / "source_manifest.json"
+    with fitz.open() as doc:
+        page = doc.new_page(width=400, height=300)
+        page.draw_line((100, 150), (300, 150), color=(.82, .82, .82), width=5)
+        page.draw_line((12, 24), (64, 24), color=(0, 0, 0), width=4)
+        doc.new_page(width=400, height=300)
+        doc.save(pdf)
+    with fitz.open(pdf) as doc:
+        pix = doc[0].get_pixmap(matrix=fitz.Matrix(1.6, 1.6), alpha=False)
+        with Image.frombytes("RGB", (640, 480), pix.samples) as raw, restore_legacy_enhanced_page(raw) as old:
+            old.save(frozen, quality=88, optimize=True)
+            assert old.getpixel((320, 240))[0] == 255
+    original = pdf.read_bytes()
+    data = dict(enhance_images=True, enhancer_version="v6", source_pdf_name=pdf.name, render_scale=1.6,
+                page_count=2, source_pdf_size=len(original), source_pdf_sha1=hashlib.sha1(original).hexdigest(),
+                page_quality=88)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    saved = frozen.read_bytes()
+    group = ExamPaperGroup(front_image=frozen, back_image=None, student_name="TEST", student_id=1)
+    regions = [dict(mapped_question_id="Q1", page="front", x=200, y=180, w=240, h=120)]
+    full = FullPageEvidenceBuilder().build(session_id=1, spec=MajorQuestionSpec("Q1", ["Q1"], {}, {}, 1),
+        paper_entries=[PaperEntry("test", 1, "TEST", group)], answer_regions=regions, batch_index=1)
+    objective = ObjectivePaperAtlasBuilder().build(session_id=1, entry=ObjectivePaperEntry("test", 1, "TEST", group),
+        specs=[ObjectiveQuestionSpec("Q1", "choice", "A", 1, {})], answer_regions=regions,
+        target_question_ids=["Q1"], request_index=1)
+    for encoded in (full["atlas_bytes"], objective["atlas_bytes"], *full["focus_images"]):
+        with Image.open(io.BytesIO(encoded)) as image:
+            assert 195 < image.getpixel((image.width // 2, image.height // 2))[0] < 225
+    assert saved == frozen.read_bytes() and original == pdf.read_bytes()
+    wrong_page = folder / "page_002.jpg"
+    wrong_page.write_bytes(saved)
+    for path, changes in ((wrong_page, {}), (frozen, dict(enhancer_version="v7")),
+                          (frozen, dict(source_pdf_name="missing.pdf")), (frozen, dict(source_pdf_sha1="bad")),
+                          (frozen, dict(render_scale=1.5)), (frozen, dict(source_pdf_name="../" + pdf.name))):
+        manifest.write_text(json.dumps({**data, **changes}), encoding="utf-8")
+        with open_grading_page(path) as image:
+            assert image.size == (640, 480) and image.getpixel((320, 240))[0] > 250 and image.getpixel((48, 38))[0] < 20
+
+
+def _check_result_contract(group, regions):
+    from types import SimpleNamespace
+    from backend.llm.structured_output import LLMResponseFormatError, response_validator, parse_strict_json
+    from backend.scan_grading.grading_comparison import GradingComparison
+    from backend.scan_grading.objective_batch_recognition_service import (
+        ObjectiveQuestionSpec, validate_objective_paper_response,
+    )
+    from backend.scan_grading.scoring_prompt_rules import objective_response_format
+    fmt = objective_response_format({"fill_blank", "choice"})
+    validate = response_validator({"text": {"format": fmt}})
+    props = fmt["schema"]["properties"]["answers"]["items"]["properties"]
+    assert props["recognized_answer"] == props["raw_answer"] == {"type": "string"}
+    answer = dict(question_id="Q1", question_type="choice", recognized_answer="B", raw_answer=None,
+                  normalized_answer=None, confidence=.99, need_review=False, review_reason="", candidate_readings=[],
+                  answer_state="clear", has_discarded_content=False, score_awarded=3, deduction_reason="",
+                  answer_evidence="B", answer_evidence_box=None, answer_regions=[], error_category=None,
+                  error_summary=None, option_labels=list("ABCD"))
+    legacy = dict(paper_key="test", student_id=1, answers=[answer, dict(answer, question_id="Q2", recognized_answer=None)])
+    ok, issues = validate_objective_paper_response(
+        response=parse_strict_json(json.dumps(legacy), validate),
+        manifest=dict(paper_key="test", student_id=1, target_question_ids=["Q1", "Q2"]),
+        specs=[ObjectiveQuestionSpec(q, "choice", "B", 3, {}) for q in ("Q1", "Q2")], min_confidence=.8)
+    assert len(ok) == 1 and ok[0]["detail"].score_awarded == 3
+    assert len(issues) == 1 and issues[0]["reason"] == "missing_answer_field" and issues[0]["question_id"] == "Q2"
+    for invalid in (dict(answer, raw_answer=1), dict(answer, score_awarded="3"),
+                    {k: v for k, v in answer.items() if k != "recognized_answer"}):
+        with pytest.raises(LLMResponseFormatError):
+            parse_strict_json(json.dumps(dict(legacy, answers=[invalid])), validate)
+    for kind, correct, written, score, flagged in (
+        ("choice", "A", "B", 3, True), ("choice", "B", "B", 0, True),
+        ("choice", "A", "D", 0, False), ("choice", "D", "D", 3, False),
+        ("fixed", "2", "2.0", 3, False), ("fixed", "2", "-2", 3, True),
+        ("conditions", "2", "3", 3, False), ("fixed", "2", "", 0, False),
+        ("fixed", "2", "2", None, False),
+    ):
+        typ = "choice" if kind == "choice" else "fill_blank"
+        spec = ObjectiveQuestionSpec("Q1", typ, [correct], 3, dict(parts=[dict(steps=[dict(answer_kind=kind)])]))
+        item = dict(question_id="Q1", question_type=typ, score_awarded=score, recognized_answer=written,
+                    raw_answer="", answer_state="clear" if written else "blank", confidence=.99,
+                    option_labels=list("ABCD"), deduction_reason="" if score else "未答对")
+        ok, bad = validate_objective_paper_response(
+            response=dict(answers=[item]), manifest=dict(target_question_ids=["Q1"]), specs=[spec], min_confidence=.8)
+        if score is None:
+            assert not ok and bad[0]["reason"] == "missing_model_score"
+        else:
+            assert not bad and ok[0]["detail"].score_awarded == score
+            assert ok[0]["metadata"]["need_review"] is flagged and ok[0]["metadata"]["recognized_answer"] == written
+
+    # 不能仅凭候选都报零分排除正确读法。开放题的参考例不限定得分。
+    for kind, target, alternate, score, alternate_score, review in (
+        ("fixed", "8", "5", 0, 0, False), ("fixed", "5", "5", 0, 3, True),
+        ("fixed", "5.0", "5", 0, 0, True), ("fixed", "−5", "-5", 0, 0, True),
+        ("conditions", "8", "5", 3, 3, False),
+    ):
+        spec = ObjectiveQuestionSpec("Q1", "fill_blank", [target], 3, dict(parts=[dict(steps=[dict(answer_kind=kind)])]))
+        fill = dict(answer, question_type="fill_blank", answer_state="uncertain", confidence=.61,
+                    raw_answer="3", recognized_answer="3", answer_evidence=f"3 或 {alternate}", score_awarded=score,
+                    need_review=True, deduction_reason="" if score else "最可能读作 3", option_labels=[],
+                    candidate_readings=[dict(answer="3", score_awarded=score),
+                                        dict(answer=alternate, score_awarded=alternate_score)])
+        ok, bad = validate_objective_paper_response(
+            response=parse_strict_json(json.dumps(dict(legacy, answers=[fill])), validate),
+            manifest=dict(paper_key="test", student_id=1, target_question_ids=["Q1"]), specs=[spec], min_confidence=.8)
+        assert not bad and ok[0]["detail"].score_awarded == score
+        meta = ok[0]["metadata"]
+        assert meta["need_review"] is review and meta["auto_scored"] is (not review)
+        assert meta["candidate_readings"] == fill["candidate_readings"]
+        assert ("review_waiver" in meta) is (not review)
+
+    ids = ["Q33(P1)", "Q33(P2)"]
+    parts = [dict(part_id=q, part_score=1, response_mode="short_answer_points",
+                  steps=[dict(step_id="S", core_goal="写出数值", step_score=1)]) for q in ids]
+    question = dict(question_id="Q33", question_type="comprehensive", max_score=2, parts=parts)
+    calls = []
+    def respond(prompt, images, **kwargs):
+        calls.append(1)
+        if len(calls) == 3:
+            raise TimeoutError("TEST_PRIVATE")
+        if len(calls) == 4:
+            raise LLMResponseFormatError("TEST_PRIVATE")
+        manifest = json.loads(kwargs["dynamic_prompt"].split("BATCH_MANIFEST_JSON)】：\n")[-1])
+        paper = manifest["items"][0]
+        a, b = [dict(question_id=q, score_awarded=1, confidence_score=99, observed_answer="7",
+                     answer_only_correct=True, step_assessments=[]) for q in ids]
+        b.update(score_awarded=0, observed_answer="", answer_is_blank_or_no_valid_work=True, answer_only_correct=False)
+        if len(calls) == 2:
+            step = dict(step_id="S", score_awarded=1, student_evidence="7", reason="正确", achievement="full")
+            a.update(step_assessments=[dict(step, step_id="TEST_PRIVATE", part_id=ids[0])])
+            b.update(step_assessments=[dict(step, part_id=ids[1])], answer_is_blank_or_no_valid_work=False,
+                     observed_answer="7")
+        return dict(question_id="Q33", items=[dict(paper_key=paper["paper_key"], student_id=1, grading_details=[a, b])])
+
+    exp = GradingComparison()
+    for number in (1, 2, 3, 4):
+        exp.grade(number, session_id=1, paper_groups=[group], answer_regions=regions,
+                  rubric={"questions": [question]}, answer_key={"questions": [dict(question_id="Q33")]},
+                  llm_client=SimpleNamespace(json_from_images_once=respond), grading_model="TEST")
+        assert len(calls) == number
+    good, bad, timed, malformed = exp.snapshot()["samples"]
+    assert [u["score"] for u in good["units"]] == [1, 0] and not good["failures"]
+    assert all(u["single_result_from_score"] for u in good["units"])
+    assert bad["failures"] == [dict(unit=1, reason="unknown_step"), dict(unit=2, reason="step_total")]
+    assert timed["failures"] == [dict(unit=n, reason="request_timeout") for n in (1, 2)]
+    assert malformed["failures"] == [dict(unit=n, reason="response_format_error") for n in (1, 2)]
+    assert "TEST_PRIVATE" not in json.dumps(exp.snapshot())
+
+
 def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(tmp_path, monkeypatch):
+    _check_legacy_page_input(tmp_path)
     _check_model_alternatives_against_canonical_answer()
     _check_system_solution_grading()
     _check_step_selection()
-    _check_omission_preserves_grade()
+    _check_omission_preserves_grade(tmp_path)
     _check_alternative_point_scores()
     db, session_id = grading_pause_resume__seed(tmp_path, [(1, "TEST-student")])
     # A fresh paper uses the production grading path with synthetic model
@@ -2085,7 +2793,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
             return {"paper_key": manifest["paper_key"], "student_id": 1, "answers": [
                 {"question_id": "Q32", "recognized_answer": "a", "raw_answer": "𝓪", "option_labels": ["A", "B", "C", "D"],
                  "score_awarded": 3, "confidence": .98, "answer_state": "clear", "need_review": False,
-                 "has_discarded_content": True},
+                 "has_discarded_content": True, "answer_evidence": "连笔小写 a，右侧收笔上挑"},
                 {"question_id": "Q34", "recognized_answer": "H", "raw_answer": "H", "option_labels": ["A", "B", "C", "D"],
                  "score_awarded": 0, "confidence": .66, "answer_state": "uncertain", "need_review": True,
                  "review_reason": "字形可能是H或A", "deduction_reason": "需复核：字形可能是H或A", "error_category": "需复核",
@@ -2170,6 +2878,7 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
         answer_key=grading_answers, output_dir=paths.templates_dir / f"session_{session_id}")
     model = SimpleNamespace(json_from_images_once=model_once)
     _check_compact_solution_prompt(group, regions, grading_rubric, grading_answers)
+    _check_result_contract(group, regions)
     from backend.scan_grading.ai_grader import _normalize_question_tag_context
     batch_args = dict(session_id=session_id, paper_groups=[group], answer_regions=regions,
         rubric=grading_rubric, answer_key=grading_answers, llm_client=model,
@@ -2192,6 +2901,8 @@ def test_mixed_grading_uses_saved_answers_and_rejects_conflicting_question_ids(t
     assert metadata["Q31(P1)"]["needs_human_review"] is True
     assert metadata["Q32"]["normalized_answer"] == "A" and metadata["Q32"]["need_review"] is False
     assert metadata["Q32"]["recognized_answer"] == "A" and metadata["Q32"]["raw_answer"] == "𝓪"
+    assert metadata["Q32"]["answer_evidence"] == "连笔小写 a，右侧收笔上挑"
+    assert next(q for q in request_material["objective"] if q["question_id"] == "Q32")["standard_answer"] == ["A"]
     assert metadata["Q32"]["has_discarded_content"] is True
     assert metadata["Q33(P1)"]["smudged_or_crossed_out"] is True
     assert metadata["Q33(P1)"]["needs_human_review"] is False

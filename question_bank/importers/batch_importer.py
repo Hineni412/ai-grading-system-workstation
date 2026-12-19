@@ -28,6 +28,7 @@ from question_bank.importers.types import ExtractedDocument
 from question_bank.parsers.paper_markup import rich_blocks_plain_text
 from question_bank.parsers.paper_numbering import (
     question_number_key,
+    split_answer_text,
     ANSWER_HEADING,
     IMAGE_MARKER,
     MAIN_QUESTION_MARKER,
@@ -42,7 +43,10 @@ from question_bank.parsers.paper_text import (
     parse_question_range,
     question_in_range,
 )
-from question_bank.parsers.type_detector import ESSAY_SUBTYPE_TAG, question_type_from_rubric
+from question_bank.parsers.type_detector import (
+    ESSAY_SUBTYPE_TAG, RepeatedQuestionNumberError, question_section_type,
+    question_type_from_rubric, validate_section_numbering,
+)
 from question_bank.parsers.word_rich_content import (
     map_rich_content_by_number,
     partition_ambiguous_floating_images,
@@ -59,6 +63,7 @@ from question_bank.services.duplicate_analysis_copy_service import (
     upsert_content_index,
 )
 from question_bank.services.question_identity import SameQuestionIndex
+from question_bank.services.import_notes import import_notes, write_notes
 from question_bank.services.rich_content_service import save_question_rich_content
 from question_bank.services.similarity_service import (
     QuestionTextProfile,
@@ -281,6 +286,7 @@ class ScannedPaper:
     file_type: str
     metadata: PaperMetadata = field(default_factory=lambda: PaperMetadata())
     title: str | None = None
+    as_paper: bool = False
 
 
 @dataclass(frozen=True)
@@ -316,7 +322,7 @@ class PaperImportFileResult:
 
     @property
     def completed(self) -> bool:
-        return self.imported or (self.paper_id is not None and self.status == "duplicate")
+        return self.imported or self.status == "auxiliary" or (self.paper_id is not None and self.status == "duplicate")
 
 
 @dataclass(frozen=True)
@@ -504,6 +510,13 @@ def import_scanned_papers(
     for scanned in scanned_papers:
         original_path = Path(scanned.source_file)
         try:
+            if not scanned.as_paper and not source_answers:
+                from .paper_roles import document_role, ROLE_LABELS
+                role = document_role(original_path, scanned.title or original_path.stem)
+                if role != "paper":
+                    file_results.append(PaperImportFileResult(
+                        str(original_path), "auxiliary", message=ROLE_LABELS[role]))
+                    continue
             if archive_sources:
                 archived = archive_source_paper(
                     original_path,
@@ -521,6 +534,7 @@ def import_scanned_papers(
                     database_path,
                     stored_source_file=stored_source_file,
                     source_title=scanned.title or original_path.stem,
+                    as_paper=scanned.as_paper,
                     metadata=_merge_metadata(default_metadata or PaperMetadata(), scanned.metadata),
                     question_range=question_range,
                     rich_content_root=rich_content_directory,
@@ -589,6 +603,7 @@ def _import_scanned_paper(
     *,
     stored_source_file: str | None = None,
     source_title: str | None = None,
+    as_paper: bool = False,
     metadata: PaperMetadata,
     question_range: str | None,
     rich_content_root: Path | None = None,
@@ -659,6 +674,12 @@ def _import_scanned_paper(
         )
         if asset_overrides:
             extracted = apply_asset_overrides(extracted, asset_overrides)
+        if extracted.ocr_applied and not as_paper and not source_answers:
+            from .paper_roles import classify_text, ROLE_LABELS
+            role = classify_text(extracted.text, source_title or "")
+            if role != "paper":
+                return PaperImportFileResult(source_value, "auxiliary", message=ROLE_LABELS[role])
+    layout_warnings = []
     if path.suffix.lower() == ".pdf" and not located_blocks and not extracted.ocr_applied:
         from backend.document_parsing.rubric_auto_cropper import (
             extract_pdf_question_images, locate_pdf_question_regions, parse_pdf_question_blocks,
@@ -666,9 +687,12 @@ def _import_scanned_paper(
         layout = extracted.pdf_layout or {}
         paper_pdf = layout.get("question_pdf") or path.read_bytes()
         regions = locate_pdf_question_regions(paper_pdf, layout_pages=layout.get("pages"))
-        if regions["issues"]:
-            raise ValueError("拆题待核对。" + " ".join(regions["issues"]))
+        # These are preview boundaries, never approval for paid analysis.
+        # Collect evidence only in the bank import path. Keep the original PDF.
+        layout_warnings.extend(regions["issues"])
         located_blocks = parse_pdf_question_blocks(regions)
+        ambiguous_key = any("答案未覆盖" in reason for b in located_blocks
+                            for reason in b.get("pdf_layout_issues", ()))
         from backend.document_parsing.pdf_material import read_pdf_material
         positions, table_numbers = {}, set()
         assets = extract_pdf_question_images(paper_pdf, located_blocks, question_regions=regions,
@@ -678,20 +702,33 @@ def _import_scanned_paper(
         for block in located_blocks:
             qid = block["question_id"]
             if not assets.get(qid, {}).get("question"):
-                raise ValueError(f"第 {qid[1:]} 题缺少题面图，请核对来源。")
-            block["pdf_regions"] = positions[qid]
-            if layout.get("answer_pdf"):
+                block.setdefault("pdf_layout_issues", []).append(f"第 {qid[1:]} 题未取得题面裁图，请对照原页。")
+            block["pdf_regions"] = positions.get(qid, {})
+            if layout.get("answer_pdf") and block["pdf_regions"].get("question"):
                 block["pdf_regions"]["answer"] = positions[qid]["question"]
         read_pdf_material(paper_pdf, located_blocks, "question", store_pdf_image, recognized=layout.get("material_pages"))
         read_pdf_material(layout.get("answer_pdf") or paper_pdf, located_blocks, "answer", store_pdf_image,
                           table_numbers=table_numbers, recognized=layout.get(
                               "answer_material_pages" if layout.get("answer_pdf") else "material_pages"))
         for block in located_blocks:
-            if block.get("pdf_layout_issues"):
-                raise ValueError("拆题待核对。" + " ".join(block["pdf_layout_issues"]))
+            if ambiguous_key or any("答案表无法定位" in msg
+                   for msg in block.get("pdf_layout_issues", ())):
+                # Do not bind an unreadable answer cell to a guessed question.
+                block.pop("answer_blocks", None)
+                block.pop("answer_text", None)
+                block.pop("analysis", None)
             if block.get("answer_blocks"):
+                try:
+                    frozen = _freeze_source_answer_blocks(block["answer_blocks"])
+                except ValueError:
+                    # Keep the extracted runs when conversion to Word math fails.
+                    frozen = block["answer_blocks"]
+                    n = block["question_id"][1:]
+                    block.setdefault("pdf_layout_issues", []).append(f"第 {n} 题答案公式未完整转换，已保留提取内容。")
                 answers.setdefault(block["question_id"][1:], {"answer_text": block["answer_text"],
-                    "answer_blocks": _freeze_source_answer_blocks(block["answer_blocks"])})
+                    "answer_blocks": frozen})
+    if not source_answers and not located_blocks:
+        extracted = _continuous_section_numbers(extracted, layout_warnings)
     located_types = {block["question_id"][1:]: bank_type for block in located_blocks
                      if (bank_type := question_type_from_rubric(block.get("question_type")))}
     parsed = parse_paper_text(
@@ -710,8 +747,7 @@ def _import_scanned_paper(
         located_blocks=located_blocks if located_blocks and not extracted.ocr_applied else None,
         infer_question_types=not source_answers,
     )
-    if unassigned := (extracted.pdf_layout or {}).get("unassigned_answers"):
-        parsed = replace(parsed, review_reasons=(*parsed.review_reasons, *unassigned))
+    unassigned = (extracted.pdf_layout or {}).get("unassigned_answers") or []
     if extracted.ocr_applied:
         # 教辅扫描件常把答案/解析印在题干里，入库前再切一次。
         parsed = _split_inline_teacher_answers(parsed)
@@ -730,22 +766,36 @@ def _import_scanned_paper(
         )
     # An exact match in a different paper is saved as an occurrence.
     # Looser matches are reported in the import result.
-    rich_content = map_rich_content_by_number(
-        getattr(extracted, "rich_paragraphs", []), source_file=source_value,
-    )
+    try:
+        rich_content = map_rich_content_by_number(
+            getattr(extracted, "rich_paragraphs", []), source_file=source_value,
+        )
+    except RepeatedQuestionNumberError as exc:
+        if source_answers:
+            raise
+        # A second rich answer with the same number cannot safely replace
+        # the text parser's result. Keep the full archive available.
+        rich_content = {"question": {}, "answer": {}}
+        layout_warnings.append(str(exc))
     printed_numbers = {question_number_key(q.question_number): q.question_number for q in parsed.questions}
     matched_answers = {}
     for number, entry in answers.items():
         printed = printed_numbers.get(question_number_key(number), number)
         if printed in matched_answers and matched_answers[printed] != entry:
-            raise ValueError(f"第 {printed} 题有两份不同的配套答案，请核对。")
+            if source_answers:
+                raise ValueError(f"第 {printed} 题有两份不同的配套答案，请核对。")
+            layout_warnings.append(f"第 {printed} 题有两份不同答案，已保留原卷供对照。")
+            matched_answers[printed] = {}
+            continue
         matched_answers[printed] = entry
     answers = matched_answers
     requested_range = parse_question_range(question_range)
     missing = {n for n in answers if question_in_range(n, requested_range)} - {
         item.question_number for item in parsed.questions}
-    if missing:
+    if missing and source_answers:
         raise ValueError(f"配套答案题号未匹配到入库题目：{', '.join(sorted(missing))}")
+    if missing:
+        layout_warnings.append(f"答案区编号 {'、'.join(sorted(missing))} 无对应题目。")
     for block in located_blocks:
         if block.get("question_blocks"):
             rich_content["question"][block["question_id"][1:]] = block["question_blocks"]
@@ -787,7 +837,17 @@ def _import_scanned_paper(
     exact_keys: dict[str, str] = {}
     keyed_questions: list[tuple[ParsedQuestion, str]] = []
     duplicate_decisions = confirmed_duplicates or {}
-    questions_requiring_review = {item.question_number for item in parsed.questions if item.needs_review}
+    # Missing answers and OCR provenance still protect downstream answer use.
+    # Neither alone is a reason to ask the teacher to proofread a paper.
+    notes = import_notes(parsed, located_blocks, rich_content, unassigned, layout_warnings)
+    notices = []
+    if extracted.formula_summary:
+        notices.append(extracted.formula_summary)
+    if not answer_match_count:
+        notices.append("未提取到配套答案")
+    if notices:
+        notes["info"] = " · ".join(notices)
+    questions_requiring_review = {issue["number"] for issue in notes["issues"] if issue["number"]}
     for item in parsed.questions:
         key = exact_question_key(asdict(item), data_root=bank_data_root, rich_content={
             "question_blocks": rich_content["question"].get(item.question_number, []),
@@ -804,7 +864,7 @@ def _import_scanned_paper(
             item for item, key in keyed_questions
             if item.question_number not in duplicate_decisions and same_questions.match(key) is None
         ], projected=projected)
-    import_status = "needs_review" if questions_requiring_review or parsed.review_reasons else "imported"
+    import_status = "needs_review" if notes["issues"] else "imported"
     pending_rich_content: list[tuple[int, str]] = []
     pending_analysis_reuse: list[tuple[int, str]] = []
 
@@ -904,6 +964,9 @@ def _import_scanned_paper(
                                                        question_type=item.question_type):
                         answer_conflict = True
                         questions_requiring_review.add(item.question_number)
+                        notes["issues"].append({"number": item.question_number,
+                            "message": f"第 {item.question_number} 题与库中同题的答案不同，已分别保留。",
+                            "page": notes["pages"].get(item.question_number, 0)})
                         near_hints.append({
                             "question_number": item.question_number,
                             "matched_question_id": source_id,
@@ -943,7 +1006,7 @@ def _import_scanned_paper(
                         item.source_file,
                         item.page_range,
                         json.dumps(item.image_paths, ensure_ascii=False),
-                        int(item.needs_review or answer_conflict),
+                        int(item.needs_review or answer_conflict or item.question_number in questions_requiring_review),
                         int(item.has_images),
                         int(item.needs_image_review),
                     ),
@@ -972,6 +1035,11 @@ def _import_scanned_paper(
             if import_status == "imported" and questions_requiring_review:
                 import_status = "needs_review"
                 conn.execute("UPDATE papers SET import_status=? WHERE id=?", (import_status, paper_id))
+            if notes["issues"] or notes["pages"] or notes.get("info"):
+                try:
+                    write_notes(bank_data_root, paper_id, notes)
+                except OSError:
+                    LOGGER.warning("Could not save optional review notes for paper %s", paper_id)
             conn.commit()
 
         for question_id, number in pending_rich_content:
@@ -1029,7 +1097,8 @@ def _import_scanned_paper(
         question_count=len(parsed.questions),
         answer_match_count=parsed.answer_match_count,
         questions_needing_review=len(questions_requiring_review),
-        review_reasons=parsed.review_reasons,
+        review_reasons=tuple(issue["message"] for issue in notes["issues"]),
+        message=notes.get("info"),
         exact_duplicate_count=len(pending_analysis_reuse),
         analysis_reused_count=analysis_reused_count,
         exact_duplicates=tuple(
@@ -1085,6 +1154,37 @@ def _asset_root_for_database(
             else resolved_db.parent
         )
     return root / "question_bank" / "extracted_images"
+
+
+def _continuous_section_numbers(extracted: ExtractedDocument, warnings: list[str]) -> ExtractedDocument:
+    """Number restarted sections for independent bank imports only."""
+    body, key = split_answer_text(extracted.text)
+    try:
+        validate_section_numbering(body)
+    except RepeatedQuestionNumberError:
+        pass
+    else:
+        return extracted
+    lines = []
+    offset = last = 0
+    start = False
+    for line in body.splitlines():
+        if question_section_type(line) is not None:
+            start = True
+        elif match := MAIN_QUESTION_MARKER.match(line):
+            number = int(match["number"])
+            if start and number + offset <= last:
+                offset = last + 1 - number
+            start = False
+            number += offset
+            last = max(last, number)
+            line = line[:match.start("number")] + str(number) + line[match.end("number"):]
+        lines.append(line)
+    warnings.append("分节题号重复，已按卷面顺序连续编号。" +
+                    ("独立答案区归属不明，已保留在原卷中。" if key else ""))
+    # Printed numbers no longer key the same rows. Avoid binding the first
+    # section's answers, type hints or Word XML to a later section.
+    return replace(extracted, text="\n".join(lines), rich_paragraphs=[], type_overrides={})
 
 
 def _extract_paper(
@@ -1184,6 +1284,8 @@ def _extract_paper(
         return replace(extracted, pdf_layout=layout)
     extracted = import_docx(path, asset_root=asset_root, use_page_layout=True)
     paragraphs = split_word_question_paragraphs(extracted.rich_paragraphs)
+    from question_bank.parsers.word_rich_content import restore_word_boundary_material
+    paragraphs = restore_word_boundary_material(paragraphs)
     return replace(extracted, rich_paragraphs=paragraphs, text="\n".join(str(p["text"]) for p in paragraphs))
 
 
@@ -1404,8 +1506,8 @@ def _find_paper_collision(
     source_file: str,
     source_title: str | None = None,
 ) -> tuple[int, bool] | None:
-    raw_title = source_title or Path(source_file).stem
-    clean_title = re.sub(r'_\d{8}_\d{6}$', '', raw_title).strip()
+    # A matching filename (even an exact title) says nothing about the bytes.
+    # Only the content-addressed archive may stand in for a missing old digest.
     if fingerprint:
         row = conn.execute(
             """
@@ -1418,31 +1520,21 @@ def _find_paper_collision(
             """,
             (fingerprint,),
         ).fetchone()
-        if row is None:
+        if row is None and source_file.replace("\\", "/").startswith("question_bank/raw_papers/"):
             row = conn.execute(
                 """
                 SELECT id, COALESCE(import_status, '') AS import_status
                 FROM papers
                 WHERE COALESCE(content_fingerprint, '') = ''
                   AND COALESCE(import_status, '') <> 'deleted'
-                  AND (source_file = ? OR title = ? OR title LIKE ?)
+                  AND source_file = ?
                 ORDER BY id
                 LIMIT 1
                 """,
-                (source_file, clean_title, f"{clean_title}_%"),
+                (source_file,),
             ).fetchone()
     else:
-        row = conn.execute(
-            """
-            SELECT id, COALESCE(import_status, '') AS import_status
-            FROM papers
-            WHERE COALESCE(import_status, '') <> 'deleted'
-              AND (source_file = ? OR title = ? OR title LIKE ?)
-            ORDER BY id
-            LIMIT 1
-            """,
-            (source_file, clean_title, f"{clean_title}_%"),
-        ).fetchone()
+        return None
     if row is None:
         return None
     return int(row["id"]), False

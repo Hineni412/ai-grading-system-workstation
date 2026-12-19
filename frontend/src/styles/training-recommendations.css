@@ -354,7 +354,7 @@
   display: grid;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
-  border-left: var(--border-selected-width) solid var(--color-warning);
+  border-left: var(--border-selected-width) solid var(--color-warning-mark);
   background: var(--color-warning-subtle);
 }
 
@@ -750,7 +750,7 @@
 }
 
 .training-evidence {
-  border-left: var(--border-selected-width) solid var(--color-warning);
+  border-left: var(--border-selected-width) solid var(--color-warning-mark);
 }
 
 .training-evidence-summary {
@@ -937,16 +937,15 @@
   gap: var(--space-1);
   padding: var(--space-3);
   border: 0;
-  border-left: var(--border-selected-width) solid transparent;
   background: transparent;
   color: var(--color-text-primary);
   text-align: left;
   cursor: pointer;
 }
 
-.training-task-list button:hover,
+.training-task-list button:hover { background: var(--color-bg-subtle); }
 .training-task-list button.is-selected {
-  border-left-color: var(--color-accent);
+  color: var(--color-accent-hover);
   background: var(--color-bg-selected);
 }
 

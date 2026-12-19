@@ -5,10 +5,32 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from backend.api.schemas.jobs import JobResponse
+from question_bank.generation.training import TrainingNotes
 
 
 class _QuestionBankModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class PaperReextractChange(_QuestionBankModel):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    question_ids: list[int] = Field(min_length=1, max_length=1000)
+
+
+class PaperProofChange(_QuestionBankModel):
+    revision: str = Field(pattern="^[0-9a-f]{64}$")
+    action: Literal["edit", "add", "split", "merge", "picture", "renumber", "resolve"]
+    id: int | None = Field(default=None, gt=0)
+    number: str = Field(default="", max_length=64)
+    new_number: str = Field(default="", max_length=5)
+    stem: str = Field(default="", max_length=100_000)
+    answer: str = Field(default="", max_length=200_000)
+    second_stem: str = Field(default="", max_length=100_000)
+    second_answer: str = Field(default="", max_length=200_000)
+    kind: Literal["选择题", "填空题", "解答题"] = "解答题"
+    issue: int | None = Field(default=None, ge=0)
+    image: int | None = Field(default=None, ge=0)
+    picture: str = Field(default="", max_length=12_000_000)
 
 
 class QuestionPaperListItem(_QuestionBankModel):
@@ -31,6 +53,7 @@ class QuestionPaperListItem(_QuestionBankModel):
     textbook_version: str | None = None
     curriculum_volume_id: str | None = None
     import_status: str | None = None
+    import_issue_count: int = 0
     created_at: str
     updated_at: str
     question_count: int
@@ -342,6 +365,7 @@ class QuestionTeachingProgress(_QuestionBankModel):
 
 
 class QuestionListItem(_QuestionBankModel):
+    origin_type: str = "legacy"
     essay_summary: dict[str, Any] | None = None
     id: int
     exam_reference: dict[str, Any] | None = None
@@ -402,7 +426,7 @@ class QuestionListResponse(_QuestionBankModel):
 
 class QuestionRefListItem(_QuestionBankModel):
     id: int
-    paper_id: int
+    paper_id: int | None
     question_number: str
 
 
@@ -437,6 +461,7 @@ class QuestionSkillOption(_QuestionBankModel):
 
 
 class QuestionDetailResponse(QuestionListItem):
+    generation_training: TrainingNotes | None = None
     essay_parts: list[dict[str, Any]] | None = None
     page_range: str | None = None
     assets: list[QuestionAssetLink]
@@ -597,6 +622,8 @@ class QuestionImportRequestCreate(_QuestionBankModel):
 
 class QuestionImportJobSubmitRequest(_QuestionBankModel):
     curriculum_volume_id: str | None = Field(default=None, max_length=80)
+    answer_request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    as_paper: bool = False
 
 
 class QuestionImportRequestResponse(_QuestionBankModel):

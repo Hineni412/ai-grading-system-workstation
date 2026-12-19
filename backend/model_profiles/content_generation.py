@@ -1,8 +1,4 @@
-"""「内容生成」任务模型配置的解析入口。
-
-设置页按任务绑定模型档案；本模块把档案字段解析成 LLMSettings，
-供 AI 组卷/答案草拟/分析报告等所有内容生成调用方共用。
-"""
+"""Resolve a selected task once for all of its recognition, grading and content requests."""
 
 from __future__ import annotations
 
@@ -13,8 +9,11 @@ from backend.llm.llm_client import LLMSettings, normalize_openai_base_url
 
 
 def resolve_content_generation_settings() -> LLMSettings | None:
-    """解析设置页「内容生成」任务当前绑定的模型；api_key/model 缺失即未配置。"""
-    profile = resolve_profile_for_task(get_api_profile_store(), "content_generation")
+    """通用模型供阅卷、题库、学情和训练等日常任务共用。"""
+    return settings_for_profile(resolve_profile_for_task(get_api_profile_store(), "general"))
+
+
+def settings_for_profile(profile: dict) -> LLMSettings | None:
     api_key = str(profile.get("api_key") or "").strip()
     config_api_key = str(profile.get("config_api_key") or api_key).strip()
     config_model = str(profile.get("config_model") or "").strip()
@@ -38,13 +37,14 @@ def resolve_content_generation_settings() -> LLMSettings | None:
             ), profile
         ),
         policy_profile=policy_overrides_from_profile(profile),
+        grading_reasoning_effort=profile.get("reasoning_effort"),
         config_reasoning_effort=profile.get("reasoning_effort"),
     )
 
 
 def content_generation_public_info() -> tuple[str | None, str | None]:
     """返回可对外展示的（服务名, 模型名），不含密钥与完整路径。"""
-    profile = resolve_profile_for_task(get_api_profile_store(), "content_generation")
+    profile = resolve_profile_for_task(get_api_profile_store(), "general")
     model = str(profile.get("config_model") or "").strip() or None
     profile_name = str(profile.get("name") or "").strip()
     host = safe_endpoint_host(

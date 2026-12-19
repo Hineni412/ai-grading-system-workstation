@@ -1712,28 +1712,34 @@ class JobStore:
             return None
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM jobs WHERE job_type = 'config_generation' "
-                "ORDER BY id DESC"
-            ).fetchall()
-        for row in rows:
-            record = _job_record(row)
-            if exclude_job_id is not None and int(record.id) == int(
-                exclude_job_id
-            ):
-                continue
-            payload = record.payload
-            try:
-                payload_session_id = int(payload.get("session_id") or 0)
-            except (TypeError, ValueError):
-                continue
-            if (
-                payload_session_id == clean_session_id
-                and payload.get("mode") in modes
-                and payload.get("source_id") == clean_source_id
-                and payload.get("source_revision") == clean_revision
-                and payload.get("generation_mode") == clean_mode
-            ):
-                return record
+                """SELECT * FROM jobs WHERE job_type = 'config_generation'
+                   AND CASE WHEN json_valid(payload_json) THEN
+                       json_extract(payload_json, '$.source_id') = ?
+                       AND json_extract(payload_json, '$.source_revision') = ?
+                       AND json_extract(payload_json, '$.generation_mode') = ?
+                   ELSE 1 END
+                   ORDER BY id DESC""",
+                (clean_source_id, clean_revision, clean_mode),
+            )
+            # Do not load other papers' result bodies. Keep the original checks
+            # for legacy payloads and stop at the first matching attempt.
+            for row in rows:
+                if exclude_job_id is not None and int(row["id"]) == int(exclude_job_id):
+                    continue
+                record = _job_record(row)
+                payload = record.payload
+                try:
+                    payload_session_id = int(payload.get("session_id") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    payload_session_id == clean_session_id
+                    and payload.get("mode") in modes
+                    and payload.get("source_id") == clean_source_id
+                    and payload.get("source_revision") == clean_revision
+                    and payload.get("generation_mode") == clean_mode
+                ):
+                    return record
         return None
 
     def mark_running(self, job_id: int) -> bool:

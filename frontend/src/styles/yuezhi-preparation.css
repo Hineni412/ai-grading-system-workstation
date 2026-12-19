@@ -2,29 +2,28 @@
 @media screen {
   :root {
     & :is(.qb-chapter-pane, .qb-paper-sidebar, .qb-focus-nav, .qb-focus-detail,
-      .ca-panel, .assembly-editor-panel, .practice-box, .tps__detail) {
+      .ca-panel, .practice-box, .tps__detail) {
       border-color: var(--color-border-default);
       border-radius: var(--radius-panel);
       box-shadow: var(--yz-panel);
     }
     & :is(.app-shell .main-workspace, [role=dialog]) :is(.qb-chapter-header, .paper-library__tools, .qb-workflow-heading, .ca-head,
-      .assembly-panel-heading, .picker-head, .paper-sheet-head) {
+      .picker-head, .paper-sheet-head) {
       color: var(--yz-head);
       background: var(--yz-wash);
       border-color: var(--yz-rule);
     }
     & :is(.qb-chapter-heading, .qb-chapter-name, .paper-library__heading, .ca-head,
-      .paper-block-title, .assembly-paper__heading, .ca-need-top) strong { color: var(--yz-head); }
+      .paper-block-title, .ca-need-top) strong { color: var(--yz-head); }
     & :is(.app-shell .main-workspace, [role=dialog]) :is(.qb-chapter-foot, .qb-filter-line, .qb-tag-bar, .qb-dimension-tabs, .paper-batch-bar,
       .qb-todo-controls, .ca-scope, .picker-filter, .paper-options) { border-color: var(--yz-rule); }
-    & :is(.qb-chapter-all, .qb-chapter-row, .paper-folder__head, .ca-need, .picker-row,
-      .assembly-basket__line):hover:not(.is-active, .is-selected, [aria-selected="true"], :disabled) {
+    & :is(.qb-chapter-all, .qb-chapter-row, .paper-folder__head, .ca-need,
+      .assembly-basket__line):hover:not(.is-active, .is-selected, [aria-pressed="true"], [aria-selected="true"], :disabled) {
       background-color: var(--yz-mist);
     }
     & :is(.qb-chapter-all, .qb-chapter-row, .paper-folder__head, .qb-focus-nav button,
-      .picker-row, .ca-need, .aps-chip):is(.is-active, .is-selected, [aria-current], [aria-selected="true"]) {
+      .ca-need, .aps-chip):is(.is-active, .is-selected, [aria-current], [aria-selected="true"]) {
       background-color: var(--color-bg-selected);
-      box-shadow: var(--yz-rail);
     }
     & :is(.app-shell .main-workspace, [role=dialog]) :is(.qb-filter-chip, .picker-chip, .paper-choice, .ca-filter):is(.is-active, [aria-pressed="true"]) {
       border-color: var(--yz-edge);
@@ -32,23 +31,19 @@
       color: var(--color-accent-hover);
     }
     & :is(.qb-todo-tab-count, .paper-folder__count, .qb-chapter-all, .qb-chapter-row,
-      .ca-orig-score, .ca-total, .assembly-paper__count, .assembly-basket__sum, .picker-head-count,
+      .ca-orig-score, .ca-total, .assembly-basket__sum, .picker-head-count,
       .picker-id, .student-picker-score, .range-count) { font-variant-numeric: tabular-nums; }
 
     /* 使用同一题卡，不改公式、原题图片、答案展开开关和中考真题标识。 */
     & .qb-question-card {
       border-radius: var(--radius-panel);
-      box-shadow: var(--shadow-raised);
+      box-shadow: none;
     }
     & .qb-question-card:not(.entrance-question-card, .is-current, .is-in-basket) {
       border-color: var(--color-border-default);
     }
     & .qb-question-card:is(.is-current, :focus-within) {
       border-color: var(--yz-edge);
-      box-shadow: var(--yz-rail), var(--shadow-raised);
-    }
-    & .qb-question-card.is-in-basket:not(.is-current, :focus-within) {
-      box-shadow: inset 3px 0 var(--color-teacher), var(--shadow-raised);
     }
     & .qb-inline-card__title { color: var(--yz-head); }
     & .qb-inline-card__source { color: var(--color-text-muted); }
@@ -77,7 +72,6 @@
     & :is(.aps-rail, .paper-disclosure, .range-block, .paper-range, .picker-group) { border-color: var(--yz-rule); }
     & .assembly-sheet { box-shadow: var(--yz-panel); }
     & .aps-chip[aria-current="location"] { border-color: var(--color-accent); }
-    & .picker-row.is-selected .picker-name { color: var(--color-accent-hover); }
     & .paper-disclosure[open] > summary { background: var(--yz-mist); }
     & .paper-sheet-foot .paper-blocked { color: var(--color-warning); }
     & .training-workspace :is(.training-filter-modes, .training-filter-row) {

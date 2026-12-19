@@ -97,7 +97,7 @@ function syncReaderPalette() {
   const palette = {
     ink: 'text-primary', muted: 'text-muted', line: 'border-default', bg: 'bg-app',
     accent: 'accent', 'accent-soft': 'accent-subtle', good: 'teacher', 'good-soft': 'teacher-subtle',
-    warn: 'warning', 'warn-soft': 'warning-subtle', bad: 'danger', 'bad-soft': 'danger-subtle',
+    warn: 'warning', 'warn-soft': 'warning-subtle', bad: 'danger-ink', 'bad-soft': 'danger-subtle',
   }
   const style = doc.createElement('style')
   style.id = 'yz-reader-palette'

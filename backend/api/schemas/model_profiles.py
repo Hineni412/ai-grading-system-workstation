@@ -68,8 +68,8 @@ class ModelTaskBinding(_ModelProfileModel):
 
 
 class ModelTaskBindingsUpdateRequest(_ModelProfileModel):
-    content_generation: ModelTaskBinding
-    grading: ModelTaskBinding
+    general: ModelTaskBinding
+    question_generation: ModelTaskBinding
 
 
 class ModelProviderPreset(_ModelProfileModel):
@@ -86,10 +86,11 @@ class ModelProfileStateResponse(_ModelProfileModel):
     profiles: list[ModelProfileResponse]
     active_profile_name: str | None = None
     active_profile: ModelProfileResponse | None = None
+    math_generation_enabled: bool
     task_bindings: dict[
         Literal[
-            "content_generation",
-            "grading",
+            "general",
+            "question_generation",
         ],
         ModelTaskBinding,
     ]

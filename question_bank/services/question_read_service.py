@@ -1486,6 +1486,15 @@ class QuestionBankReadService:
             return []
         def read() -> list[dict[str, Any]]:
             items = self._list_papers(deleted=deleted, include_analysis=include_analysis, paper_ids=selected)
+            # Legacy needs_review also meant OCR or missing answers. Only show
+            # actionable evidence saved with a particular import.
+            from question_bank.services.import_notes import read_notes
+            for item in items:
+                if self.data_root and item.get("import_status") == "needs_review":
+                    try:
+                        item["import_issue_count"] = len(read_notes(self.data_root, item["id"])["issues"])
+                    except (OSError, ValueError, KeyError, TypeError):
+                        pass  # A damaged optional note must not hide a paper.
             if not include_analysis:
                 for item in items:
                     item["analysis_loaded"] = False
@@ -1777,20 +1786,22 @@ class QuestionBankReadService:
             volumes = json.dumps(filters.curriculum_volume_ids)
             with _read_connection(self.db_path) as conn:
                 attach_projection(conn, self.db_path, self.data_root)
-                # The stored volume source already contains exact active paper
-                # membership. Only entrance candidates need knowledge-to-volume mapping.
-                entrance = {int(qid) for qid, key in conn.execute(
+                # Paperless variants, like cross-volume entrance items, are discoverable by
+                # direct knowledge without creating a paper occurrence or changing exam counts.
+                by_knowledge = {int(qid) for qid, key in conn.execute(
                     "SELECT DISTINCT k.question_id,k.knowledge_key FROM proj.question_projection_knowledge k "
                     "WHERE k.question_id IN (SELECT CAST(json_extract(m.value,'$[0]') AS INTEGER) "
                     "FROM proj.volume_skill_index v,json_each(v.source,'$.entrance') m "
-                    "WHERE v.volume_id IN (SELECT value FROM json_each(?)))", (volumes,))
+                    "WHERE v.volume_id IN (SELECT value FROM json_each(?)) "
+                    "UNION SELECT id FROM questions WHERE paper_id IS NULL AND is_deleted=0 "
+                    "AND origin_type='ai_variant')", (volumes,))
                     if (node := curriculum_knowledge_node(key))
                     and node['volume_id'] in filters.curriculum_volume_ids}
             where.append("q.id IN (SELECT CAST(json_extract(m.value,'$[0]') AS INTEGER) "
                 "FROM proj.volume_skill_index v,json_each(v.source,'$.volume') m "
                 "WHERE v.volume_id IN (SELECT value FROM json_each(?)) AND json_array_length(m.value)=2 "
                 "UNION SELECT CAST(value AS INTEGER) FROM json_each(?))")
-            params.extend((volumes, json.dumps(sorted(entrance))))
+            params.extend((volumes, json.dumps(sorted(by_knowledge))))
         if filters.analysis_status in {"complete", "incomplete"} or filters.criteria_needs_review:
             from question_bank.services.question_projection import attach_projection
             with _read_connection(self.db_path) as conn:
@@ -1983,6 +1994,7 @@ class QuestionBankReadService:
                     q.needs_image_review,
                     q.created_at,
                     q.updated_at,
+                    q.origin_type,
                     p.title AS paper_title,
                     p.year,
                     p.province,
@@ -2167,7 +2179,7 @@ class QuestionBankReadService:
         items = [
             {
                 "id": int(row["id"]),
-                "paper_id": int(row["paper_id"]),
+                "paper_id": int(row["paper_id"]) if row["paper_id"] is not None else None,
                 "question_number": str(row["question_number"] or ""),
             }
             for row in rows
@@ -2941,6 +2953,7 @@ class QuestionBankReadService:
                     q.needs_image_review,
                     q.created_at,
                     q.updated_at,
+                    q.origin_type,
                     p.title AS paper_title,
                     p.year,
                     p.province,
@@ -3040,6 +3053,7 @@ class QuestionBankReadService:
                     q.needs_image_review,
                     q.created_at,
                     q.updated_at,
+                    q.origin_type,
                     p.title AS paper_title,
                     p.year,
                     p.province,
@@ -3087,9 +3101,15 @@ class QuestionBankReadService:
             selectable_skills = _question_skill_options(
                 tags, self.current_knowledge,
             )
+            training = None
+            if row["origin_type"] == "ai_variant":
+                from question_bank.generation.training import published_training
+                training = published_training(conn, row)
             snapshot = self._skill_snapshot(question_ids=(int(question_id),))
 
         item: dict[str, Any] = {}
+        if training is not None:
+            item["generation_training"] = training
         item["criteria_needs_review"] = int(question_id) in review_ids
         item["teaching_progress"] = progress.get(int(question_id))
         item["labels"] = _question_labels(snapshot, int(question_id))
@@ -3197,9 +3217,9 @@ class QuestionBankReadService:
         return None
 
     def get_questions(self, question_ids: Iterable[int], *, include_analysis: bool = True,
-                      display_tags: bool = False) -> list[dict[str, Any]]:
+                      for_assembly: bool = False) -> list[dict[str, Any]]:
         return self._get_questions_by_id(question_ids, include_storage_fields=False,
-                                         include_analysis=include_analysis, display_tags=display_tags)
+                                         include_analysis=include_analysis, for_assembly=for_assembly)
 
     def task_papers(
         self, *, question_ids: Iterable[int] = (), paper_ids: Iterable[int] = (),
@@ -3294,7 +3314,7 @@ class QuestionBankReadService:
         *,
         include_storage_fields: bool,
         include_analysis: bool = True,
-        display_tags: bool = False,
+        for_assembly: bool = False,
     ) -> list[dict[str, Any]]:
         # An empty/invalid id list must not require a database connection;
         # the dedupe keeps parity with _load_questions_by_id's own guard.
@@ -3307,11 +3327,11 @@ class QuestionBankReadService:
             return []
         with _read_connection(self.db_path):
             return self._load_questions_by_id(ordered_ids, include_storage_fields=include_storage_fields,
-                                              include_analysis=include_analysis, display_tags=display_tags)
+                                              include_analysis=include_analysis, for_assembly=for_assembly)
 
     def _load_questions_by_id(
         self, question_ids: Iterable[int], *, include_storage_fields: bool,
-        include_analysis: bool = True, display_tags: bool = False,
+        include_analysis: bool = True, for_assembly: bool = False,
     ) -> list[dict[str, Any]]:
         ordered_ids: list[int] = []
         for value in question_ids:
@@ -3345,6 +3365,7 @@ class QuestionBankReadService:
                     q.needs_image_review,
                     q.created_at,
                     q.updated_at,
+                    q.origin_type,
                     p.title AS paper_title,
                     p.year,
                     p.province,
@@ -3364,7 +3385,7 @@ class QuestionBankReadService:
             ).fetchall()
             rows_by_id = {int(row["id"]): row for row in rows}
             found_ids = list(rows_by_id)
-            if display_tags and found_ids:
+            if for_assembly and found_ids:
                 tags_by_question = self._display_page_tags(conn, found_ids, allow_legacy=True)
             else:
                 tags_by_question = _load_page_tags(conn, found_ids, current_knowledge=self.current_knowledge)
@@ -3384,6 +3405,9 @@ class QuestionBankReadService:
             )
             if include_analysis:
                 item["criteria_needs_review"] = question_id in review_ids
+            if for_assembly:
+                # The public stem has already had its printed score removed.
+                item["score_value"] = assembly_score(row["question_text"])
             if include_storage_fields:
                 raw_question_text = str(row["question_text"] or "")
                 raw_answer_text = (
@@ -3417,6 +3441,14 @@ class QuestionBankReadService:
     ) -> dict[str, Any]:
         question_id = int(row["id"])
         rich_payload = self._load_rich_content(question_id)
+        # Generated math has no imported Word XML. Preserve each image's owner
+        # when converting the local markers to public, indexed asset URLs.
+        if rich_payload is None and any("[[IMAGE:question_bank/extracted_images/ai_figures/" in
+                                        str(row[k] or "") for k in ("question_text", "answer_text")):
+            rich_payload = {
+                group: [{"text": line} for line in str(row[key] or "").splitlines() if line.strip()]
+                for group, key in (("question_blocks", "question_text"), ("answer_blocks", "answer_text"))
+            }
         asset_paths, rich_blocks = _ordered_question_assets(row, rich_payload)
         item = _public_question_item(
             row,
@@ -4168,6 +4200,13 @@ def _current_knowledge_facet(
     ]
 
 
+def assembly_score(text: str | None) -> float | None:
+    points = printed_stem_points(text or "")
+    if points is None or not 0 <= points <= 100 or round(points, 1) != points:
+        return None
+    return points
+
+
 def _combined_similarity_score(tag_score: float, wording_score: float) -> float:
     normalized_tag = max(0.0, min(float(tag_score), 1.0))
     normalized_wording = max(0.0, min(float(wording_score), 1.0))
@@ -4558,6 +4597,7 @@ def _public_question_item(
     return {
         "id": question_id,
         "revision": revision,
+        "origin_type": row["origin_type"] if "origin_type" in row.keys() else "legacy",
         "paper_id": int(row["paper_id"]) if row["paper_id"] is not None else None,
         "question_number": str(row["question_number"]),
         "question_type": row["question_type"],

@@ -157,7 +157,7 @@ def can_resume_saved_intake(result: Mapping[str, Any]) -> bool:
 
 def can_resume_exam_classification(result: Mapping[str, Any]) -> bool:
     return (result.get("classification_deferred") is True
-            and bool(result.get("exam_intake_failed_source_refs", result.get("classification_pending_source_refs")))
+            and bool(result.get("classification_pending_source_refs") or result.get("exam_intake_failed_source_refs"))
             and (result.get("config_saved") is True or result.get("scoring_draft_available") is True))
 
 
@@ -518,8 +518,11 @@ def preserve_interrupted_config_generation_checkpoints(
                     protected_inputs.discard(input_id)
                 continue
             if job.result.get("classification_running") is True:
+                interrupted = dict(job.result)
+                draft = read_config_generation_draft(upload_config_dir, job.id) or {}
+                _retain_interrupted_classification(interrupted, draft.get("_classification_intake") or {})
                 store.finish(job.id, "succeeded", result={
-                    **job.result, "classification_running": False,
+                    **interrupted, "classification_running": False,
                     "exam_intake_error": "补分类中断，可核对本机已收到的返回。",
                 })
                 continue
@@ -2201,6 +2204,32 @@ def _run_exam_paper_intake(
                 "intake_message": f"本地入库失败（{type(exc).__name__}）。分析结果已保留，可以继续保存入库资料。"}
 
 
+def _retain_interrupted_classification(summary, intake_result):
+    if not summary.get("classification_pending_source_refs"):
+        summary["classification_pending_source_refs"] = list(dict.fromkeys(
+            row["source_question_ref"] for row in intake_result.get("adoption_results", ())))
+
+
+def _pending_classification_receipts(archive, job_ids, pending, knowledge):
+    """Keep paid returns separate from the set of questions eligible for a new send."""
+    received, unknown = set(), set()
+    for job_id in job_ids:
+        for request_id, reference in archive.link_requests(job_id).items():
+            if not request_id.startswith(("knowledge_link:", "intake-completion:")):
+                continue
+            scope = knowledge if request_id.startswith("knowledge_link:") else pending
+            remaining = scope.intersection(map(int, reference["question_sources"]))
+            if not remaining:
+                continue
+            record = archive.load_link_return(job_id, reference)
+            state = archive.state(record)
+            if state == "received":
+                received.update(remaining.difference(map(int, record.get("applied_members", ()))))
+            elif state == "outcome_unknown" and request_id.startswith("intake-completion:"):
+                unknown.update(remaining)
+    return received, unknown
+
+
 def _classify_exam_paper_intake(
     *, context: JobContext, session_id: int, intake_result: dict[str, Any],
     question_bank_db_path: Path, data_root: Path, taxonomy_governance: Any,
@@ -2210,41 +2239,40 @@ def _classify_exam_paper_intake(
 ) -> dict[str, Any]:
     resolved_data_root = Path(data_root)
     from question_bank.services.repair_preview import intake_link_plan, missing_link_question_ids
+    from question_bank.training_criteria.repository import AnalysisResponseArchive
     from backend.jobs.question_bank_repair import run_missing_link_requests
     adoption_results = list(intake_result.get("adoption_results") or [])
     saved_ids = sorted({int(item['question_id']) for item in adoption_results
-        if item.get('tag_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
-        and item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
+        if item.get('evidence_status') in {'succeeded', 'needs_taxonomy_review', 'reused'}
         and item.get('criteria_status') in {'succeeded', 'not_requested', 'reused'}})
     evaluated = _refresh_intake_link_completion(
         question_bank_db_path=question_bank_db_path, data_root=resolved_data_root,
         intake_result=intake_result, adoption_results=adoption_results,
     )
-    link_items = evaluated["completion"]["items"]
+    link_items = evaluated["completion"].get("enrichment", [])
     link_ids = missing_link_question_ids(link_items)
-    link_outcome: dict[str, Any] | None = None
-    link_attempted = False
     authorization = context.payload.get("link_authorization")
     local_only = context.payload.get("local_only") is True
     source_job_id = context.payload.get("source_job_id")
     # A saved-but-unapplied B/六册 return can be blocked for new requests.
     # Free recovery needs its own pending ids, independent of paid eligibility.
-    def recoverable_ids(items, failed):
-        return set(saved_ids).intersection(failed or ()) | {
-            item['id'] for item in items if item.get('supplemental_fields')}
-
-    recovery_ids = sorted(recoverable_ids(link_items, intake_result.get("failed_question_ids")))
+    recovery_ids = saved_ids
+    archive = AnalysisResponseArchive(resolved_data_root)
+    receipt_jobs = [context.job_id]
+    link_outcome = {}
+    unsent_ids = set()
+    interrupted = set()
+    invalid = set()
     held_ids: set[int] = set()
     confirmed_ids = set((authorization or {}).get('uncertain_question_ids') or ())
     authorized_scope = set(saved_ids)
     if isinstance(source_job_id, int) and source_job_id > 0:
         from backend.jobs.knowledge_link_job import recover_knowledge_links
         from question_bank.services.intake_classification import recover_completion
-        from question_bank.training_criteria.repository import AnalysisResponseArchive
-
-        archive = AnalysisResponseArchive(resolved_data_root)
         latest_receipts: dict[int, tuple[int, str]] = {}
         source_job = context.store.get_job(source_job_id)
+        if local_only and source_job is not None:
+            unsent_ids.update(exam_classification_result(source_job, context.store).get('intake_link_question_ids') or ())
         if local_only and authorization and source_job is not None:
             pending_ids = set(exam_classification_result(source_job, context.store).get('intake_link_question_ids') or ())
             authorized_scope = confirmed_ids or pending_ids
@@ -2257,6 +2285,7 @@ def _classify_exam_paper_intake(
             and source_job.payload.get("input_id") == context.payload.get("input_id")
         ):
             context.raise_if_cancelled()
+            receipt_jobs.append(source_job.id)
             try:
                 receipts = archive.link_requests(source_job.id)
                 for request_id, reference in receipts.items():
@@ -2276,29 +2305,29 @@ def _classify_exam_paper_intake(
                         source_job_id=source_job.id, question_bank_db_path=Path(question_bank_db_path),
                         data_root=resolved_data_root, taxonomy_governance=taxonomy_governance,
                     )
-                    recover_completion(
+                    restored = recover_completion(
                         Path(question_bank_db_path), resolved_data_root, recovery_ids,
                         source_job_id=source_job.id, taxonomy_governance=taxonomy_governance,
                     )
+                    invalid.update(row['question_id'] for row in restored['remaining'] if row.get('state') == 'invalid')
                     evaluated = _refresh_intake_link_completion(
                         question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
                         intake_result=intake_result, adoption_results=adoption_results,
                     )
-                    link_items = evaluated["completion"]["items"]
+                    link_items = evaluated["completion"].get("enrichment", [])
                     link_ids = missing_link_question_ids(link_items)
-                    recovery_ids = sorted(set(recovery_ids) & recoverable_ids(link_items, evaluated["failed_question_ids"]))
             except JobCancellationRequested:
                 raise
             except Exception:
                 LOGGER.exception("Could not receive saved intake links from job_id=%s", source_job.id)
                 # An unreadable original receipt cannot authorize a fresh paid send.
                 authorized_scope.clear()
+                interrupted.update(recovery_ids)
             parent_id = source_job.payload.get("source_job_id")
             if not isinstance(parent_id, int) or not 0 < parent_id < source_job.id:
                 break
             source_job = context.store.get_job(parent_id)
         held_ids.update(qid for qid, (_, state) in latest_receipts.items() if state == 'outcome_unknown')
-    held_ids.difference_update(item['id'] for item in link_items if item.get('supplemental_fields'))
     pinned = defaultdict(set)
     for row in adoption_results:
         if row.get("source_evidence_version_id"):
@@ -2314,7 +2343,6 @@ def _classify_exam_paper_intake(
         and authorization.get("confirmed") is True
     ):
         context.report(0.82, "question_bank_links", "正在补关联与缺项分类")
-        link_attempted = True
         try:
             # Old bank records can keep the whole PDF crop. For this import the
             # model reads the material attached to the successfully adopted question.
@@ -2345,80 +2373,72 @@ def _classify_exam_paper_intake(
                         authorization.get("classification_request_limit") or 0
                     ),
                 },
+            ) or {}
+            unsent_ids.difference_update(send_ids)
+            held_ids.difference_update(link_outcome.get("received_resend_question_ids") or ())
+            held_ids.update(link_outcome.get("uncertain_question_ids") or ())
+            evaluated = _refresh_intake_link_completion(
+                question_bank_db_path=question_bank_db_path, data_root=resolved_data_root,
+                intake_result=intake_result, adoption_results=adoption_results,
             )
+            link_items = evaluated["completion"].get("enrichment", [])
         except JobCancellationRequested:
             raise
         except Exception:
+            interrupted.update(send_ids)
             LOGGER.exception(
                 "knowledge-link step failed for session_id=%s", session_id
             )
-        else:
-            held_ids.difference_update((link_outcome or {}).get("received_resend_question_ids") or ())
-            held_ids.update((link_outcome or {}).get("uncertain_question_ids") or [])
-            evaluated = _refresh_intake_link_completion(
-                question_bank_db_path=Path(question_bank_db_path), data_root=resolved_data_root,
-                intake_result=intake_result, adoption_results=adoption_results,
-            )
-            link_items = evaluated['completion']['items']
-            link_ids = missing_link_question_ids(link_items)
+    # Enrichment changes neither the frozen grading criteria nor the admission decision.
     classified = _exam_intake_status(intake_result)
-    # A later local receipt or a separately confirmed reply can resolve the
-    # first round while leaving a six-volume follow-up for that same question.
-    held_ids.difference_update(item['id'] for item in link_items if item.get('supplemental_fields'))
-    held = sorted(held_ids.intersection(link_ids))
+    classified["intake_question_notes"] = [
+        {'question_id': row['source_question_ref'], 'kind': 'required', 'reason': row['completeness_error']}
+        for row in adoption_results if row.get('completeness_error')
+    ]
+    followup = link_outcome.get("classification_completion") or {}
+    for outcome in (link_outcome, followup):
+        unsent_ids.update(outcome.get("not_sent") or ())
+    # A later successful receipt (including a six-volume match) can resolve
+    # an earlier missing reply. Never offer it for a second paid send.
+    pending = {item["id"] for item in link_items}
+    knowledge = {item["id"] for item in link_items if "knowledge_points" in item["missing"]}
+    received, unknown = _pending_classification_receipts(archive, receipt_jobs, pending, knowledge)
+    invalid.update(followup.get("invalid_question_ids") or ())
+    held = (held_ids & knowledge) - received
+    uncertain = (unknown | set(followup.get("uncertain_question_ids") or ())) & pending
+    unsent = sorted((unsent_ids & pending) - received - uncertain - held - interrupted - invalid)
+    if unsent:
+        classified["intake_link_question_ids"] = unsent
+        classified["intake_link_plan"] = intake_link_plan(len(unsent))
+        classified["intake_link_source_refs"] = [row["source_question_ref"] for row in adoption_results
+                                                 if row["question_id"] in unsent]
     if held:
-        classified["intake_uncertain_link_question_ids"] = held
+        classified["intake_uncertain_link_question_ids"] = sorted(held)
         classified["intake_uncertain_link_plan"] = intake_link_plan(len(held))
-    link_ids = [qid for qid in link_ids if qid not in held_ids]
-    send_issues = {row['question_id']: row.get('reason', '') for key in ('not_sent_reasons', 'receive_failures')
-                   for row in (link_outcome or {}).get(key, [])}
-    notes = []
     for row in adoption_results:
-        qid = row['question_id']
-        if qid in held:
-            kind, reason = 'uncertain', '本批知识关联请求已发出，本机没有收到可靠回答。重发可能重复计费。'
-        elif next((item.get("supplemental_fields") for item in link_items if item["id"] == qid), None):
-            kind = 'supplemental'
-            reason = '本轮候选无匹配，待查六册词表。'
-        elif row.get('completeness_error'):
-            kind, reason = 'required', send_issues.get(qid) or row['completeness_error']
-        elif _has_pending_first_pass_fields(row):
-            kind, reason = 'classification_review', '首轮标签或典型错法待补，已保存评分依据。'
+        qid, ref = row["question_id"], row["source_question_ref"]
+        if qid in invalid:
+            kind, reason = "invalid", "分类返回未通过核对，原记录已保留。"
+        elif qid in received and qid in pending:
+            kind, reason = "saved", "分类返回已保存在本机，可免费核对。"
+        elif qid in uncertain or qid in held:
+            kind, reason = "uncertain", "分类请求结果未知，重发可能重复计费。"
+        elif qid in unsent:
+            kind, reason = "unsent", "分类请求尚未发送。"
+        elif qid in interrupted:
+            kind, reason = "interrupted", "分类中断，可免费核对本机记录。"
         else:
             continue
-        notes.append({'question_id': row['source_question_ref'], 'kind': kind, 'reason': reason})
-    classified["intake_question_notes"] = notes
-    if link_ids:
-        classified["intake_link_question_ids"] = [
-            int(qid) for qid in link_ids
-        ]
-        classified["intake_link_plan"] = intake_link_plan(len(link_ids))
-        classified["intake_link_source_refs"] = [row['source_question_ref'] for row in adoption_results
-            if row['question_id'] in link_ids]
-    if (
-        link_attempted
-        and not classified.get("complete")
-        and (
-            link_outcome is None
-            or link_outcome.get("stop_category")
-            or link_outcome.get("not_sent")
-        )
-    ):
-        stop_category = (
-            "" if link_outcome is None
-            else str(link_outcome.get("stop_category") or "")
-        )
-        classified["message"] = (
-            str(classified.get("message") or "")
-            + f"补关联未全部完成（{stop_category or '处理失败'}），已保存资料保留。"
-        )
+        classified["intake_question_notes"].append({"question_id": ref, "kind": kind, "reason": reason})
+        if ref not in classified["classification_pending_source_refs"]:
+            classified["classification_pending_source_refs"].append(ref)
     return classified
 
 
 def _has_pending_first_pass_fields(adoption: Mapping[str, Any]) -> bool:
     fields = set(adoption.get("classification_pending_fields") or [])
     if adoption.get("intake_complete") is True:
-        fields.discard("question_type_labels")
+        return False
     return bool(fields)
 
 
@@ -2459,8 +2479,10 @@ def _complete_exam_classification(
         _refresh_saved_exam_links(upload_config_dir, session_id, question_bank_db_path, data_root,
                                   classified["adoption_results"])
     except JobCancellationRequested:
+        _retain_interrupted_classification(summary, intake_result)
         summary["exam_intake_error"] = "已停止补分类，已保存的评分资料可继续使用。"
     except Exception:
+        _retain_interrupted_classification(summary, intake_result)
         LOGGER.exception("Could not complete classification for session_id=%s", session_id)
         summary["exam_intake_error"] = "补分类尚未完成，已保存的评分资料可继续使用。"
     summary["classification_running"] = False
@@ -2519,9 +2541,9 @@ def _resume_exam_classification(
         prior = parent
     if payload is None or not isinstance(intake_result, dict):
         raise ValueError("本场补分类记录不可用，已保存的评分依据可继续使用。")
-    inputs = load_config_generation_input(upload_config_dir, str(source_job.payload["input_id"]))
     source_questions = ()
     if context.payload.get("link_authorization"):
+        inputs = load_config_generation_input(upload_config_dir, str(source_job.payload["input_id"]))
         service = ConfigSourceService(upload_config_dir)
         record = service.load_for_generation(session_id=session_id, source_id=inputs["source_id"],
                                              source_revision=inputs["source_revision"])
@@ -2547,6 +2569,8 @@ def _resume_exam_classification(
 
 
 def _refresh_saved_exam_links(upload_config_dir, session_id, bank_path, data_root, adopted):
+    from question_bank.services.classification_publish import intake_descendant
+
     with session_config_lock(upload_config_dir, session_id):
         frozen = load_snapshot(upload_config_dir, session_id)
         if not frozen:
@@ -2563,22 +2587,34 @@ def _refresh_saved_exam_links(upload_config_dir, session_id, bank_path, data_roo
             source_to_bank={ref: entry["bank_question_id"] for ref, entry in entries.items()},
             source_versions={ref: entry["source_evidence_version_id"] for ref, entry in entries.items()},
         )
+        releases = {(current["questions"][ref].get("graph_release_id"), entry.get("graph_release_id"))
+                    for ref, entry in entries.items()}
+        compatible = {(new, old) for new, old in releases if not old or new == old}
+        if releases - compatible:
+            with connect(bank_path, data_root=data_root) as conn:
+                compatible.update((new, old) for new, old in releases - compatible
+                                  if new and intake_descendant(conn, new, old))
         changed = False
         for ref, entry in entries.items():
             updated = current["questions"][ref]
             if (not updated.get("usable") or not _same_intake_obligations(entry["evidence"], updated["evidence"])
-                    or entry.get("graph_release_id") not in ("", None, updated["graph_release_id"])):
+                    or (updated["graph_release_id"], entry.get("graph_release_id")) not in compatible):
                 continue
             for point_id, links in updated["links"].items():
                 saved = entry["links"].get(point_id, [])
                 existing = {(link["stable_key"], link["role"]) for link in saved}
-                new_links = [link for link in links if (link["stable_key"], link["role"]) not in existing
-                             and link["resolution_status"] == "resolved" and link["weight"] > 0]
-                if new_links:
-                    entry["links"][point_id] = [*saved, *new_links]
+                resolved = {(link["stable_key"], link["role"]): link for link in links
+                            if link["resolution_status"] == "resolved" and link["weight"] > 0}
+                # Only extend a frozen point. Copy the normalized weights together
+                # so the original direct link does not retain its full weight.
+                if existing < resolved.keys() and not any(link["source_kind"] == "teacher" for link in saved):
+                    entry["links"][point_id] = list(resolved.values())
                     entry["graph_release_id"] = updated["graph_release_id"]
                     changed = True
         if changed:
+            graph_ids = {q.get("graph_release_id") for q in frozen["questions"].values() if q.get("usable")}
+            if len(graph_ids) == 1:
+                frozen["graph_release_id"] = graph_ids.pop()
             _write_json_atomic(snapshot_path(upload_config_dir, session_id), frozen)
 
 

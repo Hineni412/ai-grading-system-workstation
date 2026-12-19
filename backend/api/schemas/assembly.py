@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator, field_validator
+from question_bank.exporters.print_settings import PaperPrintLayout, QuestionPrintSettings
 from backend.api.schemas.training import RecommendationRulesRequest
 
 from backend.api.schemas.question_bank import (
@@ -22,6 +23,7 @@ class AssemblySectionResponse(_AssemblyModel):
 
 
 class AssemblyDraftPayload(_AssemblyModel):
+    print_layout: PaperPrintLayout | None = Field(None, exclude_if=lambda value: value is None)
     practice_rules: RecommendationRulesRequest | None = None
     assembly_context: dict | None = None
 
@@ -49,6 +51,8 @@ class AssemblyDraftResponse(AssemblyDraftPayload):
 class AssemblyDraftWriteRequest(_AssemblyModel):
     expected_revision: str = Field(min_length=1, max_length=256)
     draft: AssemblyDraftPayload
+    # This belongs to the current operation, never to the shared basket.
+    check_class_rules: bool = False
 
 
 class AssemblyExportSubmitRequest(_AssemblyModel):
@@ -75,7 +79,7 @@ class AssemblyQuestionItem(_AssemblyModel):
     tags: list[QuestionTagResponse]
     asset_urls: list[str]
     rich_content: QuestionRichContentMetadata
-    score_value: int | None = Field(default=None, ge=0)
+    score_value: float | None = Field(default=None, ge=0, le=100, multiple_of=0.1)
 
 
 class AssemblyQuestionListResponse(_AssemblyModel):
@@ -173,6 +177,8 @@ class AssemblyQuickDraftRequest(AssemblyAssistantRequest):
     mode: Literal["consolidate", "reduce_loss", "stretch"] = "consolidate"
     use_global_limit: bool = False
     coverage_only: bool = False
+    # Candidate id -> basket id removed on replacement, or null for an addition.
+    preview_changes: dict[int, int | None] | None = Field(default=None, max_length=500)
     roster_class_ids: list[str] = Field(default_factory=list, max_length=100)
 
     question_ids: list[int] = Field(default_factory=list, max_length=500)

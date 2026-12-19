@@ -104,15 +104,17 @@ const resultsReturnView = computed(() => {
   const saved = resultsStore.viewState
   return saved?.sessionId === sessionStore.selectedSessionId ? saved : null
 })
+const fromWorkbench = router.options.history.state.back === '/workbench'
 const resultsReturnPath = computed(() => {
   if (route.query.entry !== 'results') return null
+  if (fromWorkbench) return '/workbench'
   if (resultsReturnView.value) return resultsReturnView.value.fullPath
   return router.resolve({
     path: '/results',
     query: { tab: 'details', ...(sessionStore.selectedSessionId === null ? {} : { session: String(sessionStore.selectedSessionId) }) },
   }).fullPath
 })
-const resultsReturnLabel = computed(() => resultsReturnPath.value ? resultsReturnView.value?.tabLabel ?? '成绩明细' : '')
+const resultsReturnLabel = computed(() => resultsReturnPath.value ? fromWorkbench ? '工作台' : resultsReturnView.value?.tabLabel ?? '成绩明细' : '')
 
 const isImportSession = ref(false)
 watch(() => sessionStore.selectedSessionId, async (sessionId) => {

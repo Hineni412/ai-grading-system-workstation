@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from fastapi.responses import JSONResponse
 
 from backend.api.app import ApiError
+from backend.api.exam_pages import ExamPageRoute
 from backend.api.dependencies import (
     get_grading_db,
     get_question_bank_read_service,
@@ -35,7 +36,7 @@ from backend.training_assessment import TrainingAssessmentModule
 from backend.workbench.service import WorkbenchService
 from question_bank.services.question_read_service import QuestionBankReadService
 
-router = APIRouter(prefix="/api", tags=["workbench"])
+router = APIRouter(prefix="/api", tags=["workbench"], route_class=ExamPageRoute)
 
 
 @router.get("/workbench/initial")
@@ -53,6 +54,16 @@ def initial_workbench(
     landing: bool = False,
 ) -> Response:
     """首屏复用本次概览已核对的考试进度。各读模型仍按自身版本和教师最终分规则生成。"""
+    with db.reuse_reads():
+        return _initial_workbench(session_id, curriculum_volume_id, db, service, workspace, reports_dir,
+                                  templates_dir, bank, training, results, landing)
+
+
+def _initial_workbench(
+    session_id: int, curriculum_volume_id: str | None, db: GradingRepositoryAccess,
+    service: WorkbenchService, workspace: ScanGradingWorkspace, reports_dir: Path, templates_dir: Path,
+    bank: QuestionBankReadService, training: TrainingAssessmentModule, results: ResultsCenterService, landing: bool,
+) -> Response:
     _require_active_session(db.sessions, session_id)
     # 首屏任务栏单独订阅活动任务，不需要再次展开这场考试的历史任务。
     home = WorkbenchOverviewResponse(**service.overview(
@@ -78,9 +89,9 @@ def initial_workbench(
     # 训练待办由独立面板读取，不能让历史卷的文件扫描拖住当前考试或阻断看成绩。
     if not landing:
         body["training"] = training_paper_list(0, training).model_dump(mode="json")
-    # 不在初次响应里带入上一场、待复核或尚未完成的成绩。
+    # 首页先显示考试和待办。逐题成绩和讲评由各自的面板读取，任一失败也能进入工作台。
     scores = None
-    if (exam.has_results is not False and home.review and not home.review.item_count
+    if (not landing and exam.has_results is not False and home.review and not home.review.item_count
             and (exam.kind == "zhixue_import" or exam.grading_state in ("completed", "finished"))):
         scores = get_results_center(session_id, db=db, results_service=results, workspace=workspace)
         if exam.kind == "scan":

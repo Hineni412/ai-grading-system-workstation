@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { Lightbulb } from '@lucide/vue'
 import type { Finding } from '../../api/overview-findings'
 import { stepExplanation } from '../../utils/grading-reasons'
@@ -7,7 +7,7 @@ import QuestionHtmlBlock from '../question-bank/QuestionHtmlBlock.vue'
 import { comparisonFor } from './finding-comparison'
 
 const props = defineProps<{ fact: Finding }>()
-const expanded = ref(false)
+const expanded = defineModel<boolean>('expanded', { default: false })
 watch(() => props.fact, () => { expanded.value = false })
 const comparison = computed(() => comparisonFor(props.fact))
 const step = computed(() => comparison.value?.step)

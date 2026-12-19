@@ -71,6 +71,7 @@ class AssemblyDraft:
     revision: str
     practice_rules: dict | None = None
     assembly_context: dict | None = None
+    print_layout: dict | None = None
 
     def to_payload(self) -> dict[str, object]:
         return {
@@ -86,6 +87,7 @@ class AssemblyDraft:
             "preview_mode": self.preview_mode,
             **({"practice_rules": self.practice_rules} if self.practice_rules else {}),
             **({"assembly_context": self.assembly_context} if self.assembly_context is not None else {}),
+            **({"print_layout": self.print_layout} if self.print_layout is not None else {}),
         }
 
 
@@ -168,6 +170,27 @@ class AssemblyWorkspaceService:
 
     def normalize_draft(self, draft: Mapping[str, object]) -> AssemblyDraft:
         return _normalize_draft(draft)
+
+    def paper_copies(self, *, save_revision: str | None = None, remove: str | None = None) -> dict:
+        """Named print drafts contain references only. Never replace the active basket here."""
+        path = self.workspace_root / "assembly_paper_copies.json"
+        if not path.exists() and save_revision is None:
+            return {}
+        self.workspace_root.mkdir(parents=True, exist_ok=True)
+        with _exclusive_file_lock(self.lock_path):
+            copies = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+            if save_revision is not None:
+                current = self.load_draft()
+                if current.revision != save_revision:
+                    raise AssemblyDraftConflict(current.revision)
+                payload = current.to_payload()
+                if not any(item["revision"] == current.revision for item in copies.values()):
+                    copies[uuid4().hex] = payload
+                    _atomic_write_json(path, copies)
+            elif remove in copies:
+                del copies[remove]
+                _atomic_write_json(path, copies)
+            return copies
 
     def save_draft(
         self,
@@ -390,7 +413,8 @@ def _normalize_draft(payload: Mapping[str, object]) -> AssemblyDraft:
     ordered.extend(question_id for question_id in basket if question_id not in ordered)
 
     sections = _normalize_sections(payload.get("sections"), ordered)
-    if sections:
+    # Custom sections stay available when a teacher switches back to free sorting.
+    if sections and payload.get("layout_mode") not in ("sequential", "grouped_by_type"):
         ordered = [
             question_id
             for section in sections
@@ -426,6 +450,14 @@ def _normalize_draft(payload: Mapping[str, object]) -> AssemblyDraft:
             ('purpose', 'question_count', 'difficulty_max', 'max_questions_per_skill', 'max_written_questions', 'recent_activity_count')}
     if isinstance(payload.get("assembly_context"), Mapping):
         normalized_payload["assembly_context"] = dict(payload["assembly_context"])
+        if not basket and payload["assembly_context"].get("title_generated"):
+            normalized_payload["title"] = ""
+            normalized_payload["assembly_context"] = None
+    if isinstance(payload.get("print_layout"), Mapping):
+        layout = dict(payload["print_layout"])
+        items = layout.get("items")
+        layout["items"] = {str(q): items[str(q)] for q in basket if str(q) in items} if isinstance(items, Mapping) else {}
+        normalized_payload["print_layout"] = layout
     return AssemblyDraft(
         basket_ids=tuple(basket),
         order_ids=tuple(ordered),
@@ -438,6 +470,7 @@ def _normalize_draft(payload: Mapping[str, object]) -> AssemblyDraft:
         revision=str(payload.get("revision") or "0"),
         practice_rules=normalized_payload.get("practice_rules"),
         assembly_context=normalized_payload.get("assembly_context"),
+        print_layout=normalized_payload.get("print_layout"),
     )
 
 

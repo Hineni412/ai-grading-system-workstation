@@ -156,6 +156,7 @@ def _effective_floor(
         return _floor(1, "teacher", released=True)
     if manual in volume_ids():
         return _floor(progress_volume_order(manual) or 1, "teacher")
+    ai_floor = None
     if stored := decisions.get("ai"):
         try:
             report = normalize_beyond_volume(json.loads(stored))
@@ -165,7 +166,7 @@ def _effective_floor(
             evidence = [*report["concepts"]]
             if report["reason"]:
                 evidence.append(report["reason"])
-            return _floor(progress_volume_order(report["required_min_volume_id"]) or 1, "ai", evidence)
+            ai_floor = _floor(progress_volume_order(report["required_min_volume_id"]) or 1, "ai", evidence)
 
     hits = [(order, f'模型标签：{tag["tag_value"]}') for tag in tags
             if tag.get("tag_type") == "model" and (order := _MODEL_ORDERS.get(tag["tag_value"]))]
@@ -174,6 +175,10 @@ def _effective_floor(
             for order, pattern in _TEXT_SIGNALS:
                 if order > source_order:
                     hits.extend((order, f"{location}：{match}") for match in dict.fromkeys(pattern.findall(text)))
+    # Automatic checks may raise the minimum, but only a teacher can waive a
+    # stronger signal from the question, answer or model tags.
+    if ai_floor and ai_floor["effective_min_volume_order"] >= max((order for order, _ in hits), default=1):
+        return ai_floor
     if hits:
         return _floor(max(order for order, _ in hits), "local", [reason for _, reason in hits])
     return _floor(1)

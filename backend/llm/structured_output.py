@@ -45,6 +45,23 @@ def response_validator(options: Mapping[str, Any]):
     if fmt["name"] in {"solution_grading", "assistant_scan_grading"}:
         # 发给模型的契约仍要求文本。评分落库前独立清洗可选标签，类型异常也不能吞掉有效成绩。
         schema = _allow_untrusted_diagnostics(schema)
+    elif fmt["name"] == "objective_paper":
+        # 旧版允许两种读数显式为 null。只兼容这两处空值，由逐题校验隔离无读数项。
+        # 不修改发给模型的 schema，不放宽必填键、分值、题号或其他类型。
+        answers = schema["properties"].get("answers", {})
+        item = answers.get("items", {})
+        fields = item.get("properties", {})
+        if fields.get("recognized_answer") == fields.get("raw_answer") == STRING:
+            fields = {**fields, "recognized_answer": NULLABLE_STRING, "raw_answer": NULLABLE_STRING}
+            answers = {**answers, "items": {**item, "properties": fields}}
+            schema = {**schema, "properties": {**schema["properties"], "answers": answers}}
+    elif fmt["name"] == "personal_report_with_history":
+        # 仅放宽本地接收的跨场附件，逐条核对由 Review.validate 负责。发往模型的结构及正文约束不变。
+        schema = {**schema, "properties": {**schema["properties"], "groups": {}},
+                  "required": [key for key in schema["required"] if key != "groups"]}
+    elif fmt["name"] == "recurring_causes":
+        # 已有正文时单独补历史，仍要求返回数组，坏引用只影响对应证据。
+        schema = object_schema(groups=array_of({}))
     return fastjsonschema.compile(schema, use_default=False)
 
 

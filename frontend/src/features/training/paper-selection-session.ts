@@ -140,7 +140,7 @@ export function loadPaperSelectionSession(): PaperSelectionSession | null {
       handoutRules,
       wrongBook: { sessionIds: Array.isArray(parsed.wrongBook?.sessionIds) && parsed.wrongBook.sessionIds.every(id => Number.isSafeInteger(id) && id > 0) ? parsed.wrongBook.sessionIds : null,
         jobId: Number.isSafeInteger(parsed.wrongBook?.jobId) && Number(parsed.wrongBook?.jobId) > 0 ? parsed.wrongBook!.jobId : null,
-        format: parsed.wrongBook?.format === 'docx' ? 'docx' : 'pdf',
+        format: parsed.wrongBook?.format === 'pdf' ? 'pdf' : 'docx',
         includeSourceLabel: parsed.wrongBook?.includeSourceLabel !== false, includeAnswerSpace: parsed.wrongBook?.includeAnswerSpace !== false,
         filterCurrentNeeds: parsed.wrongBook?.filterCurrentNeeds !== false },
       maxQuestionsPerSkill: parsed.maxQuestionsPerSkill ?? 1,

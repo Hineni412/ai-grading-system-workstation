@@ -1210,27 +1210,22 @@ class ConfigSourceService:
         source_dir = self._source_dir(clean_session_id, clean_source_id)
         manifest_path = source_dir / "manifest.json"
         try:
-            self._assert_controlled_path(manifest_path)
-            if not manifest_path.is_file():
-                raise ConfigSourceNotFoundError()
-            self._assert_controlled_directory(source_dir)
-            manifest = self._read_json_object(manifest_path)
+            manifest = self._read_source_json(manifest_path, ConfigSourceNotFoundError)
             with self._metadata_cache_lock:
                 cached = self._metadata_cache.get(manifest_path)
                 metadata = cached[1] if cached is not None and cached[0] == manifest else None
             if metadata is None:
                 metadata = self._metadata_from_manifest(manifest_path, manifest, check_media_files=include_media)
                 with self._metadata_cache_lock:
-                    self._metadata_cache[manifest_path] = (copy.deepcopy(manifest), metadata)
+                    self._metadata_cache[manifest_path] = (manifest, metadata)
                     self._metadata_cache.move_to_end(manifest_path)
                     while len(self._metadata_cache) > 8:
                         self._metadata_cache.popitem(last=False)
             else:
                 # Cached parsing never bypasses the existing controlled-path
                 # and missing-file checks; actual file bodies are checked when read.
-                for name in (metadata.owned_names if include_media else (metadata.source_path.name,)):
-                    if not self._owned_path(source_dir, name).is_file():
-                        raise ConfigSourceInvalidError()
+                names = metadata.owned_names if include_media else (metadata.source_path.name,)
+                self._files.require_sibling_files(source_dir, names)
         except ConfigSourceError:
             raise
         except Exception:
@@ -2009,9 +2004,8 @@ class ConfigSourceService:
         source_file = str(manifest.get("source_file") or "")
         if source_file not in owned or source_file == "manifest.json":
             raise ConfigSourceInvalidError()
-        source_path = self._owned_path(manifest_path.parent, source_file)
-        if not source_path.is_file():
-            raise ConfigSourceInvalidError()
+        source_path = manifest_path.parent / source_file
+        required_files = {source_file}
 
         raw_questions = manifest.get("questions")
         if not isinstance(raw_questions, list) or len(raw_questions) > MAX_PDF_PAGES:
@@ -2044,8 +2038,8 @@ class ConfigSourceService:
                     continue
                 if not isinstance(filename, str) or filename not in owned:
                     raise ConfigSourceInvalidError()
-                if check_media_files and not self._owned_path(manifest_path.parent, filename).is_file():
-                    raise ConfigSourceInvalidError()
+                if check_media_files:
+                    required_files.add(filename)
                 normalized[kind] = filename
             if normalized["question"] or normalized["answer"]:
                 normalized_assets[str(question_id)] = normalized
@@ -2061,9 +2055,13 @@ class ConfigSourceService:
         for filename in whole_page_files:
             if not isinstance(filename, str) or filename not in owned:
                 raise ConfigSourceInvalidError()
-            if check_media_files and not self._owned_path(manifest_path.parent, filename).is_file():
-                raise ConfigSourceInvalidError()
+            if check_media_files:
+                required_files.add(filename)
             normalized_whole_pages.append(filename)
+        try:
+            self._files.require_sibling_files(manifest_path.parent, required_files)
+        except (OSError, SecureFilesystemError):
+            raise ConfigSourceInvalidError() from None
         block_question_ids = {
             str(block.get("question_id") or "").strip() for block in private_blocks
         }
@@ -2332,11 +2330,8 @@ class ConfigSourceService:
 
     def _read_active(self, session_id: int) -> tuple[str, str]:
         active_path = self._active_path(session_id)
-        self._assert_controlled_path(active_path)
-        if not active_path.is_file():
-            raise ConfigSourceChangedError()
         try:
-            active = self._read_json_object(active_path)
+            active = self._read_source_json(active_path, ConfigSourceChangedError)
         except ConfigSourceError:
             raise
         except Exception:
@@ -2349,6 +2344,17 @@ class ConfigSourceService:
         ):
             raise ConfigSourceChangedError()
         return source_id, source_revision
+
+    def _read_source_json(self, path: Path, missing: type[ConfigSourceError]) -> dict[str, Any]:
+        # SecureRootFilesystem checks the root, every parent and the open file handle.
+        # Only a failed read needs a separate lookup to distinguish a missing entry.
+        try:
+            return self._read_json_object(path)
+        except ConfigSourceInvalidError:
+            self._assert_controlled_path(path)
+            if not path.is_file():
+                raise missing() from None
+            raise
 
     def _read_json_object(self, path: Path) -> dict[str, Any]:
         try:
@@ -3116,7 +3122,9 @@ def _public_questions_with_rich_content(
     for question in questions:
         payload = asdict(question)
         original_block = blocks_by_id.get(question.question_id)
-        block = copy.deepcopy(original_block) if isinstance(original_block, dict) else None
+        # Only the section heading fields are rewritten. Copy the nested values
+        # exposed to the caller below, not the entire private document per question.
+        block = dict(original_block) if isinstance(original_block, dict) else None
         if block is not None:
             _strip_embedded_question_section_heading(block)
         image_semantic_source = (block or {}).get("semantic_source", "images" if source_suffix == ".pdf" else "text") == "images"
@@ -3157,13 +3165,13 @@ def _public_questions_with_rich_content(
         payload["parse_warnings"] = [str(value)[:200] for value in warnings][:20]
         if (block or {}).get("scan_review"):
             review = block["scan_review"]
-            payload["scan_review"] = {"draft": review["draft"], "issues": review["issues"]}
+            payload["scan_review"] = {"draft": review["draft"], "issues": copy.deepcopy(review["issues"])}
             payload["needs_review"] = payload["needs_review"] or bool(review["issues"])
         if block and "word_material_refs" in block:
             if block["word_material_refs"] and not question.has_question_asset:
                 payload["needs_review"] = True
-            payload["word_material_refs"] = block["word_material_refs"]
-            payload["placement_notes"] = block.get("placement_notes", [])
+            payload["word_material_refs"] = copy.deepcopy(block["word_material_refs"])
+            payload["placement_notes"] = copy.deepcopy(block.get("placement_notes", []))
         payload["rich_content"] = _config_rich_content(
             block,
             session_id=session_id,

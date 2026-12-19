@@ -25,6 +25,8 @@ _LEGACY_SEMANTIC_KEYS = {
     "skills",
 }
 _QUESTION_TAG_CONTEXT_TYPES = {
+    "operation_keys",  # 本地短码分配，构造请求时剔除
+    "operation_anchors",
     "knowledge_point",
     "sub_skill",
     "method",

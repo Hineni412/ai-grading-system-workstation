@@ -40,6 +40,8 @@ const isRail = computed(() => props.mode === 'rail')
 const popoverSide = computed(() => (props.mode === 'drawer' ? 'bottom' : 'right'))
 
 const open = inject(examPickerKey, ref(false))
+const activated = ref(open.value)
+watch(open, value => { if (value) activated.value = true })
 let externalOpener: HTMLElement | null = null
 const managementOpen = ref(false)
 watch([open, managementOpen], ([popover, management]) => emit('openChange', popover || management))
@@ -245,7 +247,7 @@ function onCloseAutoFocus(event: Event): void {
         </button>
       </PopoverTrigger>
 
-      <PopoverPortal>
+      <PopoverPortal v-if="activated">
         <PopoverContent
           class="exam-switcher-popover fx-popover"
           aria-label="切换考试"

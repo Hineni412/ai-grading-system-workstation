@@ -155,11 +155,17 @@ watch([tab, page, () => props.targetKey, references, retryBank, () => props.read
       <template v-else-if="bank">
         <p class="student-target__meta">主题型相同的题目 {{ bank.total }} 道<span v-if="point">，已排除本题型关联的考试原题和中考参照原题</span>。</p>
         <StatePanel v-if="!bank.items.length" kind="empty" compact title="暂无其他同题型题目" />
-        <article v-for="item in bank.items" :key="item.id" class="student-target__item student-target__bank-item">
-          <header><strong>{{ item.paper_title || '题库' }} · 第 {{ item.question_number }} 题</strong><span>难度 {{ item.difficulty || '未标定' }}</span></header>
+        <article v-for="item in bank.items" :key="item.id" class="student-target__item student-target__bank-item question-reading">
+          <header class="question-heading">
+            <strong class="question-number">第 {{ item.question_number || item.id }} 题</strong>
+            <span class="question-meta">{{ item.question_type }}　难度 {{ item.difficulty ?? '未标定' }}</span>
+            <div class="question-actions">
+              <QuestionAnswerPreview caption="答案" :title="`${item.paper_title || '题库'} · 第 ${item.question_number} 题`" :question="item"
+                :load-question="signal => questionBankApi.getAnswerPreview(item.id, signal)" />
+            </div>
+          </header>
+          <div class="question-meta">{{ item.paper_title || '题库' }}</div>
           <QuestionContentRenderer :blocks="item.rich_content?.question_blocks" :fallback="item.question_text" :supplemental-image-urls="extraStemImages(item)" />
-          <QuestionAnswerPreview :title="`${item.paper_title || '题库'} · 第 ${item.question_number} 题`" :question="item"
-            :load-question="signal => questionBankApi.getAnswerPreview(item.id, signal)" />
         </article>
         <nav v-if="bank.total_pages > 1" class="student-target__pages" aria-label="同题型题目分页">
           <AppButton size="small" :disabled="page === 1" @click="page--">上一页</AppButton><span>{{ page }} / {{ bank.total_pages }}</span>

@@ -34,7 +34,11 @@ class ProjectedQuestionTags:
     point_links: Mapping[str, tuple[Mapping[str, Any], ...]] = field(default_factory=dict)
     is_single_result: bool = False
     source_practice_metadata: Mapping[str, Any] = field(default_factory=dict)
-    # 诊断可把整题投影到题型；选错因仍须优先看原小问各步的技能。
+    # 仅供批改在本问补短码，不作为诊断目标或学生作答证据。
+    operation_keys: tuple[str, ...] = ()
+    operation_anchors: tuple[str, ...] = ()
+    # 仅修正动作诊断的位置，原快照、题型、计分和掌握度均沿用原关联。
+    operation_moves: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def is_graph_eligible(self) -> bool:
@@ -64,11 +68,12 @@ class QuestionTagProjection:
     def context_by_item(self) -> dict[str, dict[str, list[Any]]]:
         context = {
             item.item_ref: {
-                tag_type: list(values)
-                for tag_type, values in item.tags.items()
+                **{tag_type: list(values) for tag_type, values in item.tags.items()},
+                **({"operation_keys": list(item.operation_keys)} if item.operation_keys else {}),
+                **({"operation_anchors": list(item.operation_anchors)} if item.operation_anchors else {}),
             }
             for item in self.items
-            if item.bank_question_id is not None and item.tags
+            if item.bank_question_id is not None and (item.tags or item.operation_keys)
         }
         return context
 
@@ -158,6 +163,8 @@ class QuestionTagProjectionService:
             point_links: dict[str, tuple[Mapping[str, Any], ...]] = {}
             is_single_result = False
             source_practice_metadata: dict[str, Any] = {}
+            operation_keys = ()
+            anchors, moves = [], {}
             if bank_question_id is None:
                 missing_reason = "missing_link"
             elif not questions.get(bank_question_id, False):
@@ -178,6 +185,11 @@ class QuestionTagProjectionService:
                 and snapshot_question.get("usable")
             ):
                 frozen_links = snapshot_question.get("links") or {}
+                covered_ids, item_steps = _covered_point_ids(_item)
+                if questions.get(bank_question_id) and resolver is not None:
+                    operation_keys = _operation_keys(snapshot_question, _item, covered_ids, resolver,
+                                                     single=len(_question.get("parts") or ()) == 1,
+                                                     anchors=anchors, moves=moves)
                 if type_key:
                     # 题型诊断使用整题归属，小问配题另读冻结的评分点关联。
                     snapshot_question = _type_overlaid_question(
@@ -188,12 +200,13 @@ class QuestionTagProjectionService:
                         snapshot_question, current_profiles.get(bank_question_id),
                         current_links.get(bank_question_id, {}), resolver,
                     )
-                covered_ids, item_steps = _covered_point_ids(_item)
                 targets = resolved_direct_keys(snapshot_question, covered_ids)
                 tags = {**tags, "knowledge_point": targets}
                 if not include_assessment:
                     projected.append(ProjectedQuestionTags(
-                        item_ref=item_ref, parent_ref=parent_ref, bank_question_id=bank_question_id, tags=tags))
+                        item_ref=item_ref, parent_ref=parent_ref, bank_question_id=bank_question_id,
+                        tags=tags, operation_keys=operation_keys, operation_anchors=tuple(anchors),
+                        operation_moves=moves))
                     continue
                 evidence_points = {
                     str(point.get("evidence_point_id")): point
@@ -292,6 +305,8 @@ class QuestionTagProjectionService:
                     point_links=point_links,
                     is_single_result=is_single_result,
                     source_practice_metadata=source_practice_metadata,
+                    operation_keys=operation_keys,
+                    operation_anchors=tuple(anchors), operation_moves=moves,
                 )
             )
         return QuestionTagProjection(tuple(projected))
@@ -558,6 +573,47 @@ def _current_target_overlaid_question(snapshot_question, profile, current_links,
                            and link.resolution_status == "resolved" and link.weight > 0
                            and is_training_target(link.stable_key, resolver)]
     return {**snapshot_question, "links": result}
+
+
+def _operation_keys(snapshot, item, covered, resolver, *, single, anchors=None, moves=None):
+    """旧细则可能合问。只读明确覆盖的判定点，按评分顺序保留唯一、有效的直接技能。"""
+    from question_bank.solution_evidence.evidence_snapshot import resolve_evidence_part_id
+    from question_bank.taxonomy.linked_operations import (
+        RATIONALIZE, point_basis, rationalization_source, supports_link,
+    )
+
+    parts = (snapshot.get("evidence") or {}).get("parts", ())
+    pid = resolve_evidence_part_id(item, snapshot)
+    scoped = [p for p in parts if str(p.get("part_id")) == pid]
+    if not scoped and not single:
+        return ()
+    allowed = {}
+    for part in scoped or parts:
+        group = {str(pt.get("evidence_point_id")): pt for pt in part.get("evidence_points", ())
+                 if str(pt.get("evidence_point_id")) in covered}
+        allowed.update(dict.fromkeys(group, group))
+    links = snapshot.get("links") or {}
+    result = {}
+    for point in covered:
+        if point not in allowed:
+            continue
+        keys = {key for row in links.get(point, ())
+                if row.get("role") == "direct" and row.get("resolution_status") == "resolved"
+                and float(row.get("weight") or 0) > 0
+                and (key := str(row.get("stable_key") or row.get("term_id") or "")).startswith("sk_")}
+        if len(keys) == 1:
+            key = next(iter(keys))
+            if resolver.node(key):
+                result[key] = None
+                group = allowed[point]
+                source = point
+                if key == RATIONALIZE and (prior := rationalization_source(group[point], group)):
+                    source = prior
+                    if moves is not None:
+                        moves[point] = prior
+                if anchors is not None and supports_link(key, point_basis(group[source])):
+                    anchors.append(f"{key}:{source}")
+    return tuple(result)
 
 
 def _covered_point_ids(

@@ -594,7 +594,7 @@ class JobManager:
     @contextmanager
     def standard_publication_guard(self, context: JobContext):
         """Drain queued and running analysis, then prevent new submissions."""
-        analysis_types = ('tagging_sync', 'config_generation', 'question_bank_sync',
+        analysis_types = ('tagging_sync', 'config_generation', 'question_bank_sync', 'question_generation',
                           'question_bank_repair', 'criterion_backfill', 'knowledge_link')
         delay = threading.Event()
         while True:

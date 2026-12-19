@@ -120,7 +120,6 @@
 }
 .call-row[aria-current="true"] {
   background: var(--color-bg-selected);
-  box-shadow: inset 0 0 0 1px var(--color-chart-soft);
   color: var(--color-accent-hover);
 }
 .call-row-main { min-width: 0; }

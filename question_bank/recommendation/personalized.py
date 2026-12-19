@@ -43,6 +43,8 @@ from question_bank.recommendation.target_matching import (
     TYPE_NEAR_MATCH_SIMILARITY,
     _question_evidence_metadata,
     match_target,
+    singleton_type_sources,
+    singleton_type_match,
     part_facets,
     point_task,
     point_task_matches,
@@ -634,7 +636,7 @@ def _matches_loss_step(entry: Mapping[str, Any]) -> bool:
 
 def _remediation_keys(entries: Iterable[Mapping[str, Any]]) -> set[str]:
     return {str(entry["key"]) for entry in entries
-            if _is_core(entry) and entry.get("practice_purpose") == "remediation"}
+            if _is_core(entry) and not entry.get("singleton_fallback") and entry.get("practice_purpose") == "remediation"}
 
 
 def _target_activities(target: Mapping[str, Any]) -> list:
@@ -1388,6 +1390,9 @@ def _practice_reason_summary(entries: Sequence[Mapping[str, Any]]) -> str:
     reasons = []
     has_confirmed_steps = any(entry.get("step_match_names") for entry in by_key.values())
     for key, entry in by_key.items():
+        if entry.get("singleton_fallback"):
+            reasons.append("原题型只有一道题，改练同小节的共同知识点。作答只计入实际考查内容。")
+            continue
         name = str(entry["candidate"].get("stable_names", {}).get(key)
                    or entry.get("target", {}).get("display_name") or key).split("｜")[-1].removeprefix("技能·")
         plan = entry.get("target", {}).get("difficulty_plan", {})
@@ -3643,8 +3648,20 @@ class PersonalizedRecommendationModule:
                           if target_match_cache is not None else None)
             pool_index = fixed_candidate_inputs if fixed_candidate_inputs is not None else {}
 
+            if key not in pool_index.setdefault("singleton_types", {}):
+                pool_index["singleton_types"][key] = singleton_type_sources(
+                    self.db_path, self.current_knowledge, (key,)).get(key)
+            singleton = pool_index["singleton_types"][key]
+
             def fixed_relationships():
                 for candidate in eligible:
+                    if singleton:
+                        if config.loss_step_matching == "required" and purpose == "remediation":
+                            continue
+                        fallback = singleton_type_match(singleton, candidate)
+                        if fallback:
+                            yield candidate, True, fallback, 0.
+                        continue
                     fact = (step_facts or {}).get(candidate["question_id"]) if lost_steps else None
                     if fact and fact[0] == key and key in candidate["stable_keys"] and (tagged := lost_steps & fact[1]):
                         confirmed = sorted(lost_steps & fact[2])
@@ -3760,12 +3777,14 @@ class PersonalizedRecommendationModule:
                 if diagnostic:
                     # A whole multipart total does not authorise targeted
                     # remediation. Only an independent short result can probe it.
-                    parts = candidate.get("practice_observations_by_key", {}).get(key, ())
+                    parts = candidate.get("practice_observations_by_key", {}).get(match["matched_topic_keys"][0] if match.get("singleton_fallback") else key, ())
                     if (not direct or len(candidate.get("target_facets", ())) != 1
                             or candidate.get("criterion_point_count") != 1 or _is_written_question(candidate)
                             or not any(p.get("response_mode") in {"exact_objective", "short_answer_points"} for p in parts)):
                         continue
-                if direct:
+                if match.get("singleton_fallback"):
+                    matched_key = match["matched_topic_keys"][0]
+                elif direct:
                     matched_key = key
                 else:
                     supplement_key = ("supplement", tuple(candidate["stable_keys"]), ordered_supplement_scope)
@@ -3778,7 +3797,7 @@ class PersonalizedRecommendationModule:
                 target_matched.add(candidate["question_id"])
                 candidate_plan = plan
                 if direct and type_reference is not None:
-                    if allow_type_practice and match["match_level"] != 1:
+                    if allow_type_practice and match["match_level"] != 1 and not match.get("singleton_fallback"):
                         continue
                     radius = 1 if abs(candidate["difficulty"] - plan["aim"]) <= 1 else 2
                     candidate_plan = reference_plans[radius]
@@ -3819,10 +3838,13 @@ class PersonalizedRecommendationModule:
                 # Task expansion cannot affect difficulty or warning counts.
                 # Only accepted questions need full-response classification.
                 if direct:
-                    all_parts = [{**part, "task_context": candidate.get("question_text")} for part in candidate.get("practice_observations_by_key", {}).get(key, [])]
+                    observations = candidate.get("practice_observations_by_key", {})
+                    practice_keys = match["matched_topic_keys"] if match.get("singleton_fallback") else [key]
+                    all_parts = [{**part, "task_context": candidate.get("question_text")}
+                                 for target in practice_keys for part in observations.get(target, [])]
                     parts = [part for part in all_parts if not match.get("candidate_part_id") or part.get("part_id") == match["candidate_part_id"]]
                     specific_tasks = step_tasks or [task for task in tasks if task["code"] == "point_task"]
-                    if specific_tasks and not match.get("step_match_keys") and not any(_practice_part_fits(part, specific_tasks) for part in parts):
+                    if not match.get('singleton_fallback') and specific_tasks and not match.get("step_match_keys") and not any(_practice_part_fits(part, specific_tasks) for part in parts):
                         qualified = {part["part_id"] for part in all_parts if _practice_part_fits(part, specific_tasks)}
                         alternatives = [match_target(key, sources, [facet], index, similarity=similarity,
                             source_secondary=source_secondary, candidate_secondary=candidate.get("secondary_type_keys", ()))
@@ -3842,7 +3864,9 @@ class PersonalizedRecommendationModule:
                                 if gap_rejections is not None and is_type_key(key):
                                     gap_rejections[key, candidate["question_id"]] = "recent"
                                 continue
-                        if match.get("step_match_keys"):
+                        if match.get("singleton_fallback"):
+                            role = "supplement"
+                        elif match.get("step_match_keys"):
                             role = "step_practice"
                         elif match.get("step_tag_names"):
                             role = "type_practice"
@@ -3861,6 +3885,8 @@ class PersonalizedRecommendationModule:
                         evidence_level = "observed_task"
                     if match.get("step_match_keys"):
                         evidence_level = "observed_step"
+                    if match.get("singleton_fallback"):
+                        role, evidence_level = "supplement", "target_only"
                     match.update(practice_role=role, task_evidence_level="target_only" if role == "type_practice" else evidence_level)
                 if candidate_plan is not relaxed_loss_plan:
                     has_same_type_in_window = has_same_type_in_window or same_type
@@ -4003,8 +4029,10 @@ class PersonalizedRecommendationModule:
         reference_reserved_count = prepared_count - len(candidates)
         if direct_only:
             selected = set(config.target_keys or scope)
+            singletons = singleton_type_sources(self.db_path, self.current_knowledge, selected)
             candidates = tuple(candidate for candidate in candidates
-                               if selected.intersection(candidate["stable_keys"]))
+                               if selected.intersection(candidate["stable_keys"])
+                               or any(singleton_type_match(source, candidate) for source in singletons.values()))
         if mastery is None:
             mastery = self._mastery_snapshot(diagnosis)
         explicit = {key for key in (config.target_keys or scope)
@@ -4510,6 +4538,15 @@ class PersonalizedRecommendationModule:
 
         source_paper_groups: dict[str, str] = {}
         core_scope_keys = {}
+        singletons = singleton_type_sources(self.db_path, self.current_knowledge, knowledge_keys)
+        if singletons:
+            # The projection is normally restricted to type keys. Widen just
+            # these sections before SQL paging, then require the exact direct
+            # topic in fixed_relationships. Progress and recent filters still apply.
+            sections = {source[1] for source in singletons.values()}
+            knowledge_keys = set(knowledge_keys) | {
+                key for key, entry in target_index(self.current_knowledge).items()
+                if entry.get("section") in sections}
         with connect(self.db_path) as connection:
             selected = candidate_question_ids(
                 connection, self.db_path, self.data_root,
@@ -4518,7 +4555,7 @@ class PersonalizedRecommendationModule:
                 excluded=excluded_question_ids or set(), deferred=deferred_question_ids or set(),
                 matching_keys=matching_keys, secondary_targets=secondary_targets, core_scope_keys=core_scope_keys,
             )
-            if source_texts is not None and candidate_config is not None:
+            if not singletons and source_texts is not None and candidate_config is not None:
                 # Exact/secondary hits survive without a text comparison.
                 # Nearby-section hits need the same stem threshold as matching.
                 direct_keys = set(candidate_config.target_keys) | set(source_secondary_keys)
@@ -5890,7 +5927,7 @@ def _draft_item(
     elif aim is not None:
         reason += f" {(target.get('difficulty_plan') or {}).get('basis', '')}，目标难度 {float(aim):.1f} 级，本题 {candidate['difficulty']} 级。"
     tasks = [task for task in (practice_tasks if practice_tasks is not None else target.get("training_tasks") or [])
-             if selection_kind == "direct" and (match_details or {}).get("practice_role") != "type_practice" and _practice_matches(
+             if selection_kind == "direct" and (match_details or {}).get("practice_role") not in {"type_practice", "supplement"} and _practice_matches(
                  candidate, matched_key, [task], part_id=(match_details or {}).get("candidate_part_id"))]
     if tasks:
         reason += " 本题训练任务：" + "；".join(str(task["label"]) for task in tasks) + "。"

@@ -131,6 +131,9 @@ const disabledReason = computed(() => {
 const evidenceSteps = computed(() => stringList(item.value?.metadata.evidence_steps))
 const writingReview = computed(() => {
   const meta = item.value?.metadata
+  if (meta?.clerical_slip && meta.presentation_deduction === 1) {
+    return ['局部笔误已扣 1 分，数学步骤分保留。请确认扣分后的总分。']
+  }
   const check = meta?.equation_check
   if (!check || typeof check !== 'object') return []
   const values = check as Record<string, unknown>

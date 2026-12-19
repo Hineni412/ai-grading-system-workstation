@@ -13,6 +13,8 @@ from typing import Any
 
 from PIL import Image, ImageDraw
 
+from backend.media.image_preprocessor import open_grading_page
+
 from backend.scan_grading.ai_grader import (
     _normalize_grading_errors,
     _without_legacy_knowledge_fields,
@@ -20,6 +22,7 @@ from backend.scan_grading.ai_grader import (
 from backend.scan_grading.answer_normalizer import SCORE_BAIT_REVIEW_REASON, grading_item_bait_status
 from backend.scan_grading.answer_key_utils import answer_forms_for_question, answer_material_without_scores, rubric_for_prompt
 from backend.scan_grading.compact_grading_prompt import CompactPlan, compact_material, compact_plan, operation_plan as build_operation_plan
+from backend.scan_grading.operation_diagnostics import OperationDiagnostics
 from backend.scan_grading.operation_evidence import retain_operations
 from question_bank.taxonomy.key_step_matching import StepIndex
 from backend.domain_models import ExamPaperGroup, GradingResult, QuestionGradingDetail
@@ -47,6 +50,7 @@ from backend.scan_grading.solution_answer_guard import (
     evidence_box_on_page,
     extract_observed_text,
     final_simplification_deduction,
+    grading_request_failure,
     integer_business_score,
     normalize_candidate_scores,
     part_requires_process,
@@ -55,6 +59,8 @@ from backend.scan_grading.solution_answer_guard import (
     reasoning_conflicts,
     rubric_response_mode,
     rubric_scoring_unit_steps,
+    single_result_detail,
+    step_failure_code,
     uncertain_step_ids,
     validate_step_assessments,
 )
@@ -288,7 +294,7 @@ def run_ai_batch_grading(
                                 entry.paper_key,
                                 [],
                             ),
-                            "reason": str(exc) or "ai_major_batch_failed",
+                            "reason": grading_request_failure(exc, "ai_major_batch_failed"),
                         }
                         for entry in batch_entries
                     ],
@@ -320,7 +326,7 @@ def run_ai_batch_grading(
                             entry.paper_key,
                             [],
                         ),
-                        "reason": str(exc) or "ai_major_batch_failed",
+                        "reason": grading_request_failure(exc, "ai_major_batch_failed"),
                     }
                     for entry in batch_entries
                 ],
@@ -601,7 +607,7 @@ class FullPageEvidenceBuilder:
         with ExitStack() as stack:
             sources = []
             for page in pages:
-                source = Image.open(paths[page])
+                source = open_grading_page(paths[page])
                 stack.callback(source.close)
                 sources.append(source)
             width = max(source.width for source in sources)
@@ -800,9 +806,11 @@ def grade_major_question_batch(
     if compact_prompt:
         targets = {q for item in atlas["manifest"].get("items", ())
                    for q in (item.get("target_detail_question_ids") or spec.detail_question_ids)}
-        request_ops = request_ops and any(_request_step_actions(spec.rubric, q) for q in targets)
+        action_parts = {q for q in targets if request_ops and _request_step_actions(spec.rubric, q)}
+        request_ops = bool(action_parts)
         try:
-            plan = compact_plan(spec, question_tag_context, index=step_index, with_ops=request_ops)
+            plan = compact_plan(spec, question_tag_context, index=step_index,
+                                with_ops=request_ops, action_parts=action_parts)
         except (ValueError, OSError, TypeError, KeyError, AttributeError):
             # 本地词表不可用时先回到完整请求。此处尚未发送任何图片。
             plan = None
@@ -912,6 +920,7 @@ def grade_major_question_batch(
         question_tag_context=question_tag_context,
         operation_plan=plan,
         step_index=step_index,
+        collect_diagnostics=comparison_observer is not None,
     )
     # 成绩契约错误保留为失败，由教师决定后续操作，不能自动追加模型费用。
     if failed and validation_retry_limit > 0 and not any(
@@ -933,6 +942,7 @@ def grade_major_question_batch(
                 question_tag_context=question_tag_context,
                 operation_plan=plan,
                 step_index=step_index,
+                collect_diagnostics=comparison_observer is not None,
             )
             accepted, failed = _merge_validation_attempts(
                 (accepted, failed),
@@ -1043,9 +1053,10 @@ def build_ai_major_prompt(
             _without_embedded_image_data(answer_material_without_scores(spec.answer_key))
         ),
         "question_tags": {
-            question_id: dict((question_tag_context or {}).get(question_id, {}))
+            question_id: public_tags
             for question_id in detail_ids
-            if (question_tag_context or {}).get(question_id)
+            if (public_tags := {k: v for k, v in (question_tag_context or {}).get(question_id, {}).items()
+                                if k not in {"operation_keys", "operation_anchors"}})
         },
     }
     
@@ -1191,6 +1202,7 @@ def validate_ai_major_response(
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     operation_plan: CompactPlan | None = None,
     step_index: StepIndex | None = None,
+    collect_diagnostics: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     # Shared by the normal batch and assistant import. No change to the model request.
     if operation_plan is None:
@@ -1274,13 +1286,11 @@ def validate_ai_major_response(
             )
         )
         allowed_qids = set(required_qids)
-        required_normalized_qids = {
-            normalize_sub_question_id(qid)
-            for qid in required_qids
-        }
+        required_normalized_qids = {normalize_sub_question_id(qid): qid for qid in required_qids}
         details = []
         metadata = []
         item_failed_reason = ""
+        detail_failures = {}
         failed_detail_qids: list[str] = []
         seen_detail_qids: set[str] = set()
         for detail in item.get("grading_details", []):
@@ -1304,12 +1314,19 @@ def validate_ai_major_response(
                 manifest=manifest,
                 question_tag_context=question_tag_context,
                 operation_plan=operation_plan,
+                collect_diagnostics=collect_diagnostics,
+                detail_failures=detail_failures,
             )
             if reason:
-                if not item_failed_reason:
+                if not item_failed_reason or reason.startswith("score_contract_error"):
                     item_failed_reason = reason
-                failed_detail_qids.append(response_qid)
+                failed_id = required_normalized_qids[normalized_response_qid]
+                if failed_id not in failed_detail_qids:
+                    failed_detail_qids.append(failed_id)
                 continue
+            if converted.question_id in failed_detail_qids:
+                failed_detail_qids.remove(converted.question_id)
+                detail_failures.pop(converted.question_id, None)
             seen_detail_qids.add(normalize_sub_question_id(converted.question_id))
             details.append(converted)
             if detail_metadata:
@@ -1320,6 +1337,7 @@ def validate_ai_major_response(
             if normalize_sub_question_id(qid) not in seen_detail_qids
             and qid not in failed_detail_qids
         ]
+        detail_failures.update(dict.fromkeys(missing_detail_qids, "missing_question_result"))
         if not details:
             failed.append(
                 {
@@ -1327,6 +1345,7 @@ def validate_ai_major_response(
                     "student_id": expected[paper_key].get("student_id"),
                     "question_id": spec.question_id,
                     "target_detail_question_ids": required_qids,
+                    "detail_failures": detail_failures,
                     "reason": (
                         item_failed_reason
                         or "missing_grading_details"
@@ -1344,6 +1363,7 @@ def validate_ai_major_response(
                     "target_detail_question_ids": (
                         failed_detail_qids + missing_detail_qids
                     ),
+                    "detail_failures": detail_failures,
                     "reason": (
                         item_failed_reason
                         or "missing_detail_question_ids"
@@ -1352,7 +1372,9 @@ def validate_ai_major_response(
             )
     for paper_key, item in expected.items():
         if paper_key not in seen:
-            failed.append({"paper_key": paper_key, "student_id": item.get("student_id"), "question_id": spec.question_id, "reason": "missing_paper_result"})
+            failed.append({"paper_key": paper_key, "student_id": item.get("student_id"),
+                           "question_id": spec.question_id, "reason": "missing_paper_result",
+                           "target_detail_question_ids": item.get("target_detail_question_ids", all_detail_qids)})
     return accepted, failed
 
 
@@ -1365,6 +1387,8 @@ def _detail_from_ai_item(
     manifest: dict[str, Any] | None = None,
     question_tag_context: Mapping[str, Mapping[str, Sequence[str]]] | None = None,
     operation_plan: CompactPlan | None = None,
+    collect_diagnostics: bool = False,
+    detail_failures: dict[str, str] | None = None,
 ) -> tuple[QuestionGradingDetail | None, str, dict[str, Any] | None]:
     if not isinstance(detail, dict):
         return None, "invalid_detail", None
@@ -1382,11 +1406,22 @@ def _detail_from_ai_item(
             break
     if matched_qid:
         qid = matched_qid
+
+    # 精简请求只让模型写一次判分说明。在评分校验前适配原存储结构，旧返回原样校验。
+    if operation_plan and operation_plan.instructions and isinstance(detail.get("step_assessments"), list):
+        for step in detail["step_assessments"]:
+            if (isinstance(step, dict) and step.get("achievement") in ("none", "uncertain")
+                    and "missing_or_error" not in step and "brief" not in step):
+                step["missing_or_error"] = step.get("reason")
         
     score = integer_business_score(detail.get("score_awarded"))
     full_score = _detail_full_score(spec, qid) if spec is not None else None
     if score is None or (full_score is not None and score > full_score):
+        if detail_failures is not None:
+            detail_failures[qid] = "invalid_model_score"
         return None, "score_contract_error:invalid_score", None
+    if spec:
+        detail = single_result_detail(detail, spec.rubric, qid, score)
     raw_steps, raw_steps_error = (validate_step_assessments(
         detail.get("step_assessments"), rubric=spec.rubric,
         question_id=qid, score_awarded=score,
@@ -1493,6 +1528,8 @@ def _detail_from_ai_item(
             _convert_step_evidence_boxes(normalized_assessments, manifest or {})
             detail["step_assessments"] = normalized_assessments
         elif step_assessments_error:
+            if detail_failures is not None:
+                detail_failures[qid] = step_failure_code(step_assessments_error, original_steps)
             return None, "score_contract_error:step_assessments", None
     policy = part_policy(spec.rubric, qid) if spec else None
     presentation_deduction = 0
@@ -1585,6 +1622,25 @@ def _detail_from_ai_item(
         if concerns:
             detail["presentation_deduction_pending_review"] = True
             scoring_conflicts.extend(concerns)
+    # 只接收模型明确标出的笔误。保留数学步骤和笔迹，不从正确答案反推过程。
+    clerical_slip = False
+    if (error_summary == "局部笔误" and spec and part_requires_process(spec.rubric, qid)
+            and not (blank_or_no_work or smudge_conflict or prompt_injection_seen)
+            and answer_only_correct_flag(detail.get("answer_only_correct")) is not True
+            and not detail.get("presentation_deduction")):
+        if (score == full_score and score >= 1 and normalized_assessments
+                and all(s["achievement"] in {"full", "equivalent"} for s in normalized_assessments)
+                and observed_answer and str(detail.get("deduction_reason") or "").strip()
+                and not detail.get("secondary_errors") and not detail.get("missing_steps")):
+            if not (needs_review or scoring_conflicts):
+                score -= 1
+                clerical_slip = True
+                detail["presentation_deduction"] = 1
+                error_category = "表达不规范"
+                deduction_reason = f"{deduction_reason}；局部笔误，本问扣1分。"
+        else:
+            detail["presentation_deduction_pending_review"] = True
+            scoring_conflicts.append("局部笔误缺少依据或与步骤判定冲突，未追加扣分，请核对")
     if scoring_conflicts:
         needs_review = True
         detail["scoring_conflicts"] = list(dict.fromkeys(scoring_conflicts))
@@ -1626,6 +1682,10 @@ def _detail_from_ai_item(
             f"{deduction_reason}；{alternative_note}" if deduction_reason else alternative_note
         )
     detail_metadata = _subjective_detail_metadata(detail, qid, observed_answer)
+    if detail.get("_single_result"):
+        detail_metadata["single_result_from_score"] = True
+    if clerical_slip:
+        detail_metadata["clerical_slip"] = True
     if policy and isinstance(detail.get("equation_check"), dict) and "deduction" in detail["equation_check"]:
         detail_metadata["equation_check"] = detail["equation_check"]
     has_work = not (blank_or_no_work or prompt_injection_seen or _truthy(detail.get("answer_discarded_by_smudge")))
@@ -1639,18 +1699,33 @@ def _detail_from_ai_item(
         has_ink_box="answer_evidence_box" in detail_metadata,
     ))
     detail_metadata["needs_human_review"] = bool(needs_review or step_assessments_error or detail.get("score_contract_error"))
-    if (operation_plan and normalized_assessments and has_work and not detail_metadata["needs_human_review"]
-            and not detail_metadata["answer_only_correct"]):
+    skip = None
+    if detail_metadata["needs_human_review"]:
+        skip = "review"
+    elif not has_work or not normalized_assessments:
+        skip = "missing_evidence"
+    elif detail_metadata["answer_only_correct"] or detail.get("_single_result"):
+        skip = "result_only"
+    elif not operation_plan:
+        skip = "no_plan"
+    diagnostics = OperationDiagnostics(original_steps, operation_plan, qid) if collect_diagnostics else None
+    if not skip:
         try:
             # A diagnosis failure must never invalidate an accepted score or trigger a retry.
             annotated = [dict(step) for step in normalized_assessments]
             # 只判结果的小问不采信模型列出的过程。但若所求结果本身就是关系式，
             # 沿用原有的本地笔迹核对，不能丢掉学生直接写出的建模证据。
-            retain_operations(annotated, original_steps, operation_plan,
-                              accept_ops=bool(spec and _request_step_actions(spec.rubric, qid)))
+            accept_ops = bool(spec and _request_step_actions(spec.rubric, qid))
+            retain_operations(annotated, original_steps, operation_plan, diagnostics=diagnostics,
+                              rubric=spec.rubric if spec else None, accept_ops=accept_ops)
             detail_metadata["step_assessments"] = annotated
+            if not accept_ops:
+                skip = "result_only"
         except (ArithmeticError, ValueError, TypeError, KeyError, AttributeError, IndexError):
-            pass
+            skip = "validation_error"
+    if diagnostics:
+        detail_metadata["_operation_diagnostics"] = diagnostics.snapshot(
+            detail_metadata.get("step_assessments") or [], skip=skip)
     if not has_work or clear_errors or detail_metadata["needs_human_review"]:
         for step in detail_metadata["step_assessments"]:
             if isinstance(step, dict):

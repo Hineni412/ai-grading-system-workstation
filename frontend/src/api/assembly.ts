@@ -1,6 +1,5 @@
 import { apiClient, refreshHeaderHandler } from './client'
 import { CAUSE_RESULT_STATES, type CauseResultState, type ClassCauseKind } from './class-analysis'
-import { decodeJobResponse, type JobResponse } from './jobs'
 import { validPaperQuestionCount } from './paper-rules'
 import {
   isQuestionBankRichContent,
@@ -22,7 +21,6 @@ import {
 export type AssemblyLayoutMode = 'sequential' | 'grouped_by_type' | 'sections'
 export type AssemblyPreviewMode = 'student' | 'teacher'
 export type AssemblyExportFormat = 'docx' | 'markdown' | 'pdf'
-export type AssemblyExportSubmitFormat = 'docx' | 'pdf'
 
 export interface AssemblySection {
   id: string
@@ -30,7 +28,31 @@ export interface AssemblySection {
   question_ids: number[]
 }
 
+export interface QuestionPrintSettings {
+  score: number | null
+  lines: number | null
+  position: 'auto' | 'beside' | 'left' | 'center' | 'right'
+  scale: number
+  option_scale: number
+  option_columns: 0 | 1 | 2 | 4
+  checked_revision: string
+}
+
+export interface PaperPrintLayout {
+  answer_sheet: boolean
+  paper: 'A4' | 'A4x2' | 'A3' | 'B4' | 'B4x2' | '8K' | '16K' | 'B5'
+  seal: boolean
+  duration: number | null
+  fields: string
+  notes: string
+  knowledge: boolean
+  base: number
+  fonts: number[]
+  items: Record<number, QuestionPrintSettings>
+}
+
 export interface AssemblyDraft {
+  print_layout?: PaperPrintLayout
   practice_rules?: boolean | PaperRules | null
   assembly_context?: AssemblyContext | null
   rule_violations?: Array<{ question_id: number; code: string; message: string }>
@@ -422,6 +444,7 @@ export function decodeAssemblyDraft(value: unknown): AssemblyDraft {
       'revision',
       ...(value.practice_rules === undefined ? [] : ['practice_rules']),
       ...(value.assembly_context === undefined ? [] : ['assembly_context']),
+      ...(value.print_layout === undefined ? [] : ['print_layout']),
       ...(value.rule_violations === undefined ? [] : ['rule_violations']),
     ]) ||
     !isQuestionIdList(value.basket_ids) ||
@@ -437,6 +460,8 @@ export function decodeAssemblyDraft(value: unknown): AssemblyDraft {
     !isPreviewMode(value.preview_mode) ||
     (value.practice_rules !== undefined && value.practice_rules !== null && typeof value.practice_rules !== 'boolean' && !isPaperRules(value.practice_rules)) ||
     (value.assembly_context !== undefined && value.assembly_context !== null && !isAssemblyContext(value.assembly_context)) ||
+    (value.print_layout !== undefined && (!isRecord(value.print_layout) || !isRecord(value.print_layout.items) ||
+      !Array.isArray(value.print_layout.fonts) || value.print_layout.fonts.length !== 6)) ||
     (value.rule_violations !== undefined && (!Array.isArray(value.rule_violations) || !value.rule_violations.every(v => isRecord(v) && isPositiveInteger(v.question_id) && typeof v.code === 'string' && typeof v.message === 'string'))) ||
     !isRevision(value.revision)
   ) {
@@ -484,7 +509,7 @@ function isAssemblyQuestion(value: unknown): value is AssemblyQuestion {
     isQuestionBankRichContent(value.rich_content) &&
     (
       value.score_value === null ||
-      (Number.isSafeInteger(value.score_value) && Number(value.score_value) >= 0)
+      (typeof value.score_value === 'number' && value.score_value >= 0 && value.score_value <= 100)
     )
   )
 }
@@ -650,12 +675,14 @@ export interface AssemblyQuickResult {
   target_metrics?: Record<string, AssemblyTargetMetrics>
   draft_limit?: number
   coverage?: AssemblyDraftCoverage
+  basket_coverage?: { current: number; after: Record<number, number> }
 }
 export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & {
   question_ids: number[]; rules: PaperRules; score_rate_range: AssemblyScoreRange
   roster_class_ids?: string[]
   sort: 'attempted_loss' | 'weak' | 'rate' | 'priority'; ordered_target_keys?: string[]
   mode?: AssemblyDraftMode; use_global_limit?: boolean; coverage_only?: boolean
+  preview_changes?: Record<number, number | null>
 }, signal?: AbortSignal): Promise<AssemblyQuickResult> {
   return apiClient.request('/api/question-assembly/assistant/quick-draft', { method: 'POST', readOnly: true, body, signal, timeoutMs: 120_000,
     decode: value => {
@@ -664,6 +691,9 @@ export function fetchAssemblyQuickDraft(body: AssemblyAssistantRequest & {
           && (a.marginal_count === undefined || isCount(a.marginal_count)))
         || !isQuestionIdList(value.question_ids) || !isRecord(value.skipped) || !Object.values(value.skipped).every(isCount)
         || (value.target_metrics !== undefined && !isTargetMetrics(value.target_metrics))
+        || (value.basket_coverage !== undefined && (!isRecord(value.basket_coverage)
+          || !isCount(value.basket_coverage.current) || !isRecord(value.basket_coverage.after)
+          || !Object.values(value.basket_coverage.after).every(isCount)))
         || (value.coverage !== undefined && (!isRecord(value.coverage)
           || !isCount(value.coverage.covered_count) || !isCount(value.coverage.avoidable_loss_count)
           || !isCount(value.coverage.step_count) || !isCount(value.coverage.core_count) || !isCount(value.coverage.buffer_count)))) {
@@ -716,6 +746,7 @@ export const assemblyApi = {
     expectedRevision: string,
     draft: AssemblyDraft,
     signal?: AbortSignal,
+    checkClassRules = false,
   ): Promise<AssemblyDraft> {
     if (!isRevision(expectedRevision)) throw new Error('Invalid assembly revision')
     return apiClient.request('/api/question-assembly/draft', {
@@ -723,6 +754,7 @@ export const assemblyApi = {
       body: {
         expected_revision: expectedRevision,
         draft: publicDraftPayload(draft),
+        ...(checkClassRules ? { check_class_rules: true } : {}),
       },
       decode: decodeAssemblyDraft,
       signal,
@@ -771,30 +803,5 @@ export const assemblyApi = {
         signal,
       },
     )
-  },
-
-  submitExport(
-    draftRevision: string,
-    format: AssemblyExportSubmitFormat,
-    signal?: AbortSignal,
-  ): Promise<JobResponse> {
-    if (!isRevision(draftRevision) || !isExportFormat(format)) {
-      throw new Error('Invalid assembly export request')
-    }
-    return apiClient.request('/api/question-assembly/export', {
-      method: 'POST',
-      body: { draft_revision: draftRevision, format },
-      decode: decodeJobResponse,
-      signal,
-    })
-  },
-
-  retryExport(jobId: number, signal?: AbortSignal): Promise<JobResponse> {
-    if (!isPositiveInteger(jobId)) throw new Error('Invalid assembly export job id')
-    return apiClient.request(`/api/question-assembly/exports/${jobId}/retry`, {
-      method: 'POST',
-      decode: decodeJobResponse,
-      signal,
-    })
   },
 }

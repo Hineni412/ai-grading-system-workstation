@@ -25,7 +25,7 @@ def run_entrance_trends(*, context, data_root: Path, ai_service_factory) -> dict
     if state["status"] != "received":
         gateway = ai_service_factory()
         if str(gateway.model) != state["preview"]["model"] or getattr(gateway, "mock_mode", False):
-            raise TrendInvalid("内容生成模型已变化或不可用，请重新查看范围后确认")
+            raise TrendInvalid("通用模型已变化或不可用，请重新查看范围后确认")
         context.raise_if_cancelled()
         state.update(status="sending", job_id=int(context.job_id), sent_at=now())
         write_json_atomic(path, state)

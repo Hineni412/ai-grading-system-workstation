@@ -1,15 +1,15 @@
 .region-editor {
-  --editor-bg: #e9edf2;
-  --surface: #ffffff;
-  --surface-muted: #f5f7fa;
-  --border: #d7dee8;
-  --text: #172033;
-  --muted: #687386;
-  --primary: #0f6673;
-  --primary-hover: #0b5661;
-  --warning: #d97706;
-  --invalid: #dc2626;
-  --normal: #0f9f6e;
+  --editor-bg: var(--color-bg-app);
+  --surface: var(--color-bg-surface);
+  --surface-muted: var(--color-bg-subtle);
+  --border: var(--color-border-default);
+  --text: var(--color-text-primary);
+  --muted: var(--color-text-muted);
+  --primary: var(--color-accent);
+  --primary-hover: var(--color-accent-hover);
+  --warning: var(--color-warning-mark);
+  --invalid: var(--color-danger);
+  --normal: var(--color-success);
   color: var(--text);
   font-family: Inter, "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
 }
@@ -106,13 +106,13 @@ output {
 
 .tool-button.is-active,
 .page-button.is-active {
-  color: #ffffff;
+  color: var(--color-bg-surface);
   background: var(--primary);
   border-color: var(--primary);
 }
 
 .tool-button.primary {
-  color: #ffffff;
+  color: var(--color-bg-surface);
   background: var(--primary);
   border-color: var(--primary);
 }
@@ -123,7 +123,7 @@ output {
 }
 
 .tool-button.primary-soft {
-  color: #0b5661;
+  color: var(--color-accent-hover);
   background: #e8f5f6;
   border-color: #9ecbd0;
 }
@@ -179,7 +179,7 @@ output {
   max-width: none;
   overflow: visible;
   cursor: default;
-  background: #ffffff;
+  background: var(--color-bg-surface);
   box-shadow: 0 8px 28px rgb(15 23 42 / 16%);
   touch-action: none;
   user-select: none;
@@ -203,19 +203,19 @@ output {
 }
 
 .region-box {
-  fill: rgb(15 159 110 / 8%);
+  fill: color-mix(in srgb, var(--normal) 8%, transparent);
   stroke: var(--normal);
   stroke-width: 2;
 }
 
 .region.warning .region-box {
-  fill: rgb(217 119 6 / 12%);
+  fill: color-mix(in srgb, var(--warning) 16%, transparent);
   stroke: var(--warning);
   stroke-dasharray: 8 5;
 }
 
 .region.invalid .region-box {
-  fill: rgb(220 38 38 / 11%);
+  fill: color-mix(in srgb, var(--invalid) 11%, transparent);
   stroke: var(--invalid);
   stroke-dasharray: 6 4;
 }
@@ -233,14 +233,14 @@ output {
 }
 
 .region-label {
-  fill: #ffffff;
+  fill: var(--color-bg-surface);
   font-weight: 700;
   pointer-events: none;
   dominant-baseline: middle;
 }
 
 .resize-handle {
-  fill: #ffffff;
+  fill: var(--color-bg-surface);
   stroke: var(--primary);
   stroke-width: 2;
   vector-effect: non-scaling-stroke;
@@ -337,11 +337,11 @@ output {
 }
 
 .region-row.invalid {
-  border-color: #f2aaaa;
+  border-color: color-mix(in srgb, var(--invalid) 40%, white);
 }
 
 .region-row.warning {
-  border-color: #f0c57f;
+  border-color: var(--color-warning-line);
 }
 
 .region-row-top,
@@ -380,7 +380,7 @@ output {
 }
 
 .region-row.warning .region-issues {
-  color: var(--warning);
+  color: var(--color-warning);
 }
 
 .mapping-select {

@@ -39,7 +39,7 @@ def session_grading_config_fingerprint(
         int(session_id),
         data_root=Path(data_root),
     )
-    profile = {} if external_agent else resolve_profile_for_task(get_api_profile_store(), "grading")
+    profile = {} if external_agent else resolve_profile_for_task(get_api_profile_store(), "general")
     model = grading_model or profile.get("grading_model") or os.getenv("LLM_GRADING_MODEL") or "gpt-4o"
     return grading_config_fingerprint(
         rubric=rubric,

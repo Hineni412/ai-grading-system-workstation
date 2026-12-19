@@ -74,7 +74,7 @@ const backDestination = computed(() => route.query.from === 'assembly' ? '班级
 const backTarget = computed(() => {
   const path = route.query.returnTo
   if (typeof path === 'string' && /^\/(?!\/)/.test(path) && !/[\\\r\n]/.test(path)) return path
-  if (route.query.from === 'assembly') return '/question-assembly'
+  if (route.query.from === 'assembly') return '/question-assembly?mode=assistant'
   if (route.query.from === 'chapter-exam') return '/question-bank?tab=exam'
   return { name: 'knowledge-overview', query: { view: 'students' } }
 })
@@ -320,7 +320,7 @@ onBeforeUnmount(() => {
           <section v-for="session in questionSessions" :key="session.sessionId" class="student-evidence__exam">
             <h3>{{ session.sessionName }}</h3>
             <button v-for="question in session.questions" :key="question.questionId" type="button"
-              class="student-evidence__row" :aria-pressed="selectedQuestion.key === `${session.sessionId}:${question.questionId}`"
+              class="student-evidence__row app-choice-mark" :aria-pressed="selectedQuestion.key === `${session.sessionId}:${question.questionId}`"
               :tabindex="selectedQuestion.key === `${session.sessionId}:${question.questionId}` ? 0 : -1"
               @click="selectQuestion(`${session.sessionId}:${question.questionId}`)">
               <strong>第 {{ question.questionId }} 题</strong>
@@ -338,7 +338,7 @@ onBeforeUnmount(() => {
         <div ref="roster" v-content-change="selectedQuestion.key" class="student-evidence__scroll" @keydown="moveInList($event, '.student-evidence__row')">
           <button v-for="row in selectedQuestion.rows" :key="row.key" type="button"
             :tabindex="selectedRow.key === row.key ? 0 : -1"
-            class="student-evidence__row" :aria-pressed="selectedRow.key === row.key" @click="selectedRowKey = row.key">
+            class="student-evidence__row app-choice-mark" :aria-pressed="selectedRow.key === row.key" @click="selectedRowKey = row.key">
             <span class="student-evidence__person">
               <strong>{{ row.studentName }}</strong>
               <small v-if="row.studentCode" class="student-evidence__meta">{{ row.studentCode }}</small>
@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 .student-evidence__row:hover { background: var(--color-bg-subtle); }
-.student-evidence__row[aria-pressed="true"] { background: var(--color-bg-selected); box-shadow: inset 3px 0 var(--color-accent); }
+.student-evidence__row[aria-pressed="true"] { background: var(--color-bg-selected); color: var(--color-accent-hover); }
 .student-evidence__row:focus-visible, .student-evidence__detail:focus-visible { outline-offset: -2px; }
 .student-evidence__person { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .student-evidence__meta { color: var(--color-text-secondary); font-size: var(--font-size-caption); }

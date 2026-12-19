@@ -122,7 +122,7 @@ function dateOf(p: TrainingPaperSummary) {
       <template v-for="g in groups" :key="g.key">
         <section v-if="g.key !== 'older' && g.items.length" class="tpl__group">
           <h3 class="tpl__groupTitle">{{ g.title }}（{{ g.items.length }}）</h3>
-          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item"
+          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item app-choice-mark"
             :class="{ 'is-selected': p.draft_id === selectedId }" :aria-pressed="p.draft_id === selectedId" @click="emit('select', p.draft_id, $event.currentTarget as HTMLButtonElement)">
             <span class="tpl__l1">
               <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
@@ -137,7 +137,7 @@ function dateOf(p: TrainingPaperSummary) {
         </section>
         <details v-else-if="g.key === 'older' && g.items.length" class="tpl__older" :open="g.items.some(p => p.draft_id === selectedId)">
           <summary>{{ g.title }}（{{ g.items.length }}）</summary>
-          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item"
+          <button v-for="p in g.items" :key="p.draft_id" type="button" class="tpl__item app-choice-mark"
             :class="{ 'is-selected': p.draft_id === selectedId }" :aria-pressed="p.draft_id === selectedId" @click="emit('select', p.draft_id, $event.currentTarget as HTMLButtonElement)">
             <span class="tpl__l1">
               <span class="tpl__tag" :class="{ 'tpl__tag--handout': p.kind === 'handout' }">{{ KIND_LABEL[p.kind] }}</span>
@@ -177,7 +177,8 @@ function dateOf(p: TrainingPaperSummary) {
 .tpl__older summary { font-size: var(--font-size-caption); color: var(--color-text-muted); cursor: pointer; padding: 4px; }
 .tpl__item { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: var(--radius-panel); background: transparent; cursor: pointer; margin-bottom: 2px; text-align: start; }
 .tpl__item:hover { background: var(--color-bg-subtle); }
-.tpl__item.is-selected { background: var(--color-accent-subtle); box-shadow: inset 3px 0 0 var(--color-accent); }
+.tpl__item.is-selected { background: var(--color-bg-selected); }
+.tpl__item.is-selected .tpl__who { color: var(--color-accent-hover); }
 .tpl__l1 { display: flex; align-items: center; gap: 8px; }
 .tpl__tag { flex: none; font-size: var(--font-size-caption); padding: 1px 7px; border-radius: 5px; background: var(--color-accent-subtle); color: var(--color-accent); }
 .tpl__tag--handout { background: var(--color-warning-subtle); color: var(--color-warning); }

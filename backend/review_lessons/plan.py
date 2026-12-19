@@ -87,6 +87,44 @@ def extract_plan(deck):
     return plan
 
 
+def teaching_options(item, card, saved=None, *, initial=False):
+    studio = item.get("studio") or {}
+    samples = studio.get("samples", [])
+    available = {s["id"] for s in samples}
+    variants = [v["id"] for v in card.get("variant_candidates", [])]
+    if saved:
+        chosen = [k for k in saved["sampleIds"] if k in available]
+        return {**saved, "sampleIds": chosen,
+                "displayMode": saved["displayMode"] if len(chosen) == 2 else "single",
+                "variantIds": [i for i in saved["variantIds"] if i in variants]}
+    old = item.get("sample_selection") or {}
+    selected = [k for k in [*(old.get("wrong") or [])[:1], old.get("comparison")] if k in available]
+    if not selected:
+        wrong = next((s["id"] for s in samples if s["label"] == "错卷"), None)
+        other = next((s["id"] for s in samples if s["label"] != "错卷"), None)
+        selected = [s for s in (wrong, other) if s] if wrong else []
+    included = studio.get("focus", False) if initial else (
+        card["arranged"] and card["tier"] != "不讲" and any(p["included"] for p in item["parts"]))
+    return {"included": included, "sampleIds": list(dict.fromkeys(selected)),
+                "variantIds": card.get("variant_ids", variants[:1]), "countdown": 60, "displayMode": "single",
+                "plugins": dict.fromkeys(("chart", "diagnosis", "paper", "steps", "clue", "reference", "variants"), True)}
+
+
+def initial_plan(source):
+    plan = default_plan(source)
+    if not source.get("stage"):
+        return plan
+    for cid, card in source["cards"].items():
+        cp = plan["cards"][cid]
+        for item in card["items"]:
+            ip = cp["items"][item["id"]]
+            ip["teaching"] = teaching_options(item, card, initial=True)
+            ip["parts"] = dict.fromkeys(ip["parts"], ip["teaching"]["included"])
+        cp["arranged"] = any(ip["teaching"]["included"] for ip in cp["items"].values())
+        cp["tier"] = "精讲" if cp["arranged"] else "不讲"
+    return plan
+
+
 def default_plan(source):
     return extract_plan(source)
 
@@ -145,6 +183,7 @@ def apply_plan(source, plan):
                                if s["key"] == eplan["sample"]), None)
                     if at:
                         ec["samples"].insert(0, ec["samples"].pop(at))
+            item["teaching"] = teaching_options(item, card, iplan.get("teaching"))
             by_step = {s["id"]: s for s in _item_steps(item)}
             pool = {x["key"]: x for x in item["crop_pool"]}
             for entry in iplan["added"]:
@@ -205,6 +244,10 @@ def validate_plan(source, plan):
         _require(isinstance(items, dict) and set(items) == set(src_items))
         for iid, iplan in items.items():
             _validate_item(src_items[iid], iplan)
+            if settings := iplan.get("teaching"):
+                _require(settings == teaching_options(src_items[iid], card, settings))
+                for key in ("sampleIds", "variantIds"):
+                    _require(len(settings[key]) == len(set(settings[key])))
 
 
 def _matches_order(wanted, expected):
@@ -311,6 +354,8 @@ def carry_over(old_plan, new_source):
             old_i = old_items.get(iid)
             if not isinstance(old_i, dict):
                 continue
+            if old_i.get("teaching"):
+                iplan["teaching"] = teaching_options(src_items[iid], card, old_i["teaching"])
             iplan["samples"] = _sample_selection(src_items[iid], old_i)
             old_parts = old_i.get("parts") or {}
             for pkey in iplan["parts"]:
@@ -398,6 +443,10 @@ def sync_score_plan(plan, old_deck, new_deck):
             item_plan = cplan["items"][current["id"]]
             for part in current["parts"]:
                 item_plan["parts"].setdefault(part["key"], part["included"])
+            if teaching := item_plan.get("teaching"):
+                item_plan["teaching"] = teaching_options(current, card, teaching)
+                if teaching != item_plan["teaching"]:
+                    review_items.append(current["label"])
             saved_samples = item_plan.get("samples")
             item_plan["samples"] = _sample_selection(current, item_plan)
             if (_sync_item_choices(previous, current, item_plan)

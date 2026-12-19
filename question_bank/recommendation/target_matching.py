@@ -348,6 +348,55 @@ def point_task_matches(goal: Mapping[str, Any], candidate: Mapping[str, Any], mo
                 and goal["target"] == actual["target"] and goal["observable"] == actual["observable"])
 
 
+def singleton_type_sources(db_path, resolver, keys):
+    """Return direct textbook topics of the sole live example of each new type."""
+    tracked = {key for key in keys if is_type_key(key) and (node := resolver.node(key))
+               and any(source.startswith('classification:kgr_intake_') for source in node.evidence_source_ids)}
+    if not tracked:
+        return {}
+    index = target_index(resolver)
+    conn = sqlite3.connect(Path(db_path).resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        rows = conn.execute("""
+            WITH singleton AS (
+                SELECT t.tag_value AS type_key, MIN(q.id) AS qid
+                FROM question_tags t JOIN questions q ON q.id=t.question_id
+                WHERE t.tag_type='knowledge_point' AND q.is_deleted=0
+                AND t.tag_value IN (SELECT value FROM json_each(?))
+                GROUP BY t.tag_value HAVING COUNT(DISTINCT q.id)=1
+            )
+            SELECT s.type_key,s.qid,l.stable_key FROM singleton s
+            JOIN question_scope_summary m ON m.question_id=s.qid
+            JOIN effective_evidence_point_knowledge_links l ON l.question_id=s.qid
+                AND l.evidence_version_id=m.evidence_version_id
+            WHERE l.graph_release_id=? AND l.role='direct' AND l.weight>0 AND l.resolution_status='resolved'
+        """, (json.dumps(sorted(tracked)), resolver.release_id))
+        result = {}
+        for key, qid, topic in rows:
+            section = index.get(key, {}).get('section')
+            if (section and index.get(topic, {}).get('kind') == 'topic'
+                    and index[topic]['section'] == section):
+                result.setdefault(key, (qid, section, set()))[2].add(topic)
+        return result
+    finally:
+        conn.close()
+
+
+def singleton_type_match(source, candidate):
+    qid, section, topics = source
+    if candidate['question_id'] == qid:
+        return None
+    for part in candidate.get('target_facets', ()):
+        shared = topics.intersection(part.get('direct_keys', ()))
+        if shared and section in part.get('section_keys', ()):
+            return {'match_level': 3, 'match_label': '同小节同知识点',
+                    'matched_topic_keys': sorted(shared), 'matched_type_keys': [],
+                    'matched_skill_keys': [], 'candidate_part_id': part.get('part_id'),
+                    'singleton_fallback': True}
+    return None
+
+
+
 def match_target(target_key: str, source_parts: Sequence[Mapping[str, Any]],
                  candidate_parts: Sequence[Mapping[str, Any]],
                  index: Mapping[str, Mapping[str, str]], *,

@@ -146,25 +146,34 @@ def _json_bytes(payload: dict[str, Any]) -> bytes:
 
 def config_revision(session: dict[str, Any], *, data_root: Path | None = None) -> str:
     """Published files are replaced on save; metadata identifies their version."""
+    paths = tuple(resolve_stored_file_path(session[key], data_root=data_root) if session.get(key) else None
+                  for key in ("rubric_path", "answer_key_path"))
+    return _file_revision(session, paths)
+
+
+def _file_revision(session: dict[str, Any], paths: tuple[Path | None, ...]) -> str:
     parts = [f"config:{int(session['id'])}"]
-    for field in ("rubric_path", "answer_key_path"):
-        if not session.get(field):
+    for path in paths:
+        if path is None:
             parts.append("missing")
             continue
-        path = resolve_stored_file_path(session[field], data_root=data_root)
         info = path.stat()
         parts.append(f"{path.name}:{info.st_mtime_ns}:{info.st_size}")
     return "|".join(parts)
 
 
-def load_editor_config(db: Any, session_id: int) -> LoadedEditorConfig:
-    session = db.sessions.get_grading_session(int(session_id))
-    if session is None or bool(int(session.get("is_deleted") or 0)):
+def load_editor_config(
+    db: Any, session_id: int, *, session: dict[str, Any] | None = None,
+) -> LoadedEditorConfig:
+    if session is None:
+        session = db.sessions.get_grading_session(int(session_id))
+    if session is None or int(session["id"]) != int(session_id) or bool(int(session.get("is_deleted") or 0)):
         raise KeyError("grading session is unavailable")
     db_path = Path(db.db_path)
     data_root = db_path.parent.parent if db_path.parent.name == "databases" else None
-    rubric = _read_json_object(session.get("rubric_path"), data_root=data_root)
-    answer_key = _read_json_object(session.get("answer_key_path"), data_root=data_root)
+    paths = tuple(resolve_stored_file_path(session.get(key), data_root=data_root)
+                  for key in ("rubric_path", "answer_key_path"))
+    rubric, answer_key = map(_read_config_file, paths)
     from backend.score_import.source_scores import normalize_import_score_state
     normalize_import_score_state(rubric, answer_key)
     payload = {"rubric": rubric, "answer_key": answer_key, "meta": {"warnings": []}}
@@ -172,7 +181,7 @@ def load_editor_config(db: Any, session_id: int) -> LoadedEditorConfig:
     return LoadedEditorConfig(
         session=session,
         payload=payload,
-        revision=config_revision(session, data_root=data_root),
+        revision=_file_revision(session, paths),
         configured=configured,
         knowledge_normalization_pending=False,
     )
@@ -480,7 +489,10 @@ def _require_revision(expected: str, current: LoadedEditorConfig) -> None:
 
 
 def _read_json_object(path_value: object, *, data_root: Path | None = None) -> dict[str, Any]:
-    path = resolve_stored_file_path(path_value, data_root=data_root)
+    return _read_config_file(resolve_stored_file_path(path_value, data_root=data_root))
+
+
+def _read_config_file(path: Path) -> dict[str, Any]:
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         raise ValueError("stored configuration must be a JSON object")

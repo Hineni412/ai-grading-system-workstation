@@ -251,6 +251,11 @@ def _normalize_tags(value: object) -> list[str]:
     return tags
 
 
+def valid_predicted_pattern_name(name: str) -> bool:
+    name = name.strip()
+    return 0 < len(name) <= PREDICTED_PATTERN_NAME_MAX and name.casefold() not in PREDICTED_TRIGGER_KINDS
+
+
 def _normalize_predicted_error_patterns(value: object) -> list[dict[str, str]]:
     if not isinstance(value, (list, tuple)):
         return []
@@ -267,9 +272,7 @@ def _normalize_predicted_error_patterns(value: object) -> list[dict[str, str]]:
             continue
         category = normalize_predicted_category(item.get("category"))
         pattern = _clean_text(item.get("pattern") or item.get("name"))
-        if not category or not pattern:
-            continue
-        if len(pattern) > PREDICTED_PATTERN_NAME_MAX:
+        if not category or not valid_predicted_pattern_name(pattern):
             continue
         trigger_kind = _clean_text(item.get("trigger_kind")).casefold()
         if trigger_kind not in PREDICTED_TRIGGER_KINDS:

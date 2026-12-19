@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 
 
@@ -45,7 +46,27 @@ class LessonSamplePlan(LessonModel):
     comparison: _ID | None = None
 
 
+class LessonPlugins(LessonModel):
+    chart: bool = True
+    diagnosis: bool = True
+    paper: bool = True
+    steps: bool = True
+    clue: bool = True
+    reference: bool = True
+    variants: bool = True
+
+
+class LessonTeaching(LessonModel):
+    included: bool = True
+    plugins: LessonPlugins = Field(default_factory=LessonPlugins)
+    sampleIds: list[_ID] = Field(default_factory=list, max_length=2)
+    variantIds: list[PositiveInt] = Field(default_factory=list, max_length=10)
+    displayMode: Literal["single", "compare"] = "single"
+    countdown: int = Field(default=60, ge=1, le=3600, strict=True)
+
+
 class LessonItemPlan(LessonModel):
+    teaching: LessonTeaching | None = None
     parts: dict[Annotated[str, Field(max_length=200)], bool]
     steps: dict[Annotated[str, Field(max_length=200)], LessonStepPlan]
     errors: dict[Annotated[str, Field(max_length=200)], LessonErrorPlan]
@@ -80,6 +101,15 @@ class LessonRevision(LessonModel):
 
 class LessonSave(LessonRevision):
     plan: LessonPlan
+
+
+class LessonExport(LessonRevision):
+    exportMode: Literal["classroom", "share"] | None = None
+
+
+class LessonPreview(LessonSave):
+    question: _ID | None = None
+    page: Literal["diagnosis", "chart", "paper", "steps"] = "diagnosis"
 
 
 class LessonRefresh(LessonRevision):

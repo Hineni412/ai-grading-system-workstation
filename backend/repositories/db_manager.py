@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -109,6 +110,12 @@ class DBManager:
                 self.backup_dir = self.db_path.parent / "backups"
         except Exception:
             self.backup_dir = self.db_path.parent / "backups"
+
+    def reuse_reads(self) -> AbstractContextManager[None]:
+        if isinstance(self._repository_sessions, InstrumentedSQLiteConnectionFactory):
+            return self._repository_sessions.reuse_reads()
+        # A borrowed snapshot already has a connection and an external owner.
+        return nullcontext()
 
     @property
     def student_repository(self) -> StudentRepositoryGateway:

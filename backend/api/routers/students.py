@@ -3,12 +3,13 @@ from __future__ import annotations
 import pickle
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, Response
 
 from backend.api.app import ApiError, ErrorResponse
 from backend.api.dependencies import (
     get_diagnosis_profile_service,
     get_grading_db,
+    get_reports_dir,
     get_question_bank_db_path,
     get_student_repository,
     get_student_roster_module,
@@ -46,6 +47,7 @@ from backend.students import (
     StudentRosterNotFound,
 )
 from backend.students.exam_evidence import apply_original_availability, student_key_step_pages
+from backend.students.cause_review import ReviewError, read_review, saved_review
 from integration.diagnosis_profile_service import DiagnosisProfileService
 from backend.students.wrong_question_book import build_wrong_question_books
 from backend.jobs.manager import JobManager
@@ -313,6 +315,21 @@ def get_student_key_step_repeats(
         _, detail = next(student_key_step_pages(service, curriculum_volume_id, [student], rows))
     apply_original_availability(detail, service.db.db_path.parent.parent)
     return StudentKeyStepRepeatsResponse.model_validate(detail)
+
+
+@router.get("/students/{student_id}/recurring-causes")
+def get_recurring_causes(
+    student_id: int, response: Response, curriculum_volume_id: str = Query(min_length=1, max_length=100),
+    service: DiagnosisProfileService = Depends(get_diagnosis_profile_service),
+    reports: Path = Depends(get_reports_dir),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        review = read_review(service.db, service.data_root, reports, service.question_bank_db_path,
+                             student_id, curriculum_volume_id)
+        return saved_review(service.data_root, review)
+    except ReviewError as exc:
+        raise ApiError(409, "cause_review_unavailable", str(exc)) from exc
 
 
 @router.get(

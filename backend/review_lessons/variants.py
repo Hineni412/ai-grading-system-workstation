@@ -18,6 +18,7 @@ from .topics import ordered_cards
 
 def _read_bank(path):
     connection = sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)
+    connection.execute("PRAGMA query_only=ON")
     connection.row_factory = sqlite3.Row
     return closing(connection)
 
@@ -81,10 +82,10 @@ def _candidate(row, same_type, same_step, difficulty):
         gap = abs(float(row["difficulty"]) - float(difficulty))
     except (TypeError, ValueError):
         gap = float("inf")
-    return dict(id=row["id"], label=label or f"题库题 {row['id']}",
-                preview=" ".join(solution.IMAGE_MARK.sub("", clean_stem_text(row["question_text"])).split())[:100],
-                match="同主题型、同关键步骤" if same_type and same_step else "同主题型" if same_type else "同关键步骤",
-                _sort=(not (same_type and same_step), not same_type, gap, row["id"]))
+    return {"id": row["id"], "difficulty": row.get("difficulty"), "label": label or f"题库题 {row['id']}",
+                "preview": " ".join(solution.IMAGE_MARK.sub("", clean_stem_text(row["question_text"])).split())[:100],
+                "match": "同主题型、同关键步骤" if same_type and same_step else "同主题型" if same_type else "同关键步骤",
+                "_sort": (not (same_type and same_step), not same_type, gap, row["id"])}
 
 
 def selected_variant_ids(deck, cards=None):
@@ -92,8 +93,9 @@ def selected_variant_ids(deck, cards=None):
                               for qid in card.get("variant_ids", ())))
 
 
-def live_variant_ids(deck, bank_path):
-    ids = selected_variant_ids(deck)
+def live_variant_ids(deck, bank_path, *, ids=None):
+    if ids is None:
+        ids = selected_variant_ids(deck)
     if not ids or not Path(bank_path).is_file():
         return []
     with _read_bank(bank_path) as connection:
@@ -101,8 +103,9 @@ def live_variant_ids(deck, bank_path):
     return [qid for qid in ids if qid in live]
 
 
-def selected_variant_content(deck, bank_path, data_root, *, cards=None):
-    ids = selected_variant_ids(deck, cards)
+def selected_variant_content(deck, bank_path, data_root, *, cards=None, ids=None):
+    if ids is None:
+        ids = selected_variant_ids(deck, cards)
     if not ids or not Path(bank_path).is_file():
         return {}
     with _read_bank(bank_path) as connection:

@@ -1,12 +1,6 @@
 /* 统计图例只描述统计状态。教师确认、人工锁分和缺考标记仍使用独立文字。 */
 @media screen {
   :root {
-    --yz-series-peer: #8193ac;
-    --yz-series-good: #52a88d;
-    --yz-series-partial: #dea354;
-    --yz-series-zero: #d47c71;
-    --yz-series-unknown: #b1b9cb;
-
     & :is(.app-shell .main-workspace, [role=dialog]) :is(.class-analysis__list, .c4-card, .pr-card, .review-lesson__modules, .review-lesson__editor,
       .standing-inspector, .standing-list, .student-evidence__column, .paper-list, .personal-reader) {
       border-color: var(--color-border-default);
@@ -35,25 +29,16 @@
       color: var(--color-text-secondary);
     }
     & :is(.standing-row, .class-analysis__list-row, .cause-drawer__roster-student,
-      .student-evidence__row, .qi-band, .c4-row):hover:not(:disabled, [aria-current=true], [aria-selected=true], .is-active, .is-open, .is-checked) {
+      .student-evidence__row, .qi-band, .c4-row):hover:not(:disabled, [aria-current=true], [aria-selected=true], [aria-pressed=true], .is-active, .is-selected, .is-open, .is-checked) {
       background-color: var(--yz-mist);
     }
     & :is(.standing-row, .class-analysis__list-row, .cause-drawer__roster-student, .student-evidence__row,
       .qi-band, .c4-row, .paper-list button, .rl-card):is(.is-active, .is-selected, .is-open, .is-checked, [aria-current=true], [aria-selected=true], [aria-pressed=true]) {
-      box-shadow: var(--yz-rail);
       background-color: var(--color-bg-selected);
     }
     & .class-analysis__list-row[aria-selected=true] .class-analysis__list-rate { color: var(--color-accent-hover); }
-    & .diagnosis-table tr[aria-current=true] > :first-child { box-shadow: var(--yz-rail); }
-    & .question-inspect {
-      & .full { background-color: var(--yz-series-good); }
-      & .partial { background-color: var(--yz-series-partial); }
-      & .zero { background-color: var(--yz-series-zero); }
-    }
     & .student-mechanisms { --baseline: var(--yz-series-peer); }
     & .standing-sparkline { color: var(--color-accent); }
-    & .standing-row .trend-up { color: var(--color-teacher); }
-    & .standing-row .trend-down { color: var(--color-danger); }
     & .standing-muted { color: var(--color-text-muted); }
     & .standing-select-bar { background-color: var(--color-bg-surface); box-shadow: var(--yz-footer-shadow); }
     & .standing-exam-point[aria-pressed=true] { border-color: var(--color-accent); }

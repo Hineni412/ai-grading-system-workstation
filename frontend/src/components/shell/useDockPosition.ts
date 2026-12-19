@@ -27,6 +27,8 @@ export function useDockPosition(basket: Ref<boolean>, panelOpen: Ref<boolean>) {
   function measure() {
     const host = root.value
     if (!host) return
+    // 隐藏状态下无需强制工作区排版。浮条、面板或通知出现时会收到尺寸变更。
+    if (!panelOpen.value && bar.value?.style.display === 'none' && !cards.value?.childElementCount) return
     width.value = host.clientWidth
     const rect = host.getBoundingClientRect()
     let bottom = rect.bottom

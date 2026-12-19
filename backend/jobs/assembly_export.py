@@ -39,7 +39,7 @@ def run_assembly_export_job(
         raise ValueError("assembly draft revision does not match payload")
     if not draft.order_ids:
         raise ValueError("assembly draft is empty")
-    if draft.practice_rules:
+    if context.payload.get("source") == "ai" and draft.practice_rules:
         from question_bank.recommendation.personalized import (
             PersonalizedRecommendationModule,
         )
@@ -104,6 +104,7 @@ def run_assembly_export_job(
                     grouped_by_type=draft.layout_mode == "grouped_by_type",
                     header_text=draft.header_text or None,
                     sections=sections if draft.layout_mode == "sections" else None,
+                    **({"print_layout": draft.print_layout} if export_format != "markdown" and draft.print_layout else {}),
                     **({"check_cancelled": context.raise_if_cancelled} if export_format == "pdf" else {}),
                 )
             )

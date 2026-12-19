@@ -47,10 +47,7 @@ const { active, pinned, hover, select, reset } = useStepFocus()
   border-radius: var(--radius-control);
 }
 button.grading-note { cursor: pointer; }
-button.grading-note:hover, .grading-note.is-active {
-  background: color-mix(in srgb, var(--mark-ink) 7%, transparent);
-  box-shadow: inset 3px 0 0 var(--mark-ink);
-}
+.grading-note.is-active { background: var(--color-bg-selected); }
 .grading-note strong { display: inline-flex; gap: .35em; }
 .grading-note small { margin-left: .4em; color: var(--muted-foreground); white-space: nowrap; }
 </style>

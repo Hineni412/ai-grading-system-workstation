@@ -377,6 +377,19 @@ def _legacy_rich_content_path(question_id: int, root: str | Path | None = None) 
     return rich_content_root(root) / f"question_{int(question_id)}.json"
 
 
+def stem_display_key(text: str, blocks: list) -> str:
+    return hashlib.sha256(json.dumps([text, blocks], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def analysis_stem(rich: dict, text: str) -> tuple[str, list]:
+    """Keep the original analysis input only while the verified display is intact."""
+    blocks = rich.get("question_blocks", [])
+    source = rich.get("reextract_source")
+    if isinstance(source, dict) and source.get("display_key") == stem_display_key(text, blocks):
+        return source["text"], source["blocks"]
+    return text, blocks
+
+
 def save_question_rich_content(
     question_id: int,
     *,
@@ -384,6 +397,7 @@ def save_question_rich_content(
     answer_blocks: list[dict[str, object]] | None = None,
     source_points: float | None = None,
     source_question_text: str | None = None,
+    reextract_source: dict | None = None,
     root: str | Path | None = None,
 ) -> Path | None:
     if not question_blocks and not answer_blocks and source_points is None and not source_question_text:
@@ -401,6 +415,8 @@ def save_question_rich_content(
         payload["source_points"] = source_points
     if source_question_text is not None:
         payload["source_question_text"] = source_question_text
+    if reextract_source:
+        payload["reextract_source"] = reextract_source
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     compressed = gzip.compress(text.encode("utf-8"), compresslevel=6, mtime=0)
     write_bytes_atomic(output_path, compressed)

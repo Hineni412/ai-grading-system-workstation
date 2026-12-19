@@ -133,9 +133,9 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
     after = repair_preview(service, 'all',
                            [item['id'] for item in candidates]) if candidates else {'items': []}
     # B uses only usable A results and keeps all saved point content.
-    link_ids = missing_link_question_ids(after['items'],
+    link_ids = missing_link_question_ids(after.get('enrichment', []),
         failed_ids={int(qid) for qid in analysis_failures})
-    result['skill_count'] = len(link_ids)
+    result['skill_count'] = 0
     link_failures: dict[int, str] = {}
     if link_ids:
         if may_dispatch():
@@ -144,10 +144,10 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
                     question_bank_db_path=question_bank_db_path, data_root=data_root,
                     link_runner=link_runner, link_gateway_factory=link_gateway_factory,
                     taxonomy_governance=taxonomy_governance,
-                    items=after['items'], link_ids=link_ids,
+                    items=after['enrichment'], link_ids=link_ids,
                     authorization={'request_limit': int((payload.get('request_plan') or {}).get(
                             'link_requests', link_request_bound(
-                                item for item in after['items'] if item['id'] in link_ids))),
+                                item for item in after['enrichment'] if item['id'] in link_ids))),
                         **({'confirmed': True, 'completion_version': 1,
                             'classification_request_limit': int(payload['request_plan']['classification_requests'])}
                            if 'classification_requests' in (payload.get('request_plan') or {}) else {})})
@@ -167,6 +167,15 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
             or completion_result.get('stop_category') or '')
         result['link_not_sent'] = sorted(set((link_result or {}).get('not_sent') or [])
             | set(completion_result.get('not_sent') or []))
+        result['classification_pending_question_ids'] = sorted(set(result['link_not_sent'])
+            | set((link_result or {}).get('classification_pending_question_ids') or []))
+        for question_id in completion_result.get('invalid_question_ids') or ():
+            link_failures[question_id] = '分类返回未通过核对，原记录已保留'
+        for question_id in completion_result.get('save_failed_question_ids') or ():
+            link_failures[question_id] = '分类返回尚未保存，可免费恢复已有结果'
+        for stage in (link_result or {}, completion_result):
+            for question_id in stage.get('uncertain_question_ids') or ():
+                link_failures[question_id] = '分类请求结果未知，重发可能重复计费'
         for question_id in result['link_not_sent']:
             link_failures.setdefault(int(question_id),
                 '本次尚未发送补关联或六册补打请求')
@@ -195,12 +204,16 @@ def _run_question_bank_repair_job(*, context: JobContext, question_bank_db_path:
         if isinstance(note, dict) and str(note.get('message') or '').strip()
     ]
     completion = final['completion_summary']
+    pending = result.get('classification_pending_question_ids', [])
+    result['notes'].extend({'id': qid, 'question_number': question_numbers.get(qid, str(qid)),
+        'message': link_failures.get(qid) or '分类请求仍需核对，可先在本机恢复已有结果'}
+        for qid in pending)
     result['completion_summary'] = completion
     result['completed_count'] = completion['complete_count']
     result['awaiting_classification_count'] = completion['awaiting_classification_count']
     # A requested question that disappeared while the job ran is still unresolved.
     result['needs_attention_count'] = len(ids) - result['completed_count'] - result['awaiting_classification_count']
-    result['outcome'] = 'partial' if result['needs_attention_count'] else 'complete'
+    result['outcome'] = 'partial' if result['needs_attention_count'] or pending else 'complete'
     result['stop_category'] = result.get('link_stop_category') or stop_category
     result['not_sent_question_ids'] = sorted(analysis_not_sent)
     detail = f"补齐 {result['completed_count']}/{len(ids)} 题"

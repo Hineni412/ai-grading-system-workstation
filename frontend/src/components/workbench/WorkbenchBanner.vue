@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ArrowRight, ChevronDown, ChevronRight, Pause, Play } from '@lucide/vue'
 import type { ReviewQuestionSummary } from '../../api/review'
 import type { SessionSummary } from '../../api/sessions'
@@ -8,17 +8,17 @@ import { formatScore } from '../../lib/format'
 import AppButton from '../design-system/AppButton.vue'
 import type { StepProgressStep } from '../design-system/StepProgress.vue'
 import { examHasResults, type TodoRow } from './workbench-home'
-import { questionLabel, type ExamReport, type Cause } from './workbench-report'
+import { questionLabel, type BannerPosition, type ExamReport, type Cause } from './workbench-report'
 import { useBannerRotation } from './useBannerRotation'
-const WorkbenchChartDialog = defineAsyncComponent(() => import('./WorkbenchChartDialog.vue'))
 import { studentIds } from '../results-center/finding-groups'
 
 const props = defineProps<{
   session: SessionSummary; overview: WorkbenchOverview | null; action?: TodoRow; step?: StepProgressStep; busy: boolean
   finished: boolean; pending: ReviewQuestionSummary[]; report?: ExamReport; picks: Cause[]
   blocked: boolean; issue: string; candidate?: Cause; smallGroup?: Cause
+  restore?: BannerPosition
 }>()
-defineEmits<{ choose: []; open: [path: string]; select: [step: string]; lesson: []; retry: [] }>()
+const emit = defineEmits<{ choose: []; open: [path: string]; select: [step: string]; lesson: []; retry: []; prepareResults: [] }>()
 const progress = computed(() => props.overview?.progress)
 const review = computed(() => props.overview?.review)
 const imported = computed(() => props.session.kind === 'zhixue_import')
@@ -33,13 +33,20 @@ const pages = computed(() => {
     ...(!imported.value ? ['讲评重点'] : [])]
   return reviewing.value && props.pending.length ? ['复核进度', '按题复核'] : ['复核进度']
 })
-const chart = ref<{ band?: number; question?: number } | null>(null)
 const { root, paused, hover, focusChanged, select, index, rotating, duration } = useBannerRotation(pages,
-  computed(() => props.blocked || !!chart.value))
+  computed(() => props.blocked), props.restore?.slide)
 const slide = computed(() => pages.value[index.value])
-const focus = ref(0)
-watch(() => props.report, () => { focus.value = 0; chart.value = null })
-const question = computed(() => props.report?.questions[focus.value] ?? props.report?.questions[0])
+const focus = ref(props.restore?.question)
+const focusedIndex = computed(() => Math.max(0, props.report?.questions.findIndex(q => q.questionId === focus.value) ?? 0))
+const question = computed(() => props.report?.questions[focusedIndex.value])
+if (props.restore) paused.value = props.restore.paused
+defineExpose({ position: (): BannerPosition => ({
+  slide: slide.value, paused: paused.value, question: question.value?.questionId,
+}) })
+function openQuestion(q: ExamReport['questions'][number]) {
+  const tab = q.combinedGroup ? 'details' : 'analysis'
+  emit('open', `/results?session=${props.session.id}&tab=${tab}&question=${encodeURIComponent(q.questionId)}`)
+}
 const largest = computed(() => Math.max(1, ...(props.report?.bands ?? []).map(b => b.count)))
 const involved = computed(() => studentIds(props.picks.flatMap(c => c.rows)).length)
 const group = computed(() => props.candidate ?? props.smallGroup)
@@ -49,7 +56,7 @@ function showRateLabel(index: number, label: string) {
   if (label.length > 3) return false
   const tick = index % axisStep.value === 0
   if (!question.value || questionLabel(question.value.questionId).length > 3) return tick
-  return index === focus.value || (tick && Math.abs(index - focus.value) > Math.floor(axisStep.value / 2))
+  return index === focusedIndex.value || (tick && Math.abs(index - focusedIndex.value) > Math.floor(axisStep.value / 2))
 }
 const secondary = computed(() => props.report ? imported.value ? '逐题分析' : '课堂讲评' : !props.finished && canView.value ? '查看成绩' : '')
 const primary = computed(() => props.finished ? '查看成绩' : props.action?.action ?? (props.busy ? '查看进度' : '进入' + (props.step?.label ?? '批改')))
@@ -71,8 +78,8 @@ function onBlur() { void nextTick(focusChanged) }
     <header>
       <div class="exam">
         <span class="state">{{ status }}</span>
-        <button type="button" class="picker" :title="session.name" @click="$emit('choose')">
-          <span class="workbench-exam-name">{{ session.name }}</span><ChevronDown :size="16" />
+        <button id="workbench-picker" type="button" class="picker" :title="session.name" @click="$emit('choose')">
+          <span class="workbench-exam-name" elementtiming="workbench-exam">{{ session.name }}</span><ChevronDown :size="16" />
         </button>
       </div>
       <div v-if="pages.length > 1" class="player" role="group" aria-label="切换轮播内容">
@@ -94,12 +101,13 @@ function onBlur() { void nextTick(focusChanged) }
         <img class="accent-art" src="../../assets/workbench-scores.svg?inline" alt="" />
         <div class="graphic histogram">
           <div class="plot">
-            <button v-for="(b, i) in report.bands" :key="b.id" type="button" :data-band="b.id"
-              :title="b.label + ' ' + b.range + ' · ' + b.count + ' 人'" @click="chart = { band: i }">
+            <button v-for="b in report.bands" :id="'workbench-band-' + b.id" :key="b.id" type="button" :data-band="b.id"
+              :title="b.label + ' ' + b.range + ' · ' + b.count + ' 人，查看成绩明细'"
+              @click="$emit('open', `/results?session=${session.id}&tab=details&band=${b.id}`)">
               <b>{{ b.count }}</b><i :style="{ height: b.count / largest * 66 + '%' }" /><span>{{ b.label }}</span>
             </button>
           </div>
-          <span>各分数段人数 · 共 {{ report.summary.completeCount }} 人</span>
+          <span>共 {{ report.summary.completeCount }} 人 · 点分数段看名单 ›</span>
         </div>
       </template>
       <template v-else-if="report && question && slide === '题目得分率'">
@@ -110,15 +118,16 @@ function onBlur() { void nextTick(focusChanged) }
         <img class="accent-art" src="../../assets/workbench-target.svg" alt="" />
         <div class="graphic rates">
           <div class="plot">
-            <button v-for="(q, i) in report.questions" :key="q.questionId" type="button"
+            <button v-for="(q, i) in report.questions" :id="'workbench-rate-' + q.questionId" :key="q.questionId" type="button"
               :class="{ low: (q.rate ?? 0) < .6, selected: question === q }"
               :aria-label="'第 ' + questionLabel(q.questionId) + ' 题，得分率 ' + pct(q.rate)"
-              @mouseenter="focus = i" @focus="focus = i" @click="focus = i; chart = { question: i }">
+              :title="q.combinedGroup ? '查看合并给分明细' : '查看本题分析'"
+              @mouseenter="focus = q.questionId" @focus="focus = q.questionId" @click="focus = q.questionId; openQuestion(q)">
               <i :style="{ height: Math.min(100, (q.rate ?? 0) * 100) + '%' }" />
               <span v-if="showRateLabel(i, questionLabel(q.questionId))" aria-hidden="true">{{ questionLabel(q.questionId) }}</span>
             </button>
           </div>
-          <span>共 {{ report.questions.length }} 题 · 虚线为 60% 得分率
+          <span>{{ report.questions.length }} 题 · 虚线 60% · {{ question.combinedGroup ? '点柱看明细' : '点柱看分析' }} ›
             <b class="rate-value">{{ pct(question.rate) }}</b>
           </span>
         </div>
@@ -150,7 +159,7 @@ function onBlur() { void nextTick(focusChanged) }
         </div>
         <img class="accent-art" src="../../assets/workbench-review.svg" alt="" />
         <div class="graphic queue">
-          <button v-for="q in queue" :key="q.question_id" type="button"
+          <button v-for="q in queue" :id="'workbench-pending-' + q.question_id" :key="q.question_id" type="button"
             @click="$emit('open', '/grading?scope=ai_review&question=' + encodeURIComponent(q.question_id))">
             第 {{ questionLabel(q.question_id) }} 题<i><i :style="{ width: q.needs_review_count / queue[0]!.needs_review_count * 100 + '%' }" /></i>
             <b>{{ q.needs_review_count }} 项</b>
@@ -181,14 +190,15 @@ function onBlur() { void nextTick(focusChanged) }
     </div>
     <footer v-if="overview">
       <AppButton :id="finished ? 'workbench-results' : 'workbench-open-' + (action?.id ?? 'step')" variant="primary"
+        @pointerenter="finished && $emit('prepareResults')" @focus="finished && $emit('prepareResults')"
         @click="finished ? $emit('open', '/results') : action ? $emit('open', action.path) : $emit('select', step?.id ?? 'grade')">
         {{ primary }}<ArrowRight :size="17" />
       </AppButton>
-      <AppButton v-if="secondary" variant="ghost" @click="report && !imported ? $emit('lesson') : $emit('open', report ? '/results?tab=analysis' : '/results')">
+      <AppButton v-if="secondary" id="workbench-secondary-action" variant="ghost" @pointerenter="!report && $emit('prepareResults')" @focus="!report && $emit('prepareResults')"
+        @click="report && !imported ? $emit('lesson') : $emit('open', report ? '/results?tab=analysis' : '/results')">
         {{ secondary }}<ChevronRight :size="16" />
       </AppButton>
     </footer>
-    <WorkbenchChartDialog v-if="report && chart" v-model="chart" :name="session.name" :report="report" @open="$emit('open', $event)" />
   </section>
 </template>
 <style scoped src="./workbench-banner.css"></style>

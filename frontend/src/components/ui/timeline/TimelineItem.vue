@@ -75,8 +75,8 @@ withDefaults(defineProps<{
 }
 
 .timeline-item[data-tone='warning'] .timeline-item__node {
-  border-color: var(--color-warning);
-  background: var(--color-warning);
+  border-color: var(--color-warning-mark);
+  background: var(--color-warning-mark);
 }
 
 .timeline-item[data-tone='danger'] .timeline-item__node {

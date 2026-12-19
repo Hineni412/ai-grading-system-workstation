@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { vContentChange } from '../lib/utils'
-import { Tabs, TabPanel, Checkbox as TCheckbox } from 'tdesign-vue-next'
-import { ChartColumnIncreasing, Files, GraduationCap, ListTodo, Tags, Sparkles, Upload } from '@lucide/vue'
+import { Checkbox as TCheckbox } from 'tdesign-vue-next'
+import { ListChecks, Upload } from '@lucide/vue'
+import BankViewTabs from '../components/question-bank/BankViewTabs.vue'
 import AppDialog from '../components/design-system/AppDialog.vue'
 import FeedbackBanner from '../components/design-system/FeedbackBanner.vue'
 import AppButton from '../components/design-system/AppButton.vue'
@@ -33,15 +34,13 @@ import PaperLibrary from '../components/question-bank/PaperLibrary.vue'
 import { useJobStore } from '../stores/jobs'
 import { useMasteryOverviewStore } from '../stores/mastery-overview'
 import { useQuestionBankStore } from '../stores/question-bank'
-import { useTaxonomyReviewStore } from '../stores/taxonomy-review'
 import '../styles/question-bank.css'
 
 const QuestionImportJobs = defineAsyncComponent(
   () => import('../components/question-bank/QuestionImportJobs.vue'),
 )
-const TaxonomyCandidateReview = defineAsyncComponent(
-  () => import('../components/question-bank/TaxonomyCandidateReview.vue'),
-)
+const PaperProofDialog = defineAsyncComponent(() => import('../components/question-bank/PaperProofDialog.vue'))
+const PaperReextractDialog = defineAsyncComponent(() => import('../components/question-bank/PaperReextractDialog.vue'))
 const CriteriaReviewPanel = defineAsyncComponent(
   () => import('../components/question-bank/CriteriaReviewPanel.vue'),
 )
@@ -73,13 +72,6 @@ function queryTab(query: typeof route.query): BankTab | null {
   if (query.paper !== undefined) return 'paper'
   return null
 }
-const VIEW_TABS = [
-  { key: 'exam', label: '章节考情', icon: ChartColumnIncreasing },
-  { key: 'entrance', label: '中考考情', icon: GraduationCap },
-  { key: 'tag', label: '按标签', icon: Tags },
-  { key: 'paper', label: '按试卷', icon: Files },
-  { key: 'todo', label: '处理结果', icon: ListTodo },
-] as const
 const tab = computed<BankTab>(() => queryTab(route.query) ?? storedTab())
 const libraryMounted = ref(false)
 watch(() => route.query, query => {
@@ -104,13 +96,13 @@ function openRepair(kind: QuestionRepairKind = 'all') { repairKind.value = kind;
 const repairPreview = ref<QuestionRepairPreview | null>(null)
 const summaryLoading = ref(false)
 let summaryController: AbortController | null = null
-const manualTodoCount = computed(() => ['criteria', 'source', 'no_link'].reduce((sum, kind) =>
-  sum + (repairPreview.value?.todo_counts?.[kind as 'criteria' | 'source' | 'no_link'] ?? 0), 0))
+const manualTodoCount = computed(() => ['criteria', 'source'].reduce((sum, kind) =>
+  sum + (repairPreview.value?.todo_counts?.[kind as 'criteria' | 'source'] ?? 0), 0))
 const todoCount = computed(() => repairPreview.value?.completion_summary?.needs_attention_count ?? null)
-const todoReviewCount = computed(() => repairPreview.value?.classification_review_count ?? 0)
 const todoHint = computed(() => {
   if (todoCount.value === null) return summaryLoading.value ? '正在读取全部试卷的处理结果' : '处理结果暂未读到，点击查看'
-  return `全部试卷：需处理 ${todoCount.value} 题，可补齐资料 ${repairPreview.value?.todo_counts?.ai ?? 0} 题，需人工核对 ${manualTodoCount.value} 题；另有 ${todoReviewCount.value} 组分类建议可确认`
+  const ai = repairPreview.value?.todo_counts?.ai
+  return [ai && `可补齐资料 ${ai} 题`, manualTodoCount.value && `人工核对 ${manualTodoCount.value} 题`].filter(Boolean).join('，')
 })
 async function prefetchRepairPreview() {
   summaryController?.abort()
@@ -213,10 +205,6 @@ function setTab(next: BankTab) {
     ? lastPaper.question : undefined
   void router.push({ query: { tab: next, paper, question } })
 }
-function openSkill(key: string) {
-  const type = index.value?.types?.some(type => type.value === key) || (!key.startsWith('sk_') && /_t\d+$/.test(key))
-  void router.push({ query: { tab: 'tag', ...(type ? { type: key } : { skill: key }) } })
-}
 watch(() => route.query.question, value => {
   const id = Number(value)
   if (Number.isSafeInteger(id) && id > 0 && bank.selectedQuestionId !== id) void bank.selectQuestion(id)
@@ -239,12 +227,26 @@ watch([() => bank.selectedQuestionId, () => bank.listState, tab], async ([id, st
 })
 
 const jobStore = useJobStore()
-const taxonomyReview = useTaxonomyReviewStore()
 const activePaper = computed(() => bank.papers.find(paper => paper.id === Number(route.query.paper)) ?? null)
 const showImport = ref(false)
+const proofId = ref(0)
+const reextractId = ref(0)
+const proofFromBatch = ref(false)
+function openProof(id: number) {
+  proofFromBatch.value = showImport.value
+  showImport.value = false
+  proofId.value = id
+}
+function closeProof(back: boolean) {
+  proofId.value = 0
+  showImport.value = back && proofFromBatch.value
+  afterRepairRefresh()
+}
+watch(() => Object.values(jobStore.jobs).filter(job =>
+  job.job_type === 'question_import' && job.status === 'succeeded' && job.result.imported_papers).length,
+  (count, previous) => { if (count > previous) afterRepairRefresh() })
 const importJobs = ref<InstanceType<typeof QuestionImportJobs> | null>(null)
 const basketOpen = assemblyBasketOpen
-const showTaxonomyReview = ref(false)
 const showCriteriaReview = ref(false)
 const reviewReturnFocus = ref<HTMLElement | null>(null)
 function captureReviewFocus() {
@@ -256,7 +258,6 @@ onMounted(() => {
   // The library only needs the pending count. The full controlled catalog is
   // loaded on demand when the teacher opens the review workspace.
   // 任务恢复与试卷列表并行发起，不再固定等待，卡片状态能尽早显示。
-  void taxonomyReview.loadSummary()
   prefetchRepairPreview()
   void scope.initialize()
   void jobStore.initialize()
@@ -355,19 +356,9 @@ const paperEntries = computed(() => bank.questions.map(question => {
   const mark = state === '完整' ? '✓' : state === '判定点待审核' ? '!' : missingTag ? '◇' : state === '状态待核对' ? '?' : '…'
   return { question, state, label, mark, missingTag }
 }))
-const todoPanel = ref<InstanceType<typeof QuestionBankTodo> | null>(null)
-async function openTaxonomyReview() {
-  showImport.value = false
-  // 新词观察只作为分类储备输入，沿用处理结果中的统一审核入口。
-  if (tab.value !== 'todo') await router.push({ query: { tab: 'todo' } })
-  await nextTick()
-  todoPanel.value?.showReserve()
-}
-
 function openCriteriaReview(): void {
   captureReviewFocus()
   showImport.value = false
-  showTaxonomyReview.value = false
   showCriteriaReview.value = true
 }
 
@@ -416,21 +407,11 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
         <template v-else-if="scope.selectedVolumeId">{{ indexError ? '题量暂时无法读取' : '正在读取题量…' }}</template>
       </template>
       <template #navigation>
-        <Tabs :value="tab" class="qb-view-tabs" aria-label="题库视图" @change="setTab($event as BankTab)">
-          <TabPanel v-for="item in VIEW_TABS" :key="item.key" :value="item.key">
-            <template #label>
-              <button type="button" class="qb-view-tab" :aria-current="tab === item.key ? 'page' : undefined" :title="item.key === 'todo' ? todoHint : undefined" @click.stop="setTab(item.key)">
-                <component :is="item.icon" :size="15" :stroke-width="2" aria-hidden="true" />
-                <span>{{ item.label }}</span>
-                <span v-if="item.key === 'todo'" class="qb-todo-tab-count" :class="{ 'is-empty': todoCount === 0 && todoReviewCount === 0, 'has-review': todoCount === 0 && todoReviewCount > 0 }" :aria-label="todoHint">{{ todoCount === 0 && todoReviewCount ? '待确认' : todoCount === null ? '—' : todoCount > 99 ? '99+' : todoCount }}</span>
-              </button>
-            </template>
-          </TabPanel>
-        </Tabs>
+        <BankViewTabs :tab="tab" :todo-count="todoCount" :todo-hint="todoHint" @select="setTab" />
       </template>
       <template #actions>
         <QuestionRestoreNotice v-if="(tab !== 'tag' || !index || !scope.selectedVolumeId) && (tab !== 'paper' || !activePaper)" />
-        <AppButton variant="secondary" @click="openRepair('all')"><template #leading><Sparkles :size="14" :stroke-width="2" aria-hidden="true" /></template>AI 整理</AppButton>
+        <AppButton variant="secondary" @click="openRepair('all')"><template #leading><ListChecks :size="14" :stroke-width="1.5" aria-hidden="true" /></template>AI 整理</AppButton>
         <div id="qb-library-actions">
           <AppButton variant="primary" @click="showImport = true">
             <template #leading><Upload :size="15" :stroke-width="2" aria-hidden="true" /></template>上传试卷
@@ -445,7 +426,7 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     <div v-content-change="tab" class="qb-workspace">
     <QuestionTagBrowser v-if="tab === 'tag'" :key="scope.selectedVolumeId ?? ''" ref="tagBrowser" :position="tagPosition" :index="index" :loading="indexLoading" :error="indexError" @retry="loadIndex" @upload="showImport = true" />
     <div v-if="libraryMounted" v-show="tab === 'paper'" class="qb-paper-layout">
-      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" hide-header :pending-taxonomy-count="taxonomyReview.pendingCount" :pending-taxonomy-state="taxonomyReview.loadState" @open="openPaper" @import="showImport = true" @review-taxonomy="openTaxonomyReview" @review-criteria="openCriteriaReview" /></aside>
+      <aside class="qb-paper-sidebar qb-browse-pane"><PaperLibrary :defer-analysis="tab === 'todo'" :active-paper-id="activePaper?.id" hide-header @open="openPaper" @proof="openProof" @import="showImport = true" @review-criteria="openCriteriaReview" /></aside>
       <main v-if="tab === 'paper'" ref="paperPane" class="qb-paper-detail qb-browse-pane">
         <template v-if="activePaper">
           <header class="qb-paper-heading">
@@ -467,7 +448,11 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
                 <span v-else class="qb-number-legend" aria-label="题号状态说明"><span>✓ 完整</span><span>! 待审</span><span>◇ 缺标签</span><span>… 未完成</span></span>
               </p>
             </div>
-            <QuestionBasketButton label="整卷加入试卷篮" :disabled="bank.listState !== 'ready' || assembly.loadState === 'loading' || assembly.loadState === 'error'" variant="secondary" @click="addPaper" />
+            <div class="flex items-center gap-2">
+              <AppButton variant="ghost" @click="reextractId = activePaper.id">重新提取原卷</AppButton>
+              <AppButton variant="secondary" @click="openProof(activePaper.id)">原卷对照{{ activePaper.import_issue_count ? `（${activePaper.import_issue_count} 处疑点）` : '' }}</AppButton>
+              <QuestionBasketButton label="整卷加入组卷篮" :disabled="bank.listState !== 'ready' || assembly.loadState === 'loading' || assembly.loadState === 'error'" variant="secondary" @click="addPaper" />
+            </div>
           </header>
           <nav ref="paperNumbers" class="qb-number-nav" aria-label="试卷题号" @keydown="moveChoice($event, 'horizontal', false)">
             <TCheckbox class="qb-paper-select-all" :checked="bank.questions.length > 0 && bank.selectedOnPageCount === bank.questions.length" :indeterminate="bank.selectedOnPageCount > 0 && bank.selectedOnPageCount < bank.questions.length" :disabled="bank.listState !== 'ready' || bank.questions.length === 0" @change="checked => bank.selectCurrentPage(checked)">全选题目</TCheckbox>
@@ -486,12 +471,12 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
         <StatePanel v-else-if="!bank.papers.length" kind="empty" title="还没有入库试卷">
           <template #actions><AppButton @click="showImport = true">上传试卷</AppButton></template>
         </StatePanel>
-        <StatePanel v-else kind="empty" :title="route.query.paper ? '这份试卷已不在目录中' : '在左侧选择一份试卷'" description="打开试卷后，可按题号查看详情，或整卷加入试卷篮。" />
+        <StatePanel v-else kind="empty" :title="route.query.paper ? '这份试卷已不在目录中' : '在左侧选择一份试卷'" description="打开试卷后，可按题号查看详情，或整卷加入组卷篮。" />
       </main>
     </div>
     <ChapterExamProfile v-if="tab === 'exam'" />
     <ExamReferencePanel v-if="tab === 'entrance'" />
-    <QuestionBankTodo v-if="tab === 'todo'" ref="todoPanel" :index="index" :pending-count="taxonomyReview.pendingCount" @summary="showTodoSummary" @question="openCriteriaQuestion" @open-question="openCandidateQuestion" @skill="openSkill" @criteria="openCriteriaReview" @taxonomy="openTaxonomyReview" @repair="openRepair" />
+    <QuestionBankTodo v-if="tab === 'todo'" @summary="showTodoSummary" @open-question="openCandidateQuestion" @repair="openRepair" />
     </div>
     <QuestionBasketDrawer v-model:open="basketOpen" context="bank" />
     </div>
@@ -500,21 +485,16 @@ async function openCandidateQuestion(ref: { questionId: number; paperId: number 
     <AppDialog :open="showImport" title="上传试卷与任务" class="qb-import-dialog" @update:open="(value: boolean) => { showImport = value }">
       <QuestionImportJobs
         ref="importJobs"
-        :pending-taxonomy-count="taxonomyReview.pendingCount"
-        :pending-taxonomy-state="taxonomyReview.loadState"
-        @review-taxonomy="openTaxonomyReview"
+        @proof="openProof"
+        @close="showImport = false"
       />
       <template v-if="importJobs?.hasRunningJobs" #footer>
         <AppButton variant="primary" @click="showImport = false">转到后台</AppButton>
       </template>
     </AppDialog>
 
-    <TaxonomyCandidateReview
-      v-if="showTaxonomyReview"
-      :open="showTaxonomyReview"
-      :return-focus="reviewReturnFocus"
-      @close="showTaxonomyReview = false"
-    />
+    <PaperProofDialog v-if="proofId" :paper-id="proofId" :from-batch="proofFromBatch" @close="closeProof" />
+    <PaperReextractDialog v-if="reextractId" :paper-id="reextractId" @close="reextractId = 0" @saved="afterRepairRefresh" />
     <CriteriaReviewPanel
       v-if="showCriteriaReview"
       :open="showCriteriaReview"

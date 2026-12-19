@@ -172,7 +172,7 @@ function selectLearned() {
                   <p v-else-if="purpose !== 'wrong_book' && sectionStats(section.knowledge_id).points.some(point => point.weak)"
                     class="range-point-hint">点击有明显薄弱学生的题型，可只练该题型并自动勾选薄弱生</p>
                   <template v-for="point in sectionStats(section.knowledge_id).points" :key="point.key">
-                    <button v-if="purpose !== 'wrong_book' && point.weak" type="button" class="range-point-row"
+                    <button v-if="purpose !== 'wrong_book' && point.weak" type="button" class="range-point-row app-choice-mark"
                       :class="{ 'is-locked': lockedTargetKey === point.key }" :aria-pressed="lockedTargetKey === point.key"
                       @click="emit('focus-type', { key: point.key, sectionKey: section.knowledge_id, studentIds: point.weakStudentIds })">
                       <span>{{ point.label }}</span>
@@ -215,14 +215,14 @@ function selectLearned() {
 .range-section{padding-left:var(--space-6)}
 .range-tier-bar{display:flex;gap:1px;height:5px;min-width:20px;border-radius:3px;overflow:hidden;background:var(--color-bg-subtle)}
 .range-tier-bar i{flex-basis:0}
-.tier-weak{background:var(--color-danger)}.tier-unsteady{background:var(--color-warning)}.tier-stable{background:var(--color-success)}.tier-insufficient{background:var(--color-border-default)}
+.tier-weak{background:var(--color-danger)}.tier-unsteady{background:var(--color-warning-mark)}.tier-stable{background:var(--color-success)}.tier-insufficient{background:var(--color-border-default)}
 .range-count{font-size:var(--font-size-caption);color:var(--color-danger);text-align:right;white-space:nowrap}
 .range-count.none{color:var(--color-text-muted)}
 .range-caret[aria-expanded="true"] svg{transform:rotate(180deg)}
 .range-points{margin:0 0 var(--space-2) var(--space-3);padding-left:var(--space-3);border-left:2px solid var(--color-border-subtle)}
 .range-point-row {
   display: flex; width: 100%; align-items: center; justify-content: space-between; gap: var(--space-2);
-  padding: 7px 8px; border: 0; border-left: 3px solid transparent; border-radius: var(--radius-sm);
+  padding: 7px 8px 7px var(--space-5); border: 0; border-radius: var(--radius-sm);
   text-align: left; font: inherit; font-size: var(--font-size-dense); background: transparent; color: inherit;
 }
 .range-point-row > span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -236,7 +236,7 @@ button.range-point-row { cursor: pointer; }
 .range-point-row:is(:hover, :focus-visible) .range-point-action { visibility: visible; }
 button.range-point-row:is(:hover, :focus-visible) { background: var(--color-bg-subtle); }
 button.range-point-row.is-locked {
-  border-left-color: var(--color-accent); background: var(--color-bg-selected); color: var(--color-accent);
+  background: var(--color-bg-selected); color: var(--color-accent);
 }
 .range-points .range-point-row :is(.range-point-action, .range-point-lock) { color: var(--color-accent); font-weight: 600; }
 .range-points small,.range-points p{color:var(--color-text-muted);font-size:var(--font-size-caption);margin:0}

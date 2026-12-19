@@ -90,7 +90,7 @@ const volumeLabel = computed(() => {
   const volume = scope.selectedVolume
   return volume ? `${volume.grade.replace('年级', '')}${volume.semester.startsWith('上') ? '上' : volume.semester.startsWith('下') ? '下' : ''}` : '当前学期'
 })
-const VOLUME_COLORS = ['var(--color-chart-soft)', 'var(--color-chart-medium)', 'var(--color-chart-strong)', 'var(--color-ai)', 'var(--color-warning)', 'var(--color-danger)', 'var(--color-info)']
+const VOLUME_COLORS = ['var(--color-chart-soft)', 'var(--color-chart-medium)', 'var(--color-chart-strong)', 'var(--color-accent)', 'var(--color-warning-mark)', 'var(--color-danger)', 'var(--color-info)']
 const catalog = computed(() => scope.volumes)
 const volumeColor = computed(() => {
   const order = new Map(catalog.value.map((v, i) => [v.id, i]))
@@ -363,9 +363,9 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
             </StatePanel>
             <div v-else class="entrance-table-wrap">
               <table class="entrance-table">
-                <thead><tr><th scope="col">题型</th><th scope="col">出现</th><th scope="col">题位</th><th scope="col">分值</th><th scope="col">难度</th><th scope="col">{{ volumeLabel }}</th><th scope="col" aria-label="同型题，普通试卷和其他中考卷">同型题<small>普通 / 其他中考</small></th></tr></thead>
+                <thead><tr><th scope="col" class="app-choice-heading">题型</th><th scope="col">出现</th><th scope="col">题位</th><th scope="col">分值</th><th scope="col">难度</th><th scope="col">{{ volumeLabel }}</th><th scope="col" aria-label="同型题，普通试卷和其他中考卷">同型题<small>普通 / 其他中考</small></th></tr></thead>
                 <TransitionGroup name="fx-disclosure" tag="tbody" id="entrance-type-rows">
-                  <tr v-for="row in shownTypes" :key="row.key" class="entrance-row fx-disclosure-row" :class="{ 'is-sel': selected.key === row.key }" @click="selectType(row)">
+                  <tr v-for="row in shownTypes" :key="row.key" class="entrance-row fx-disclosure-row app-choice-mark" :aria-current="selected.key === row.key" @click="selectType(row)">
                     <td><div class="fx-disclosure-cell">
                       <button type="button" class="entrance-type-name app-text-action" :aria-pressed="selected.key === row.key" @click.stop="selectType(row)">{{ displayName(row.name) }}</button>
                       <div v-if="row.type_pending || row.tags.length" class="entrance-type-tags">
@@ -491,10 +491,10 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
                 <div v-if="multi" class="entrance-change-groups" :style="{ '--entrance-year-count': years.length }">
                   <section v-for="group in typeChanges" :key="group.key" class="entrance-change-group" :class="`is-${group.key}`" :aria-label="group.label">
                     <h5>{{ group.label }} <span>{{ group.rows.length }} 个题型</span></h5>
-                    <div v-if="group.rows.length" class="entrance-change-axis" aria-hidden="true"><span>题型</span><span v-for="year in years" :key="year">{{ year }}</span></div>
+                    <div v-if="group.rows.length" class="entrance-change-axis app-choice-heading" aria-hidden="true"><span>题型</span><span v-for="year in years" :key="year">{{ year }}</span></div>
                     <TransitionGroup name="fx-disclosure" tag="ul" :id="`entrance-${group.key}-types`">
                       <li v-for="row in expandedChanges[group.key] ? group.rows : group.rows.slice(0, 6)" :key="row.key">
-                        <button type="button" class="entrance-change-item" :aria-pressed="selected.key === row.key" @click="showTrendType(row)">
+                        <button type="button" class="entrance-change-item app-choice-mark" :aria-pressed="selected.key === row.key" @click="showTrendType(row)">
                           <span class="app-action-label">{{ displayName(row.name) }}</span>
                           <span v-for="year in years" :key="year" class="entrance-change-presence" :aria-label="`${year} 年${row.years.includes(year) ? '出现' : '未出现'}`"><i v-if="row.years.includes(year)" aria-hidden="true" /><span v-else aria-hidden="true">—</span></span>
                         </button>
@@ -594,12 +594,11 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
 .entrance-table th small { display: block; font-size: var(--font-size-caption); font-weight: var(--font-weight-regular); color: var(--color-text-secondary); }
 .entrance-table:not(.entrance-map) :is(th, td):is(:nth-child(2), :nth-child(4), :nth-child(5), :last-child) { text-align: right; }
 .entrance-row { cursor: pointer; }
-.entrance-table .entrance-row td { padding: 0; }
+.entrance-row td { padding: 0; }
 .entrance-row .fx-disclosure-cell { padding: var(--space-2); }
-.entrance-row td:first-child > .fx-disclosure-cell { padding-block: var(--space-1); }
+.entrance-row td:first-child > .fx-disclosure-cell { padding-block: var(--space-1); padding-inline-start: 0; }
 .entrance-row td:not(:first-child):not(:nth-child(3)) { white-space: nowrap; }
 .entrance-row:hover { background: var(--color-bg-subtle); }
-.entrance-row.is-sel { background: var(--color-accent-subtle); }
 .entrance-type-name { display: inline; min-height: 24px; border: 0; font-weight: var(--font-weight-medium); line-height: var(--line-height-tight); text-align: left; overflow-wrap: anywhere; }
 .entrance-type-tags { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-block-start: 2px; }
 .entrance-type-name:focus-visible, .entrance-cellbtn:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
@@ -634,7 +633,7 @@ function unassignedPoints(paper: EntranceProfileReport['reference']['used'][numb
   overflow-wrap: anywhere;
 }
 .entrance-cellbtn.is-learned { border-left-color: var(--color-success); }
-.entrance-cellbtn.is-partial { border-left-color: var(--color-warning); }
+.entrance-cellbtn.is-partial { border-left-color: var(--color-warning-mark); }
 .entrance-cellbtn.is-unlearned { border-left-color: var(--color-border-strong); }
 .entrance-cellbtn.is-dim { border-color: var(--color-border-subtle); background: var(--color-bg-subtle); color: var(--color-text-secondary); }
 .entrance-cellbtn:hover, .entrance-cellbtn[aria-pressed='true'] { background: var(--color-accent-subtle); }

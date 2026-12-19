@@ -187,10 +187,18 @@ defineExpose({ focusPending })
         <StatePanel v-if="showReview && !showFeedback && frozenLoad === 'loading'" compact kind="loading" title="正在读取试卷题目" />
         <StatePanel v-if="showReview && !showFeedback && frozenLoad === 'error'" compact kind="error" title="试卷题目暂时无法显示" retry-label="重新读取题目" @retry="reloadItems++" />
         <TrainingFeedbackSheet v-if="feedback && showFeedback" :key="row.id" :feedback="feedback" :busy="editingDisabled" @replay="emit('replay')" @withdraw="emit('withdraw')" @open-draft="emit('openDraft', $event)" />
-        <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code"><header><strong>第 {{ q.item_order }} 题</strong><span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span><span>{{ q.met_count }}/{{ q.total_count }} 点</span><AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton></header>
+        <ol v-else-if="['review', 'update', 'done', 'failed'].includes(row.stage)" class="ledger-questions"><li v-for="q in questions" :key="q.task_item_code">
+          <header class="question-heading">
+            <strong class="question-number">第 {{ q.item_order }} 题</strong>
+            <span class="point-dots"><i v-for="p in assessment.questions.find(item => item.task_item_code === q.task_item_code)?.review_points" :key="p.point_id" :class="[`is-${p.state || 'missing'}`, { 'is-pending': needsReview(p) }]" :title="needsReview(p) ? `待复核 · ${stateLabel(p.state)}` : stateLabel(p.state)" /></span>
+            <span class="question-meta">{{ q.met_count }}/{{ q.total_count }} 点</span>
+            <div class="question-actions">
+              <QuestionAnswerPreview v-if="itemBlocks(q)?.answer_blocks?.length" caption="答案" :title="`第 ${q.item_order} 题 · 参考答案`"
+                :question="{ rich_content: itemBlocks(q) }" />
+              <AppButton variant="ghost" class="ledger-sheet-link" @click="emit('viewInSheet', q.item_order)">在答卷中查看</AppButton>
+            </div>
+          </header>
           <QuestionContentRenderer v-if="itemBlocks(q)?.question_blocks?.length" :blocks="itemBlocks(q)!.question_blocks" class="ledger-stem" />
-          <QuestionAnswerPreview v-if="itemBlocks(q)?.answer_blocks?.length" :title="`第 ${q.item_order} 题 · 参考答案`"
-            :question="{ rich_content: itemBlocks(q) }" />
           <article v-for="p in q.review_points" :key="p.point_id" class="ledger-point" :class="{ 'is-pending': needsReview(p) }" :data-point-key="key(q, p)" :data-pending="needsReview(p)" tabindex="-1" :aria-label="`第 ${q.item_order} 题 · ${p.content}`">
             <div class="point-text">
               <button type="button" class="point-content app-disclosure app-disclosure--caret app-disclosure--row"
@@ -284,10 +292,10 @@ defineExpose({ focusPending })
 .ledger-shortcut-help kbd{padding-inline:var(--space-1);border-radius:var(--radius-control);background:var(--color-bg-subtle);color:var(--color-text-primary)}
 summary{cursor:pointer}
 .ledger-view-tabs{display:flex;gap:var(--space-4)}.ledger-view-tabs button{padding:var(--space-2) 0;border:0;border-bottom:2px solid transparent;background:transparent;font:inherit;color:var(--color-text-secondary);cursor:pointer}.ledger-view-tabs button[aria-pressed=true]{border-color:var(--color-accent);color:var(--color-accent)}
-.return-ledger__body{flex:1;min-height:0;overflow-y:auto;padding:var(--space-3)}.return-ledger__body>div>p{line-height:var(--line-height-body);color:var(--color-text-secondary)}.stale-feedback{padding:var(--space-2);border:1px solid var(--color-warning);background:var(--color-warning-subtle);color:var(--color-warning);border-radius:var(--radius-control);font-size:var(--font-size-caption)}.ledger-action{color:var(--color-text-secondary);line-height:var(--line-height-body)}
-.ledger-questions{padding:0;margin:0;list-style:none}.ledger-questions>li{padding-block:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}.ledger-questions>li:first-child{padding-top:0}.ledger-questions header{display:flex;gap:var(--space-2);align-items:center}.ledger-questions header>span:last-child{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-muted)}.point-dots{display:flex;gap:3px;flex-wrap:wrap}.point-dots i{width:8px;height:8px;border-radius:50%;background:var(--color-text-muted)}.point-dots .is-met{background:var(--color-success)}.point-dots .is-not_met{background:var(--color-danger)}.point-dots .is-unreadable{background:var(--color-info)}.point-dots .is-uncertain{background:var(--color-warning)}.point-dots .is-pending{background:transparent;border:2px solid var(--color-warning)}
+.return-ledger__body{flex:1;min-height:0;overflow-y:auto;padding:var(--space-3)}.return-ledger__body>div>p{line-height:var(--line-height-body);color:var(--color-text-secondary)}.stale-feedback{padding:var(--space-2);border:1px solid var(--color-warning-mark);background:var(--color-warning-subtle);color:var(--color-warning);border-radius:var(--radius-control);font-size:var(--font-size-caption)}.ledger-action{color:var(--color-text-secondary);line-height:var(--line-height-body)}
+.ledger-questions{padding:0;margin:0;list-style:none}.ledger-questions>li{padding-block:var(--space-3);border-bottom:1px solid var(--color-border-subtle)}.ledger-questions>li:first-child{padding-top:0}.ledger-questions header{display:flex;gap:var(--space-2);align-items:center}.ledger-questions header>span:last-child{margin-left:auto;font-size:var(--font-size-caption);color:var(--color-text-muted)}.point-dots{display:flex;gap:3px;flex-wrap:wrap}.point-dots i{width:8px;height:8px;border-radius:50%;background:var(--color-text-muted)}.point-dots .is-met{background:var(--color-success)}.point-dots .is-not_met{background:var(--color-danger)}.point-dots .is-unreadable{background:var(--color-info)}.point-dots .is-uncertain{background:var(--color-warning-mark)}.point-dots .is-pending{background:transparent;border:2px solid var(--color-warning-mark)}
 .ledger-point{position:relative;display:flex;gap:var(--space-2);padding:var(--space-2);margin-top:var(--space-2);border:1px solid transparent;border-radius:var(--radius-control)}
-.ledger-point.is-pending{border-color:color-mix(in srgb,var(--color-warning) 55%,transparent);background:color-mix(in srgb,var(--color-warning-subtle) 55%,white)}
+.ledger-point.is-pending{border-color:color-mix(in srgb,var(--color-warning-mark) 55%,transparent);background:color-mix(in srgb,var(--color-warning-subtle) 55%,white)}
 .ledger-point:focus{outline:2px solid var(--color-accent);outline-offset:1px}
 .point-text{min-width:0;flex:1}
 .point-content {

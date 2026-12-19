@@ -10,7 +10,7 @@ import { useWrongQuestionBookExport } from '../../features/training/wrong-questi
 const props = defineProps<{ studentIds: string[]; volumeId: string; scopeKeys: string[]; valid: boolean; blockedReason?: string }>()
 const sessionIds = defineModel<number[] | null>('sessionIds', { default: null })
 const jobId = defineModel<number | null>('jobId', { default: null })
-const format = defineModel<'pdf' | 'docx'>('format', { default: 'pdf' })
+const format = defineModel<'pdf' | 'docx'>('format', { default: 'docx' })
 const includeSourceLabel = defineModel<boolean>('includeSourceLabel', { default: true })
 const includeAnswerSpace = defineModel<boolean>('includeAnswerSpace', { default: true })
 const filterCurrentNeeds = defineModel<boolean>('filterCurrentNeeds', { default: true })

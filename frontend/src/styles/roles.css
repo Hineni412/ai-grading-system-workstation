@@ -1,34 +1,39 @@
-/* 业务语义色与浮层层级。图表系列、插画和印刷色独立维护。 */
+/* 业务语义色与浮层层级。插画和印刷色独立维护。 */
 :root {
+  --yz-band-ink: #0a1024;
+  --yz-series-peer: #8193ac;
+  --yz-series-good: var(--color-success);
+  --yz-series-partial: var(--color-warning-mark);
+  --yz-series-zero: var(--color-danger);
+  --yz-series-unknown: #b1b9cb;
   --yz-report-summary: #f5f7fc;
   --yz-report-card: #fafbfe;
   --yz-surface: #fff;
   --yz-trace-meta: #565e78;
   --yz-trace-ink: #292b48;
-  --yz-trace-risk: #b3402a;
-  --yz-trace-warning: #805417;
+  --yz-trace-risk: var(--color-danger-ink);
+  --yz-trace-warning: var(--color-warning);
   --yz-trace-divider: #e8ebf3;
   --yz-trace-sheet: #f8f9fd;
-  --yz-trace-selected: #efeffc;
   --yz-trace-subtle: #f0f2f8;
   --yz-trace-choice: #e3e5fa;
-  --yz-trace-risk-wash: #fff5f2;
-  --yz-trace-risk-rule: #c23b26;
-  --yz-trace-warning-wash: #fffaec;
-  --yz-trace-warning-rule: #b87314;
-  --yz-trace-success: #267353;
-  --yz-trace-success-wash: #f0faf5;
-  --yz-trace-success-rule: #287a58;
-  --yz-trace-info: #496579;
-  --yz-trace-info-wash: #f3f7fa;
+  --yz-trace-risk-wash: var(--color-danger-subtle);
+  --yz-trace-risk-rule: var(--color-danger);
+  --yz-trace-warning-wash: var(--color-warning-subtle);
+  --yz-trace-warning-rule: var(--color-warning-mark);
+  --yz-trace-success: var(--color-success-ink);
+  --yz-trace-success-wash: var(--color-success-subtle);
+  --yz-trace-success-rule: var(--color-success);
+  --yz-trace-info: var(--color-info);
+  --yz-trace-info-wash: var(--color-info-subtle);
   --yz-trace-info-rule: #8197ac;
   --yz-trace-line: #dfe2ed;
   --yz-trace-muted: #606b83;
-  --yz-trace-focus: #5151cd;
+  --yz-trace-focus: var(--color-accent);
   --yz-trace-hint: #fafbfe;
   --yz-banner-ink: #222846;
   --yz-banner-paper: #fafaff;
-  --yz-banner-progress: #10695d;
+  --yz-banner-progress: var(--color-success-ink);
   --yz-banner-glass: #ffffff9e;
   --yz-banner-subtitle: #394264;
   --yz-banner-muted: #505879;
@@ -38,47 +43,44 @@
   --yz-banner-count: #37385f;
   --yz-rate-pass-line: #3e59969c;
   --yz-rate-normal: #5692ee;
-  --yz-rate-low: #e99a35;
-  --yz-rate-low-current: #c47013;
+  --yz-rate-low: var(--color-warning-mark);
+  --yz-rate-low-current: var(--color-warning-active);
   --yz-rate-axis: #515d79;
   --yz-banner-rail: #e3e2fa;
   --yz-banner-border: #9694fa;
   --yz-banner-action: #6056d4;
   --yz-cause-hover-line: #a7a8ef;
-  --yz-cause-selected-line: #8f90e7;
   --yz-iris-wash: #f5f5ff;
   --yz-cause-text: #282858;
   --yz-cause-selected: #e5e5ff;
   --yz-cause-highlight: #494ab5;
-  --yz-cause-good: #177466;
-  --yz-cause-good-wash: #daf4ed;
+  --yz-cause-good: var(--color-success-ink);
+  --yz-cause-good-wash: var(--color-success-subtle);
   --yz-cause-info: #215ca5;
   --yz-cause-info-wash: #deedff;
   --yz-cause-border: #e7e9f2;
   --yz-cause-focus: #8385d9;
-  --yz-cause-warn-wash: #fff8ed;
-  --yz-cause-warn-line: #e7bd7c;
-  --yz-cause-warning: #ffebc9;
-  --yz-cause-warn-text: #87520e;
+  --yz-cause-warn-wash: var(--color-warning-subtle);
+  --yz-cause-warn-line: var(--color-warning-mark);
+  --yz-cause-warning: var(--color-warning-line);
+  --yz-cause-warn-text: var(--color-warning);
   --yz-on-action: #fff;
   --yz-on-danger: #fff;
   --yz-on-chart: #fff;
   --yz-exam-selected-border: #a0b2fc;
   --yz-exam-track: #ebeff6;
-  --yz-exam-warning: #ac5a2d;
+  --yz-exam-warning: var(--color-danger-ink);
   --yz-exam-chart-peer: #90a2ce;
-  --yz-exam-chart-alert: #ea9d40;
-  --yz-exam-alert-ink: #a65a0c;
+  --yz-exam-chart-alert: var(--color-warning-mark);
+  --yz-exam-alert-ink: var(--color-warning);
   --yz-exam-selection: #dce3ff;
-  --yz-exam-flag: #e7b342;
   --yz-assembly-overlay: rgb(255 255 255 / 40%);
-  --yz-mastery-amber: #d79a3a;
   --yz-relation-muted: #8997b6;
   --yz-relation-mid: #74a4d9;
   --yz-relation-strong: #6a71d8;
   --yz-relation-active: #4842aa;
-  --yz-knowledge-chapter: rgba(184,135,58,.1);
-  --yz-knowledge-point: rgba(47,125,92,.08);
+  --yz-knowledge-chapter: var(--color-warning-subtle);
+  --yz-knowledge-point: var(--color-success-subtle);
   --yz-score-action-line: #8889d9;
   --yz-score-action: #4e4dc0;
   --yz-score-action-hover: #403faf;
@@ -99,15 +101,15 @@
   --yz-score-ai-action: #5a59c8;
   --yz-score-ai-edit: #4846af;
   --yz-score-cell: #f6f6fa;
-  --yz-score-accept-bg: #ebf7f2;
-  --yz-score-accept: #206c54;
-  --yz-score-reject-bg: #ffede9;
-  --yz-score-reject: #84453d;
-  --yz-score-alert-bg: #fdf1ef;
-  --yz-score-alert: #804c48;
-  --yz-score-confirm-bg: #eaf7f0;
-  --yz-score-confirm: #215f4a;
-  --yz-score-confirm-text: #345f52;
+  --yz-score-accept-bg: var(--color-success-subtle);
+  --yz-score-accept: var(--color-success-ink);
+  --yz-score-reject-bg: var(--color-danger-subtle);
+  --yz-score-reject: var(--color-danger-ink);
+  --yz-score-alert-bg: var(--color-danger-subtle);
+  --yz-score-alert: var(--color-danger-ink);
+  --yz-score-confirm-bg: var(--color-success-subtle);
+  --yz-score-confirm: var(--color-success-ink);
+  --yz-score-confirm-text: var(--color-success-ink);
   --yz-score-disabled: #f7f7fa;
   --yz-score-line: #d8daec;
   --yz-score-annotation: #f2f2ff;
@@ -118,38 +120,37 @@
   --yz-score-removed: #fbeded;
   --yz-score-surface: #fcfcff;
   --yz-score-focus-ink: #4140a2;
-  --yz-score-warning: #9b592d;
-  --yz-score-pending-bg: #fff3e8;
-  --yz-score-pending: #8c4f25;
+  --yz-score-warning: var(--color-warning);
+  --yz-score-pending-bg: var(--color-warning-subtle);
+  --yz-score-pending: var(--color-warning);
   --yz-compare-mask: rgb(24 28 58/.31);
   --yz-compare-title: #45439e;
   --yz-compare-nav: #f0f1fb;
-  --yz-compare-edge: #dbdcf5;
   --yz-compare-current: #4240a5;
   --yz-compare-action: #5353b5;
   --yz-compare-active: #f3f3ff;
   --yz-compare-line: #e4e4fa;
   --yz-compare-canvas: #f5f6fb;
-  --yz-compare-good: #296e56;
-  --yz-compare-good-wash: #eff8f3;
-  --yz-alert-wash: #fff0ed;
-  --yz-compare-accept: #e7f6ee;
+  --yz-compare-good: var(--color-success-ink);
+  --yz-compare-good-wash: var(--color-success-subtle);
+  --yz-alert-wash: var(--color-danger-subtle);
+  --yz-compare-accept: var(--color-success-subtle);
   --yz-compare-ink: #525979;
   --yz-compare-focus: #4b4ba8;
-  --yz-compare-warning: #865425;
+  --yz-compare-warning: var(--color-warning);
   --yz-compare-muted: #f0f2f7;
-  --yz-compare-confirm: #19714e;
+  --yz-compare-confirm: var(--color-success-ink);
   --yz-compare-surface: #fbfbfe;
-  --yz-compare-hold: #875421;
+  --yz-compare-hold: var(--color-warning);
   --yz-compare-focus-line: #cacaf1;
-  --yz-basket-risk: #ad3c31;
+  --yz-basket-risk: var(--color-danger-ink);
   --yz-dock-count: rgb(255 255 255 / 85%);
-  --yz-dock-warning: #ed882e;
-  --yz-dock-warning-line: #f4e0c4;
-  --yz-dock-warning-bg: #fff9ef;
-  --yz-dock-warning-text: #a55d15;
-  --yz-dock-error-bg: #fff5f3;
-  --yz-dock-error-line: #f6dad7;
+  --yz-dock-warning: var(--color-warning-mark);
+  --yz-dock-warning-line: var(--color-warning-line);
+  --yz-dock-warning-bg: var(--color-warning-subtle);
+  --yz-dock-warning-text: var(--color-warning);
+  --yz-dock-error-bg: var(--color-danger-subtle);
+  --yz-dock-error-line: color-mix(in srgb, var(--color-danger) 24%, white);
   --yz-dock-action: #6463d5;
 
   /* 浮层按交互顺序排列。 */
@@ -168,4 +169,21 @@
   --layer-image: 1221;
   --layer-confirmation-mask: 1500;
   --layer-confirmation: 1501;
+}
+
+/* 成绩总览和工作台共用 OVERVIEW_BANDS 的五档。掌握度、单题得分率沿用状态色。 */
+[data-band="excellent"] {
+  --yz-band-fill: #72c4a5;
+}
+[data-band="good"] {
+  --yz-band-fill: #90a0de;
+}
+[data-band="pass"] {
+  --yz-band-fill: #67c8dc;
+}
+[data-band="watch"] {
+  --yz-band-fill: #ffd669;
+}
+[data-band="low"] {
+  --yz-band-fill: #f08f99;
 }

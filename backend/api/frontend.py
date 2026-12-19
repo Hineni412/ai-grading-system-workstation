@@ -105,7 +105,8 @@ def mount_frontend(app: FastAPI, dist_dir: Path | str) -> None:
     async def serve_frontend_fallback(request: Request, call_next: Any) -> Response:
         # 入口脚本和样式已用内容哈希命名，沿用原文件头。条件、分段及非入口请求仍走 StaticFiles。
         path = request.scope["path"]
-        if request.method == "GET" and path in ("/", "/workbench", "/results") and entry is not None and index is not None:
+        if (request.method == "GET" and path in ("/", "/workbench", "/sessions", "/results")
+                and entry is not None and index is not None):
             if not any(key in request.headers for key in ("range", "if-none-match", "if-modified-since")):
                 try:
                     stat = index.stat()

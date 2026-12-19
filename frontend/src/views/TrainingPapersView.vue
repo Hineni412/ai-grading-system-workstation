@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vContentChange } from '../lib/utils'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppButton from '../components/design-system/AppButton.vue'
 import PageHeader from '../components/design-system/PageHeader.vue'
@@ -15,6 +15,11 @@ import { trainingApi, type TrainingPaperDetail as PaperDetail, type TrainingPape
 import { paperOpenPath } from '../features/training/training-papers'
 
 const route = useRoute()
+const TrainingFollowList = defineAsyncComponent(() => import('../components/training/TrainingFollowList.vue'))
+const followSession = computed(() => {
+  const id = typeof route.query.follow === 'string' ? Number(route.query.follow) : 0
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+})
 const router = useRouter()
 const { confirm } = useConfirm()
 const list = ref<InstanceType<typeof TrainingPaperList> | null>(null)
@@ -139,14 +144,14 @@ async function dismissSelected() {
     dismissingId.value = ''
   }
 }
-onMounted(() => { void loadList() })
+watch(followSession, id => { if (!id) void loadList() }, { immediate: true })
 onBeforeUnmount(() => { listRequest.abort(); detailRequest?.abort() })
 </script>
 
 <template>
   <section class="training-workspace knowledge-training-page tps" aria-labelledby="tps-title">
     <PageHeader title="知识与训练" title-id="tps-title" class="knowledge-training-header">
-      <template v-if="items.length" #meta>
+      <template v-if="!followSession && items.length" #meta>
         <span v-if="counts.active">进行中 {{ counts.active }} 份</span>
         <span v-if="counts.done">已完成 {{ counts.done }} 份</span>
         <span v-if="olderTotal">更早 {{ olderTotal }} 份</span>
@@ -159,7 +164,8 @@ onBeforeUnmount(() => { listRequest.abort(); detailRequest?.abort() })
         <FeedbackBanner v-if="dismissError" tone="error" :description="dismissError" />
       </template>
     </PageHeader>
-    <StatePanel v-if="loading" kind="loading" title="正在读取训练卷列表…" />
+    <TrainingFollowList v-if="followSession" :session="followSession" />
+    <StatePanel v-else-if="loading" kind="loading" title="正在读取训练卷列表…" />
     <StatePanel v-else-if="error" kind="error" :title="error" retry-label="重试" @retry="loadList" />
     <StatePanel v-else-if="emptyList" kind="empty" title="还没有训练卷" description="新建训练卷后，可查看出卷和回收进度。">
       <template #actions><AppButton variant="primary" @click="newPaper">新建训练卷</AppButton></template>

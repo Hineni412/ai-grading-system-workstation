@@ -10,6 +10,12 @@ import type { ResourceState } from '../../stores/workbench'
 import type { StatusTone } from '../design-system/StatusBadge.vue'
 import { gradingRunState, type ScanStageId } from '../scan-grading/scan-stage'
 
+export function workbenchGreeting(today = new Date()) {
+  const hour = today.getHours()
+  const greeting = hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好'
+  return `${greeting}，${today.getMonth() + 1}月${today.getDate()}日星期${'日一二三四五六'[today.getDay()]}`
+}
+
 export interface HomeInputs {
   sessionId: number | null
   overview: WorkbenchOverview | null

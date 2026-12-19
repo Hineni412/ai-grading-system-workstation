@@ -20,27 +20,13 @@ from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any, Protocol
 
 from docx import Document
-from docx.enum.section import WD_SECTION
-from docx.enum.text import WD_ALIGN_PARAGRAPH
-from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm, Pt, RGBColor
-from docx.text.paragraph import Paragraph
-from PIL import Image
 
 if TYPE_CHECKING:
     import fitz
 
-from question_bank.document_pipeline import (
-    SharedWordQuestionRenderer,
-    WordStyleProfile,
-    add_answer_space,
-    answer_space_lines,
-    build_math_expression,
-    rich_block_text,
-)
+from question_bank.document_pipeline import answer_space_lines, build_math_expression, rich_block_text
 from question_bank.document_pipeline.contracts import math_expression_from_payload
-from question_bank.document_pipeline.word_renderer import reflow_word_calculation
 from question_bank.services.stem_printing import clean_stem_blocks, clean_stem_text
 
 LAYOUT_VERSION = "personalized-paper-school-a4-v4"
@@ -51,13 +37,6 @@ DOCX_MEDIA_TYPE = (
 )
 PDF_MEDIA_TYPE = "application/pdf"
 
-_INK = RGBColor(30, 41, 59)
-_BLUE = RGBColor(30, 84, 120)
-_MUTED = RGBColor(100, 116, 139)
-_FONT_LATIN = "Times New Roman"
-# 宋体是中文试卷常规正文字体；转换器可以子集化嵌入。
-# 微软雅黑会被整体嵌入（约 19MB），导致每份 PDF 超过 12MB。
-_FONT_EAST_ASIA = "SimSun"
 _MATH_RUN = re.compile(r"\$\$(.+?)\$\$|\$(.+?)\$", re.DOTALL)
 
 
@@ -87,9 +66,9 @@ class OfficePdfConverter:
         try:
             yield converter
         finally:
-            converter._close_office_session()
+            converter.close()
 
-    def _close_office_session(self) -> None:
+    def close(self) -> None:
         process = self._office_process
         self._office_process = None
         if process is None:
@@ -111,7 +90,8 @@ class OfficePdfConverter:
 
     def _convert_in_office_session(self, source: Path, destination: Path) -> bool:
         script = Path(__file__).with_name("office_to_pdf.ps1")
-        pwsh = shutil.which("pwsh") or r"C:\Program Files\PowerShell\7\pwsh.exe"
+        bundled = script.parents[2] / "runtime" / "powershell" / "pwsh.exe"
+        pwsh = str(bundled) if bundled.is_file() else (shutil.which("pwsh") or r"C:\Program Files\PowerShell\7\pwsh.exe")
         if not Path(pwsh).is_file() or not script.is_file():
             return False
         if self._office_process is None:
@@ -141,11 +121,11 @@ class OfficePdfConverter:
             process.stdin.flush()
             response = self._office_output.get(timeout=self.timeout_seconds)
             if response is None or not json.loads(response).get("ok"):
-                self._close_office_session()
+                self.close()
                 return False
             return destination.is_file() and destination.stat().st_size > 0
         except (OSError, Empty, ValueError):
-            self._close_office_session()
+            self.close()
             return False
 
     def convert(self, source_docx: Path, output_pdf: Path) -> None:
@@ -208,170 +188,86 @@ class OfficePdfConverter:
         raise PaperRenderError("no compatible DOCX to PDF converter is available")
 
 
-def render_review_docx(
-    snapshot: Mapping[str, Any],
-    *,
-    data_root: Path,
-    output_path: Path,
-) -> tuple[dict[str, Any], ...]:
-    document = Document()
-    _configure_document(document)
+def _training_inputs(snapshot, data_root, *, reduction=0):
+    """Only use immutable, student-specific snapshot material, never the live bank."""
+    from question_bank.document_pipeline.legacy_exports import PublishedMathMetadata
+    from question_bank.exporters.print_layout import PrintDraft
+    from question_bank.exporters.print_settings import PaperPrintLayout
+
     student = _mapping(snapshot.get("student"))
-    items = snapshot_records(snapshot.get("items"))
-    paper_id = str(snapshot["paper_instance_id"])
-    formula_fallbacks: list[dict[str, Any]] = []
-    renderer = SharedWordQuestionRenderer(
-        style=WordStyleProfile(
-            body_font=_FONT_EAST_ASIA,
-            body_font_ascii=_FONT_LATIN,
-            body_size_pt=11,
-            formula_size_pt=11,
-            line_spacing=1.1,
-        ),
-        asset_resolver=lambda value: _controlled_asset_path(data_root, value),
-    )
-
-    name_line = (
-        f"姓名：{student.get('student_name') or student.get('student_code') or student.get('student_id')}"
-        f"    班级：{student.get('class_id') or '________'}"
-        "    日期：____年__月__日"
-    )
-    section = document.sections[0]
-    section.different_first_page_header_footer = True
-    header = section.header.paragraphs[0]
-    header.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _add_run(header, name_line, size=9, color=_MUTED)
-    _add_hidden_run(header, paper_id)
-
     config = _mapping(_mapping(snapshot.get("draft")).get("config"))
-    title = (
-        "个性化训练卷"
-        if str(config.get("paper_mode") or "individual") == "individual"
-        else "训练卷"
-    )
-    first_header = section.first_page_header
-    title_paragraph = first_header.paragraphs[0]
-    title_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _add_run(title_paragraph, title, size=16, bold=True, color=_INK)
-    first_name = first_header.add_paragraph()
-    first_name.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _add_run(first_name, name_line, size=9, color=_MUTED)
-    _add_hidden_run(first_name, paper_id)
-
-    # 隐藏实例身份码必须留在正文：inspect_docx 只扫描 body。
-    marker = document.add_paragraph()
-    marker.paragraph_format.space_before = Pt(0)
-    marker.paragraph_format.space_after = Pt(0)
-    marker.paragraph_format.keep_with_next = True
-    _add_hidden_run(marker, paper_id)
-
-    for index, item in enumerate(items, start=1):
-        question = _mapping(item.get("question_snapshot"))
-        context = _mapping(question.get("tagging_context"))
-        question_type = str(context.get("question_type") or "")
-        inline_prefix = f"{index}. "
-        body_start = len(document.element.body) - 1  # exclude sectPr
-        question_paragraph_start = len(document.paragraphs)
-        question_text = str(context.get("question_text") or "")
-        rich_result = renderer.add_rich_blocks(
-            document,
-            clean_stem_blocks(snapshot_records(question.get("rich_question_blocks"))),
-            inline_prefix=inline_prefix,
-            compact_standalone_images_with_text=(
-                answer_space_lines(question_type, question_text) == 0
-            ),
+    individual = str(config.get("paper_mode") or "individual") == "individual"
+    draft = PrintDraft("个性化训练卷" if individual else "训练卷")
+    name = student.get("student_name") or student.get("student_code") or student.get("student_id") or "学生"
+    spec = PaperPrintLayout().model_dump()
+    spec.update(page_identity=str(snapshot["paper_instance_id"]),
+                fields=f"姓名：{name}    班级：{student.get('class_id') or '________'}    日期：____年__月__日")
+    rows = []
+    fallbacks = []
+    for index, item in enumerate(snapshot_records(snapshot.get("items")), start=1):
+        source = _mapping(item.get("question_snapshot"))
+        context = _mapping(source.get("tagging_context"))
+        text = str(context.get("question_text") or "")
+        kind = str(context.get("question_type") or "")
+        lines = training_answer_lines(item, kind, text)
+        blocks = snapshot_records(source.get("rich_question_blocks"))
+        images = snapshot_records(source.get("images"))
+        paths = [str(image["asset_path"]) for image in images if image.get("role") == "question"]
+        # Check frozen references before the shared importer can try legacy paths.
+        referenced = [path for b in blocks for path in (b.get("image_relationships") or {}).values()]
+        if any(_controlled_asset_path(data_root, path) is None for path in paths + referenced):
+            raise PaperRenderError("frozen question image is missing")
+        expressions = tuple(math_expression_from_payload(m) for m in snapshot_records(source.get("math_expressions")))
+        if not blocks and not expressions:
+            expressions = tuple(build_math_expression(
+                expression_id=f"p4-{source.get('question_id') or index}-math-{number}",
+                source=match.group(1) if match.group(1) is not None else match.group(2),
+                fallback_asset=paths[0] if paths else None,
+                fallback_sha256=next((img.get("sha256") for img in images if img.get("role") == "question"), None),
+            ) for number, match in enumerate(_MATH_RUN.finditer(text), 1))
+        if not blocks and any(not e.omml and not e.fallback_asset for e in expressions):
+            raise PaperRenderError("unsupported formula has no governed source image fallback")
+        metadata = PublishedMathMetadata(
+            content_revision=str(source.get("source_content_hash") or ""),
+            expressions=expressions, rich_content={"question_blocks": blocks},
         )
-        if not rich_result.appended:
-            body = document.add_paragraph()
-            body.paragraph_format.keep_with_next = True
-            body.paragraph_format.space_after = Pt(0)
-            body.paragraph_format.line_spacing = 1.1
-            _add_run(body, inline_prefix, size=11, bold=True, color=_INK)
-            expressions = tuple(
-                math_expression_from_payload(value)
-                for value in snapshot_records(question.get("math_expressions"))
-            )
-            if not expressions:
-                images = snapshot_records(question.get("images"))
-                fallback_asset = images[0].get("asset_path") if images else None
-                fallback_sha256 = images[0].get("sha256") if images else None
-                expressions = tuple(
-                    build_math_expression(
-                        expression_id=f"p4-{question.get('question_id') or index}-math-{expression_index}",
-                        source=match.group(1) if match.group(1) is not None else match.group(2),
-                        fallback_asset=str(fallback_asset) if fallback_asset else None,
-                        fallback_sha256=str(fallback_sha256) if fallback_sha256 else None,
-                    )
-                    for expression_index, match in enumerate(
-                        _MATH_RUN.finditer(str(context.get("question_text") or "")),
-                        start=1,
-                    )
-                )
-            if any(
-                not expression.omml and not expression.fallback_asset
-                for expression in expressions
-            ):
-                raise PaperRenderError(
-                    "unsupported formula has no governed source image fallback"
-                )
-            formula_fallbacks.extend(
-                asdict(fallback)
-                for fallback in renderer.add_to_paragraph(
-                    body,
-                    clean_stem_text(question_text),
-                    question_id=str(
-                        question.get("question_id")
-                        or item.get("question_id")
-                        or index
-                    ),
-                    expressions=expressions,
-                )
-            )
-        reflow_word_calculation(
-            document.element.body[body_start:-1], stem=question_text,
-            inline_prefix=inline_prefix, style=renderer.style,
-        )
-        image_paragraph_start = len(document.paragraphs)
-        _add_question_images(
-            document,
-            question,
-            data_root=Path(data_root),
-            skip_assets=set(rich_result.embedded_assets),
-        )
-        for image_paragraph in document.paragraphs[image_paragraph_start:]:
-            image_paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            image_paragraph.paragraph_format.keep_together = True
-        question_paragraphs = document.paragraphs[question_paragraph_start:]
-        minimum_lines = training_answer_lines(item, question_type, question_text)
-        if minimum_lines:
-            add_answer_space(
-                document,
-                question_paragraphs=question_paragraphs,
-                minimum_lines=minimum_lines,
-                content_width_dxa=renderer.style.content_width_dxa,
-            )
-        marker_target = _last_document_body_paragraph(document)
-        if marker_target is None:
-            marker_target = document.add_paragraph()
-            marker_target.paragraph_format.space_after = Pt(0)
-        _add_hidden_run(marker_target, f"任务题码：{item['task_item_code']}")
+        rows.append(dict(id=int(source.get("question_id") or index), question_text=text, question_type=kind,
+                         image_paths=paths, _metadata=metadata, _fallbacks=fallbacks,
+                         _task_code=str(item["task_item_code"]),
+                         _answer_space_lines=max(3, lines - reduction) if lines else 0))
+    if not rows:
+        raise PaperRenderError("paper snapshot has no items")
+    return draft, spec, rows, fallbacks
 
-    footer = document.sections[0].footer.paragraphs[0]
-    footer.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    _add_run(footer, "第 ", size=8, color=_MUTED)
-    _add_field(footer, "PAGE")
-    _add_run(footer, " 页 / 共 ", size=8, color=_MUTED)
-    _add_field(footer, "NUMPAGES")
-    _add_run(footer, " 页", size=8, color=_MUTED)
 
+def render_review_docx(
+    snapshot: Mapping[str, Any], *, data_root: Path, output_path: Path,
+) -> tuple[dict[str, Any], ...]:
+    from backend.files.storage_ledger import track_storage_files
+    from question_bank.exporters.print_word import compose_word
+
+    draft, spec, rows, fallbacks = _training_inputs(snapshot, data_root)
+    try:
+        payload = compose_word(draft, spec, rows, data_root, "student")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise PaperRenderError("review DOCX layout failed") from exc
     output = Path(output_path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    from backend.files.storage_ledger import track_storage_files
     with track_storage_files(output):
-        document.save(output)
-    if not output.is_file() or output.stat().st_size <= 0:
-        raise PaperRenderError("review DOCX was not created")
-    return tuple(formula_fallbacks)
+        output.write_bytes(payload)
+    return tuple(asdict(f) for f in fallbacks)
+
+
+def render_training_pdf(snapshot, data_root, compiler, output_path, *, reduction=0):
+    from question_bank.exporters.print_paper import compose_print
+    from .latex_render import LatexRenderError
+
+    draft, spec, rows, _ = _training_inputs(snapshot, data_root, reduction=reduction)
+    try:
+        payload, _ = compose_print(draft, spec, rows, data_root, "student", compiler=compiler)
+    except (ValueError, KeyError, PaperRenderError) as exc:
+        raise LatexRenderError("training paper layout failed") from exc
+    output_path.write_bytes(payload)
 
 
 def _footer_qr_rect(width: float, height: float) -> fitz.Rect:
@@ -765,179 +661,6 @@ def append_scratch_page(source_pdf: Path, output_pdf: Path, *, identity_font_buf
         raise PaperRenderError("scratch-padded PDF was not created")
 
 
-def _configure_document(document: Document) -> None:
-    section = document.sections[0]
-    section.page_width = Mm(210)
-    section.page_height = Mm(297)
-    section.top_margin = Mm(20)
-    section.bottom_margin = Mm(28)
-    section.left_margin = Mm(18)
-    section.right_margin = Mm(18)
-    section.header_distance = Mm(8)
-    section.footer_distance = Mm(8)
-    section.start_type = WD_SECTION.NEW_PAGE
-    styles = document.styles
-    normal = styles["Normal"]
-    normal.font.name = _FONT_LATIN
-    normal.font.size = Pt(11)
-    normal.font.color.rgb = _INK
-    normal._element.rPr.rFonts.set(qn("w:eastAsia"), _FONT_EAST_ASIA)
-    normal.paragraph_format.space_after = Pt(3)
-    normal.paragraph_format.line_spacing = 1.1
-    for name, size, color, before, after in (
-        ("Heading 1", 16, _BLUE, 18, 10),
-        ("Heading 2", 13, _BLUE, 14, 7),
-        ("Heading 3", 12, _INK, 10, 5),
-    ):
-        style = styles[name]
-        style.font.name = _FONT_LATIN
-        style.font.size = Pt(size)
-        style.font.color.rgb = color
-        style._element.rPr.rFonts.set(qn("w:eastAsia"), _FONT_EAST_ASIA)
-        style.paragraph_format.space_before = Pt(before)
-        style.paragraph_format.space_after = Pt(after)
-
-
-_IMAGE_ASSUMED_DPI = 96.0
-_IMAGE_MAX_WIDTH_MM = 90.0
-_IMAGE_OBJECTIVE_MAX_WIDTH_MM = 55.0
-_CONTENT_WIDTH_MM = 172.0
-
-
-def _image_physical_width_mm(payload: bytes) -> float | None:
-    try:
-        with Image.open(BytesIO(payload)) as source:
-            width_px = float(source.width)
-            dpi = source.info.get("dpi") or (
-                _IMAGE_ASSUMED_DPI,
-                _IMAGE_ASSUMED_DPI,
-            )
-            try:
-                x_dpi = float(dpi[0]) or _IMAGE_ASSUMED_DPI
-            except (TypeError, IndexError):
-                x_dpi = _IMAGE_ASSUMED_DPI
-    except Exception:
-        return None
-    if width_px <= 0:
-        return None
-    return width_px / max(x_dpi, 1.0) * 25.4
-
-
-def _add_question_images(
-    document: Document,
-    question: Mapping[str, Any],
-    *,
-    data_root: Path,
-    skip_assets: set[str] | None = None,
-) -> None:
-    payloads: list[bytes] = []
-    for image in snapshot_records(question.get("images")):
-        if image.get("role") != "question":
-            continue
-        resolved = _controlled_asset_path(data_root, str(image.get("asset_path") or ""))
-        if resolved is None:
-            raise PaperRenderError("frozen question image is missing")
-        if str(resolved) in (skip_assets or set()):
-            continue
-        payloads.append(resolved.read_bytes())
-    if not payloads:
-        return
-    # 图片限宽：客观题（无作答区）不超过 55mm，其余不超过 90mm；
-    # 多图并排一行按比例分配。
-    context = _mapping(question.get("tagging_context"))
-    objective = answer_space_lines(
-        str(context.get("question_type") or ""),
-        str(context.get("question_text") or ""),
-    ) == 0
-    single_cap = (
-        _IMAGE_OBJECTIVE_MAX_WIDTH_MM
-        if objective
-        else _IMAGE_MAX_WIDTH_MM
-    )
-    per_image_cap = min(
-        single_cap,
-        (_CONTENT_WIDTH_MM - 6.0 * (len(payloads) - 1)) / len(payloads),
-    )
-    paragraph = document.add_paragraph()
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    for payload in payloads:
-        physical = _image_physical_width_mm(payload)
-        width_mm = per_image_cap if physical is None else min(physical, per_image_cap)
-        run = paragraph.add_run()
-        try:
-            run.add_picture(BytesIO(payload), width=Mm(width_mm))
-        except Exception:
-            with Image.open(BytesIO(payload)) as source:
-                converted = BytesIO()
-                from backend.files.storage_ledger import track_storage_files
-                with track_storage_files(converted):
-                    source.convert("RGB").save(converted, format="PNG")
-                converted.seek(0)
-                run.add_picture(converted, width=Mm(width_mm))
-
-
-def _add_run(
-    paragraph,
-    text: str,
-    *,
-    size: float,
-    color: RGBColor,
-    bold: bool = False,
-) -> None:
-    run = paragraph.add_run(text)
-    run.font.name = _FONT_LATIN
-    run.font.size = Pt(size)
-    run.font.color.rgb = color
-    run.bold = bold
-    run._element.rPr.rFonts.set(qn("w:eastAsia"), _FONT_EAST_ASIA)
-
-
-def _add_hidden_run(paragraph, text: str) -> None:
-    run = paragraph.add_run(str(text or ""))
-    run.font.hidden = True
-
-
-def _last_document_body_paragraph(document: Document) -> Paragraph | None:
-    for element in reversed(document._body._element):
-        if element.tag == qn("w:p"):
-            return Paragraph(element, document._body)
-        if element.tag == qn("w:tbl"):
-            paragraphs = element.xpath(".//w:p")
-            if paragraphs:
-                return Paragraph(paragraphs[-1], document._body)
-    return None
-
-
-def _add_field(paragraph, instruction: str) -> None:
-    run = paragraph.add_run()
-    begin = OxmlElement("w:fldChar")
-    begin.set(qn("w:fldCharType"), "begin")
-    code = OxmlElement("w:instrText")
-    code.set(qn("xml:space"), "preserve")
-    code.text = instruction
-    separate = OxmlElement("w:fldChar")
-    separate.set(qn("w:fldCharType"), "separate")
-    text = OxmlElement("w:t")
-    text.text = "1"
-    end = OxmlElement("w:fldChar")
-    end.set(qn("w:fldCharType"), "end")
-    run._r.extend((begin, code, separate, text, end))
-
-
-def _paragraph_bottom_border(paragraph, *, color: str, size: str) -> None:
-    properties = paragraph._p.get_or_add_pPr()
-    borders = properties.find(qn("w:pBdr"))
-    if borders is None:
-        borders = OxmlElement("w:pBdr")
-        properties.append(borders)
-    bottom = OxmlElement("w:bottom")
-    bottom.set(qn("w:val"), "single")
-    bottom.set(qn("w:sz"), size)
-    bottom.set(qn("w:space"), "1")
-    bottom.set(qn("w:color"), color)
-    borders.append(bottom)
-
-
 def _qr_matrix(payload: str):
     import cv2
 
@@ -974,18 +697,6 @@ def _qr_png(payload: str) -> bytes:
     if not success:
         raise PaperRenderError("page identity QR could not be encoded")
     return bytes(encoded)
-
-
-def _all_paragraphs(document: Document):
-    for paragraph in document.paragraphs:
-        yield paragraph
-    for table in document.tables:
-        for row in table.rows:
-            for cell in row.cells:
-                yield from cell.paragraphs
-    for section in document.sections:
-        yield from section.header.paragraphs
-        yield from section.footer.paragraphs
 
 
 def _normalized_text(value: object) -> str:
@@ -1061,7 +772,6 @@ def snapshot_records(value: object) -> list[dict[str, Any]]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return []
     return [dict(item) for item in value if isinstance(item, Mapping)]
-
 
 
 def _file_sha256(path: Path) -> str:

@@ -9,12 +9,12 @@
   --color-overlay-mask: rgba(30, 36, 61, 0.32);
 
   --color-border-subtle: #eaeef6;
-  --color-border-default: #dfe3ef;
+  --color-border-default: #e0e4f0;
   --color-border-strong: #c8cee2;
   --color-preview-table-border: color-mix(in srgb, var(--color-text-secondary) 72%, var(--color-bg-surface));
 
   --color-text-primary: #20243d;
-  --color-text-secondary: #4b526b;
+  --color-text-secondary: #555f79;
   --color-text-muted: #616a83;
 
   --color-accent: #5151cd;
@@ -25,18 +25,25 @@
   --color-chart-medium: #696ad8;
   --color-chart-strong: var(--color-accent-active);
 
-  --color-success: #2f7d5c;
-  --color-success-subtle: rgba(47, 125, 92, 0.1);
-  --color-warning: #8c490f;
-  --color-warning-subtle: #fff2df;
-  --color-danger: #b3402a;
-  --color-danger-subtle: #fff0ec;
-  --color-info: #496579;
+  /* 图形用明黄，浅黄底上用正文色。涨跌数字和标签文字单独保证对比度。 */
+  --color-success: #13805e;
+  --color-success-ink: #147759;
+  --color-success-subtle: #e8f7f1;
+  --color-warning-mark: #ffce41;
+  --color-warning-active: #ffbe23;
+  --color-warning: var(--color-text-primary);
+  --color-warning-subtle: #fff6d8;
+  --color-warning-line: color-mix(in srgb, var(--color-warning-mark) 62%, var(--color-bg-surface));
+  --color-danger: #cf3f4c;
+  --color-danger-ink: #c33543;
+  --color-danger-subtle: #fff1f1;
+  --color-info: #087c95;
+  --color-info-ink: #015b77;
   --color-info-subtle: #edf3f7;
-  --color-ai: #4c49b7;
-  --color-ai-subtle: #eeefff;
-  --color-teacher: #116453;
-  --color-teacher-subtle: #e5f5ef;
+  --color-ai: var(--color-accent);
+  --color-ai-subtle: var(--color-accent-subtle);
+  --color-teacher: var(--color-success-ink);
+  --color-teacher-subtle: var(--color-success-subtle);
 
   /* 鸢尾蓝与雾银导航，状态色继续表达原有业务含义。 */
   --sidebar-bg: var(--color-bg-surface);
@@ -47,15 +54,15 @@
   --sidebar-hover: var(--color-bg-subtle);
   --sidebar-active-bg: var(--color-accent);
   --sidebar-active-ink: var(--color-bg-surface);
-  --sidebar-active-bar: #5151cd;
+  --sidebar-active-bar: var(--color-accent);
   --sidebar-card-bg: var(--color-bg-subtle);
   --sidebar-card-border: var(--color-border-default);
   --sidebar-card-border-strong: var(--color-border-strong);
-  --sidebar-status-done: #2f7d5c;
+  --sidebar-status-done: var(--color-success-ink);
   --sidebar-status-run: #3465ad;
-  --sidebar-status-attention: #89621e;
-  --sidebar-status-danger: #b3402a;
-  --sidebar-brand-mark: #5151cd;
+  --sidebar-status-attention: var(--color-warning);
+  --sidebar-status-danger: var(--color-danger-ink);
+  --sidebar-brand-mark: var(--color-accent);
   --sidebar-focus-ring: 0 0 0 3px rgba(81, 81, 205, 0.2);
 
   --font-family-sans: "Segoe UI", "Microsoft YaHei UI", "PingFang SC",

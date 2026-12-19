@@ -102,11 +102,11 @@ export const questionBankRouteDefinition = {
 
 export const questionAssemblyRouteDefinition = {
   id: 'question-assembly',
-  label: '组卷工作台',
+  label: '组卷篮',
   path: '/question-assembly',
-  title: '组卷工作台',
-  description: '从题库选择试题，整理顺序和分节，并导出练习试卷',
-  breadcrumb: '组卷工作台',
+  title: '组卷篮',
+  description: '汇总已选题目，调整试卷排版并导出',
+  breadcrumb: '组卷篮',
   icon: 'assembly',
 } as const satisfies WorkspaceRouteDefinition
 

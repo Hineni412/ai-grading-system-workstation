@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>考后讲评 · 数学课堂</title>
+<!--math--><style>/*stage*/</style>
+</head>
+<body>
+<div id="frame">
+  <header>
+    <button data-act="menu" id="menu">目录</button>
+    <button data-act="order" id="order"></button>
+    <span id="course"></span><strong id="chapter"></strong>
+    <nav id="tabs" aria-label="同题子页"></nav>
+    <button id="question" data-act="question" aria-expanded="false" aria-controls="drawer" aria-keyshortcuts="Q">查看原题 (Q)</button>
+    <button data-act="board" id="board">半屏白板</button>
+    <button data-act="full" id="full">全屏</button>
+  </header>
+  <main id="stage"></main>
+  <canvas id="ink" aria-label="板书画布"></canvas>
+  <aside id="drawer" hidden></aside>
+  <section id="pens" hidden>
+    <button data-act="tool" data-tool="pen">画笔</button>
+    <button data-act="tool" data-tool="marker">荧光笔</button>
+    <button data-act="tool" data-tool="eraser">橡皮</button>
+    <button data-act="clear">清屏</button>
+    <button data-act="pens">收起</button>
+  </section>
+  <footer>
+    <button data-act="jump" data-id="0">考情</button>
+    <button data-act="jump" data-id="1">专题</button>
+    <nav id="filters" aria-label="题目范围">
+      <button data-act="easy">易错题</button><button data-act="all">全部题</button>
+    </nav>
+    <nav id="rail" aria-label="题号快选"></nav>
+    <button data-act="pens" id="penButton">板书</button>
+    <button data-act="prev" aria-label="上一页">←</button>
+    <span id="page"></span>
+    <button data-act="next" aria-label="下一页">→</button>
+    <button id="track" aria-label="按进度跳转"><span id="progress"></span></button>
+  </footer>
+  <dialog id="modal"><button class="close" data-act="close" aria-label="关闭">×</button>
+    <h2 id="title"></h2><section id="contents"></section></dialog>
+</div>
+<script id="lesson" type="application/json"><!--payload--></script>
+<script>/*player*/</script>
+</body>
+</html>

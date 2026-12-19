@@ -110,19 +110,20 @@
   border: 0; border-radius: 0;
   display: grid; grid-template-columns: minmax(0, 1fr); align-content: center; gap: var(--space-1);
   width: 100%; min-height: clamp(56px, 6.7vh, 62px); text-align: left; padding: var(--space-1) var(--space-3);
-  border-left: 3px solid transparent; border-bottom: 1px solid var(--color-border-subtle); line-height: 1.4;
+  border-bottom: 1px solid var(--color-border-subtle); line-height: 1.4;
   background: var(--card); cursor: pointer;
 }
 .ca-need:hover{background:var(--color-bg-subtle)}
-.ca-need.is-selected{border-left-color:var(--color-accent);background:var(--color-accent-subtle)}
+.ca-need.is-selected { background: var(--color-bg-selected); }
 .ca-need:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
 .ca-need-top, .ca-need-sub { display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .ca-need-top strong { font-size: var(--font-size-dense); color: var(--color-text-primary); }
 .ca-need-top .ca-badge, .ca-need-sub .ca-badge { margin: 0; padding: 0 var(--space-1); color: var(--color-success); background: var(--color-success-subtle); }
 .ca-pill, .ca-need-sub small, .ca-need-sub .ca-badge { margin-inline-start: auto; flex: none; }
 .ca-pill { color: var(--color-text-secondary); font-weight: var(--font-weight-medium); }
-.ca-need.is-selected .ca-need-top strong, .ca-need.is-selected .ca-pill.is-num { color: var(--color-accent); }
-.ca-pill.is-red { color: var(--color-danger); }
+.ca-need.is-selected .ca-need-top strong { color: var(--color-accent-hover); }
+.ca-pill.is-red { color: var(--color-danger-ink); }
+.ca-pill.is-amber { background: var(--color-warning-subtle); border-radius: var(--radius-tag); }
 .ca-pill.is-amber, .ca-low-confidence { color: var(--color-warning); }
 .ca-need-sub { color: var(--color-text-muted); }
 .ca-need-sub > span + span:not(.ca-badge)::before, .ca-figure::before { content: "·"; color: var(--color-text-muted); margin-inline-end: 6px; }
@@ -163,7 +164,7 @@
   background: var(--color-border-strong); border-radius: 50%;
 }
 .ca-mastery .is-red { background: var(--color-danger); }
-.ca-mastery .is-amber { background: var(--yz-mastery-amber); }
+.ca-mastery .is-amber { background: var(--color-warning-mark); }
 .ca-rel-strip { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); position: relative; min-width: 0; }
 .ca-rel-label { color: var(--color-text-muted); flex: none; }
 .ca-rel-scroll { display: flex; gap: var(--space-1); flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: thin; padding: 2px; }
@@ -321,25 +322,46 @@
 .ca-exam-error__label { display:inline-flex; align-items:center; gap:var(--space-1); color:var(--color-danger); }
 .ca-exam-error__label svg { flex:none; }
 .ca-matching > .ca-head > .ca-muted { line-height: var(--line-height-tight); }
-.ca-candidate { padding: 14px 16px; margin: 0 0 12px; }
+.ca-coverage-line {
+  display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2);
+  padding: var(--space-2) 0; color: var(--color-text-secondary); font-size: var(--font-size-caption);
+}
+.ca-coverage-line progress { flex: 1 1 80px; min-width: 0; height: 7px; accent-color: var(--color-accent); }
+.ca-coverage-line b, .ca-candidate-gain b { color: var(--color-accent-hover); }
+.ca-candidate.question-surface {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin: 0 0 var(--space-3);
+}
+.ca-candidate-main { min-width: 0; padding-inline-end: var(--space-4); }
+.ca-candidate > :not(.ca-candidate-main, .ca-candidate-foot) { grid-column: 1 / -1; }
 .ca-cand-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;margin-bottom:var(--space-2)}
 .ca-cand-title{display:flex;align-items:baseline;flex:1 1 15em;min-width:0;flex-wrap:wrap;gap:var(--space-1) var(--space-2)}
-.ca-cand-title strong{font-size:var(--font-size-dense);overflow-wrap:anywhere}
-.ca-cand-context { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin-bottom: var(--space-2); }
+.ca-cand-title strong{overflow-wrap:anywhere}
+.ca-cand-context { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); margin-top: var(--space-3); }
 .ca-candidate-task { min-width: 0; margin: 0; color: var(--color-text-secondary); font-size: var(--font-size-caption); overflow-wrap: anywhere; }
-/* 入篮后，同目标的其他卡片可能变为换题。让标题始终按同一宽度换行。 */
-.ca-cand-actions {
-  --action-width: calc(12em + 2 * var(--control-height-small) + 14px);
-  width: min(100%, var(--action-width)); justify-content: flex-end;
-}
-.ca-cand-actions.has-similar { width: min(100%, var(--action-width) + var(--control-height-small) + 7px); }
-.ca-cand-actions :is(.ca-badge, .ca-block-note) { margin: 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ca-cand-title :is(.ca-badge, .ca-block-note) { margin: 0; min-width: 0; white-space: normal; }
 .ca-block-note { max-width: 16em; overflow-wrap: anywhere; color: var(--color-text-secondary); }
 .ca-candidate-foot {
   display: flex; align-items: center; gap: var(--space-1) 6px; flex-wrap: wrap; font-variant-numeric: tabular-nums;
-  font-size: var(--font-size-caption); color: var(--color-text-secondary); margin-top: var(--space-2);
+  font-size: var(--font-size-caption); color: var(--color-text-secondary);
+  align-content: flex-start; width: 220px; padding-inline-start: var(--space-4);
+  border-inline-start: 1px solid var(--color-border-subtle);
 }
-.ca-suitable b { color: var(--color-text-primary); }
+.ca-suitable, .ca-candidate-controls, .ca-candidate-gain { flex-basis: 100%; }
+.ca-suitable b { color: var(--color-accent); font-size: var(--font-size-h2); line-height: 1.3; }
+.ca-candidate-controls { display: flex; gap: var(--space-1); align-items: center; justify-content: space-between; flex-wrap: wrap; margin-top: var(--space-1); }
+.ca-candidate-controls .ca-tier-trigger { margin: 0; }
+@container (max-width: 645px) {
+  .ca-candidate > .ca-candidate-main, .ca-candidate > .ca-candidate-foot { grid-column: 1 / -1; width: auto; padding-inline: 0; }
+  .ca-candidate > .ca-candidate-foot {
+    margin-block-start: var(--space-2); padding-block-start: var(--space-2);
+    border-inline-start: 0; border-block-start: 1px solid var(--color-border-subtle);
+  }
+  .ca-candidate-foot :is(.ca-suitable, .ca-candidate-gain, .ca-candidate-controls) { flex-basis: auto; }
+  .ca-candidate-controls { margin-inline-start: auto; }
+}
 .ca-candidate-foot .ca-badge { margin: 0; }
 .ca-verified { color: var(--color-success); }
 .ca-candidate-hint { overflow-wrap: anywhere; }

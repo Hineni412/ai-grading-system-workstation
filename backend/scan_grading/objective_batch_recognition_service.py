@@ -11,19 +11,21 @@ from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import ExitStack
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw
 
 from backend.answer_regions.answer_region_geometry import scaled_region_bbox
+from backend.media.image_preprocessor import open_grading_page
 from backend.scan_grading.scoring_prompt_rules import (
     objective_response_format,
     CHOICE_GRADING_RULES, FILL_GRADING_RULES, FILL_UNDERLINE_READING_RULES, OBJECTIVE_GRADING_RULES,
 )
 from backend.scan_grading.answer_key_utils import answer_forms_map, rubric_for_prompt
 from backend.scan_grading.equivalence_engine import filter_fixed_answer_steps
-from backend.scan_grading.solution_answer_guard import answer_location_metadata, evidence_box_on_page
+from backend.scan_grading.solution_answer_guard import answer_location_metadata, evidence_box_on_page, grading_request_failure
 from backend.scan_grading.answer_normalizer import (
     SCORE_BAIT_REVIEW_REASON,
     grading_item_bait_status,
@@ -329,7 +331,7 @@ def run_objective_batch_recognition(
         except LLMRequestDeferred:
             raise
         except Exception as exc:
-            reason = str(exc) or "objective_paper_model_failed"
+            reason = grading_request_failure(exc, "objective_paper_model_failed")
             return {
                 "usage": None,
                 "accepted": [],
@@ -664,7 +666,7 @@ class ObjectivePaperAtlasBuilder:
                 source_path = Path(source_value)
                 if not source_path.exists():
                     continue
-                with Image.open(source_path) as source_image:
+                with open_grading_page(source_path) as source_image:
                     rgb = source_image.convert("RGB")
                     try:
                         width, height = rgb.size
@@ -908,6 +910,7 @@ class ObjectiveBatchRecognitionClient:
             api_key=config["api_key"],
             base_url=config["base_url"],
             policy_profile=config.get("policy_profile"),
+            reasoning_effort=config.get("reasoning_effort"),
         )
         selected_model = model or config["model"]
         kwargs: dict[str, Any] = {
@@ -1080,6 +1083,30 @@ def build_objective_paper_prompt(
     )
 
 
+def _fixed_score_conflict(spec, answer, score):
+    """仅检查单一固定选项和明确的无单位定值。保留模型分数和原始读法。"""
+    forms = spec.standard_answer
+    if isinstance(forms, (list, tuple)) and len(forms) == 1:
+        forms = forms[0]
+    if not isinstance(forms, str) or not answer:
+        return False
+    target = forms.strip()
+    if spec.question_type == "choice":
+        target = _normalize_choice_text(target)
+        if not (re.fullmatch("[A-Z]", target) and re.fullmatch("[A-Z]", answer)):
+            return False
+        equal = answer == target
+    else:
+        steps = [s for part in spec.rubric.get("parts") or () for s in part.get("steps") or ()]
+        if len(steps) != 1 or steps[0].get("answer_kind") != "fixed":
+            return False
+        target = target.replace("−", "-")
+        if not all(re.fullmatch(r"[+-]?\d{1,16}(?:\.\d{1,12})?", v) for v in (answer, target)):
+            return False
+        equal = Decimal(answer) == Decimal(target)
+    return equal != (score == spec.max_score)
+
+
 def validate_objective_paper_response(
     *,
     response: dict[str, Any],
@@ -1165,13 +1192,14 @@ def validate_objective_paper_response(
         elif score not in (0, spec.max_score):
             score_issue = "invalid_objective_score_scale"
         answer_keys = ("recognized_answer",) if spec.question_type == "choice" else ("raw_answer", "recognized_answer")
-        if not any(isinstance(item.get(key), str) for key in answer_keys):
+        if not score_issue and not any(isinstance(item.get(key), str) for key in answer_keys):
             score_issue = "missing_answer_field"
         if item.get("question_type") not in (None, spec.question_type):
             score_issue = "question_type_mismatch"
         if score_issue:
             review.append(_manifest_review_item(manifest_item, spec, score_issue, confidence,
-                recognized_answer=item.get("raw_answer") if spec.question_type == "fill_blank" else item.get("recognized_answer")))
+                recognized_answer=(item.get("raw_answer") if spec.question_type == "fill_blank" else None)
+                or item.get("recognized_answer")))
             continue
 
         if spec.question_type == "choice":
@@ -1179,7 +1207,7 @@ def validate_objective_paper_response(
             normalized_answer = _normalize_choice_text(answer)
         else:
             answer = item.get("raw_answer")
-            if answer is None:
+            if not str(answer or "").strip():
                 answer = item.get("recognized_answer") or ""
             answer = str(answer).strip()
             if answer.casefold() in {"blank", "empty", "unanswered", "空白", "未作答"}:
@@ -1211,6 +1239,8 @@ def validate_objective_paper_response(
         readings = item.get("candidate_readings")
         if _candidate_scores_conflict(readings, spec, score, option_labels):
             blocking_issue = blocking_issue or "conflicting_candidate_scores"
+        if item.get("answer_state") == "clear" and _fixed_score_conflict(spec, normalized_answer, score):
+            blocking_issue = blocking_issue or "fixed_score_conflict"
         if item.get("answer_state") in {"blank", "discarded_only"} and score != 0:
             blocking_issue = blocking_issue or "answer_state_score_conflict"
         deduction_reason = str(item.get("deduction_reason") or "")
@@ -1268,7 +1298,7 @@ def validate_objective_paper_response(
             extra_metadata = {**(extra_metadata or {}), "prompt_injection_detected": True}
         if final_reason in {
             "missing_choice_option_labels", "choice_option_labels_conflict",
-            "choice_outside_option_labels", "conflicting_candidate_scores",
+            "choice_outside_option_labels", "conflicting_candidate_scores", "fixed_score_conflict",
         }:
             final_reason = _objective_review_reason(final_reason)
         final_score = 0.0 if bait_status == "hard_zero" else float(score)
@@ -1315,7 +1345,12 @@ def _candidate_scores_conflict(readings: Any, spec: ObjectiveQuestionSpec, score
         awarded = reading.get("score_awarded")
         if awarded in (0, spec.max_score) and awarded != score:
             return True
-        if can_verify_choice:
+        if spec.question_type == "fill_blank":
+            # 同报零分也可能漏掉正确读法。沿用单一固定数值校验，只标复核，不改分。
+            text = reading.get("answer")
+            if isinstance(text, str) and _fixed_score_conflict(spec, normalize_answer_text(text), score):
+                return True
+        elif can_verify_choice:
             label = _normalize_choice_text(reading.get("answer"))
             if label == "MULTIPLE" or re.fullmatch(r"[A-Z]", label):
                 expected = spec.max_score if label in correct_labels else 0
@@ -1502,6 +1537,9 @@ def _objective_review_reason(reason: str) -> str:
         "paper_key_mismatch": "返回的答卷标识不一致，本份结果未被采纳。",
         "equivalence_uncertain": "暂不能确认该数学表达式是否等价，需要教师确认。",
         "missing_model_score": "AI 未返回可用分数，本题未评分。",
+        "fixed_score_conflict": "识读结果与固定答案对应的分数不一致，请核对笔迹和给分。",
+        "request_timeout": "批改请求超时，本题未评分。",
+        "response_format_error": "批改返回未通过严格结构校验，本题未评分。",
         "invalid_model_score": "AI 返回的分数不是满分范围内的有效整数，本题未评分。",
         "invalid_objective_score_scale": "AI 返回的分数不符合本题全对全错的评分规则，本题未评分。",
         "missing_answer_field": "AI 未返回有效作答内容，本题未评分。",
@@ -1510,7 +1548,7 @@ def _objective_review_reason(reason: str) -> str:
         "missing_choice_option_labels": "未能确定本题实际选项字母，需要教师核对。",
         "choice_option_labels_conflict": "识别出的选项字母集合与题面资料冲突，需要教师核对。",
         "choice_outside_option_labels": "识别结果不在本题选项字母集合内，需要教师核对。",
-        "conflicting_candidate_scores": "不同合理读法对应不同分数，需要教师核对。",
+        "conflicting_candidate_scores": "不同读法得分不同，或候选读法与给分不符，请核对。",
     }
     return labels.get(str(reason or "").strip(), "客观题结果存在不确定性，需要教师确认。")
 

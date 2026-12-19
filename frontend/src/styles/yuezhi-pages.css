@@ -30,13 +30,6 @@
   & .workbench-banner .graphic { border-radius: var(--radius-panel); }
 }
 
-:root .app-shell .results-panel--matrix,
-:root [data-slot="sheet-content"].results-drawer {
-  --score-high: var(--yz-score-full);
-  --score-mid: var(--yz-score-partial);
-  --score-low: var(--yz-score-zero);
-}
-
 :root .app-shell {
   & .results-panel { border-color: var(--color-border-default); background: var(--color-bg-surface); }
   & .overview__controls {
@@ -60,7 +53,7 @@
     --gray: var(--color-text-secondary);
     --dim: var(--color-text-muted);
     --forest: var(--color-teacher);
-    --rose: var(--color-danger);
+    --rose: var(--color-danger-ink);
     --fade: var(--color-bg-subtle);
     --hair: var(--color-border-subtle);
   }
@@ -85,7 +78,6 @@
   & .score-review .rubric-part__heading { background: var(--color-bg-subtle); }
   & .score-review .rubric-unit-card:has(.pin.active:not(.excluded, .structural)) {
     background: var(--color-bg-selected);
-    box-shadow: inset 3px 0 var(--color-accent);
     border-radius: var(--radius-tag);
   }
   & .score-review .rubric-unit-card__score:not(:focus, [aria-invalid="true"], :disabled) {

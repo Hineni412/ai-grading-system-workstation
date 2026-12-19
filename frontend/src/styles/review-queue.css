@@ -51,7 +51,7 @@
 .review-question-next { flex: none; align-self: center; margin-inline: 4px 8px; }
 .review-student-strip { border-top: 1px solid var(--color-border-default); }
 .review-student-strip .review-student-strip__chip { padding: 5px 10px 7px; }
-.review-student-strip__chip:not([aria-current="true"]) { background: var(--review-score-background, var(--color-bg-surface)); color: var(--review-score-color, var(--color-text-primary)); }
+.review-student-strip__chip:not([aria-current="true"]) { background: var(--review-score-background, var(--color-bg-surface)); color: var(--color-text-primary); }
 .review-student-strip strong { font-size: var(--font-size-dense); }
 .review-student-strip__nav {
   flex: none; }
@@ -77,7 +77,7 @@
 .review-batch-toolbar .review-batch-toolbar__marks { gap: 6px; white-space: nowrap; }
 .review-answer-sheet { display: flex; flex-direction: column; min-width: 0; padding: 0 12px 12px; border: 1px solid var(--color-border-default); border-radius: var(--radius-panel); background: var(--color-bg-surface); box-shadow: var(--shadow-raised); }
 .review-answer-sheet[data-score-status="ungraded"] { border-color: var(--color-info); }
-.review-answer-sheet[data-score-status="ai_review"] { border-color: var(--color-warning); }
+.review-answer-sheet[data-score-status="ai_review"] { border-color: var(--color-warning-line); }
 .review-answer-sheet[data-score-status="failed"] { border-color: var(--color-danger); }
 .review-answer-sheet__identity {
   position: sticky; inset-block-start: 0; z-index: 1; display: flex; min-width: 0;

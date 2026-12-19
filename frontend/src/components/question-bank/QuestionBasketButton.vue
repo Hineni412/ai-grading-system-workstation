@@ -9,12 +9,13 @@ withDefaults(defineProps<{
   pressed?: boolean | null
   disabled?: boolean
   label?: string
+  caption?: string
   title?: string
   size?: 'default' | 'small' | 'compact'
   variant?: 'ghost' | 'secondary' | 'primary'
 }>(), {
   pressed: null,
-  label: '加入试卷篮',
+  label: '加入组卷篮',
   variant: 'secondary',
 })
 </script>
@@ -22,9 +23,10 @@ withDefaults(defineProps<{
 <template>
   <AppIconButton
     class="question-basket-button"
+    :caption="caption"
     :disabled="disabled || assembly.loadState === 'loading' || assembly.loadState === 'error'"
-    :label="pressed && label === '加入试卷篮' ? '移出试卷篮' : label"
-    :title="title || (pressed && label === '加入试卷篮' ? '移出试卷篮' : label)"
+    :label="pressed && label === '加入组卷篮' ? '移出组卷篮' : label"
+    :title="title || (pressed && label === '加入组卷篮' ? '移出组卷篮' : label)"
     :aria-pressed="pressed ?? undefined"
     :icon="pressed ? Check : ShoppingBasket"
     :size="size"

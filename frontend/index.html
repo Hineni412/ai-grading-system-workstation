@@ -3,6 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- workbench-entry -->
     <script>
       // 先发出本次导航的读取，页面启动后仍要核对已选考试与学期。
       if (!/^\/design-system\/?$/i.test(location.pathname)) {
@@ -12,18 +13,29 @@
         link.fetchPriority = 'high'
         link.crossOrigin = 'anonymous'
         link.href = '/api/sessions'
+        let primary = link
+        if (location.pathname === '/sessions') {
+          try {
+            const id = Number(localStorage.getItem('ai-grading:selected-session:v1'))
+            if (Number.isSafeInteger(id) && id > 0) {
+              const workspace = link.cloneNode()
+              primary = workspace
+              workspace.href = '/api/sessions/' + id + '/config/workspace'
+            }
+          } catch { /* 页面确认考试后仍会正常读取。 */ }
+        }
         if (location.pathname === '/' || location.pathname === '/workbench') {
           let id, volume
           try {
-            id = Number(localStorage.getItem('ai-grading:selected-session:v1'))
+            const selected = localStorage.getItem('ai-grading:selected-session:v1')
+            if (/^\d+$/.test(selected)) id = Number(selected)
             volume = localStorage.getItem('ai-grading:curriculum-scope:v1')?.trim()
           } catch { /* 存储不可用时使用普通的考试列表请求。 */ }
           if (Number.isSafeInteger(id) && id > 0) {
             const params = new URLSearchParams({ session_id: String(id) })
             if (volume) params.set('curriculum_volume_id', volume)
             params.set('landing', 'true')
-            link.id = 'workbench-initial'
-            link.href = '/api/workbench/initial?' + params
+            window.startWorkbench?.('/api/workbench/initial?' + params, prepareSidebar)
           } else if (!volume) {
             // 尚未选择考试时仍然保留空选择，同时读取最近考试。
             const recent = document.createElement('link')
@@ -34,18 +46,29 @@
             document.head.append(recent)
           }
         }
-        document.head.append(link)
-        for (const href of [
-          '/api/jobs?status=queued&status=running&status=paused&page_size=50',
-          '/api/question-bank/curriculum?include_knowledge_points=false',
-        ]) {
-          const preload = document.createElement('link')
-          preload.rel = 'preload'
-          preload.as = 'fetch'
-          preload.crossOrigin = 'anonymous'
-          preload.href = href
-          document.head.append(preload)
+        function prepareSidebar() {
+          for (const href of [
+            '/api/jobs?status=queued&status=running&status=paused&page_size=50',
+            '/api/question-bank/curriculum?include_knowledge_points=false',
+          ]) {
+            const preload = document.createElement('link')
+            preload.rel = 'preload'
+            preload.as = 'fetch'
+            preload.crossOrigin = 'anonymous'
+            preload.href = href
+            document.head.append(preload)
+          }
         }
+        // 首先把连接留给当前页面。应用已启动或首屏请求失败时由各模块正常读取。
+        if (location.pathname === '/sessions') {
+          primary.addEventListener('load', () => {
+            if (document.getElementById('app')?.hasChildNodes()) return
+            if (primary !== link) document.head.append(link)
+            prepareSidebar()
+          }, { once: true })
+        } else if (!window.workbenchEntry) prepareSidebar()
+        if (!window.workbenchEntry) document.head.append(primary)
+        delete window.startWorkbench
       }
     </script>
     <link rel="icon" type="image/svg+xml" href="/src/assets/brand-mark.svg" />

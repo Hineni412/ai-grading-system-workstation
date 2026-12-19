@@ -2,7 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
-import { defineConfig, type ServerOptions } from 'vite'
+import { build, defineConfig, type Plugin, type ServerOptions } from 'vite'
 
 import { JS_CHUNK_FILE_NAME_PATTERN } from './vite.adblock-filenames'
 
@@ -25,8 +25,59 @@ export const serverConfig = {
   },
 } satisfies ServerOptions
 
+// 入口使用同一份 TypeScript 数据校验和进度计算，独立打包，不等待 Vue 模块图。
+async function buildWorkbenchEntry() {
+  const entry = fileURLToPath(new URL('./src/components/workbench/entry.ts', import.meta.url))
+  const output = await build({
+    configFile: false, publicDir: false, logLevel: 'error',
+    build: {
+      write: false,
+      rolldownOptions: { input: entry, output: { format: 'iife' } },
+    },
+  })
+  if (!('output' in output) || output.output.length !== 1 || output.output[0]?.type !== 'chunk') {
+    throw new Error('工作台首屏必须能独立运行')
+  }
+  return output.output[0].code.replace(/<\/script/gi, '<\\/script')
+}
+
+function workbenchEntry(): Plugin {
+  let script: string | undefined
+  return {
+    name: 'workbench-entry',
+    handleHotUpdate() { script = undefined },
+    transformIndexHtml: {
+      order: 'post',
+      async handler(html, context) {
+        script ??= await buildWorkbenchEntry()
+        // 生产构建中仍并行下载原入口及样式。仅在工作台有选中考试时让出第一帧，
+        // 避免全局样式计算和 Vue 求值把已经读到的考试推到下一次绘制。
+        if (context.bundle) {
+          const moduleTag = /<script type="module" crossorigin src="([^"]+)"><\/script>/
+          if (moduleTag.test(html)) {
+            html = html.replace(/<link rel="stylesheet" crossorigin /g, '<link rel="preload" as="style" data-entry crossorigin ')
+              .replace(moduleTag, (_, src: string) => `<link rel="modulepreload" crossorigin href="${src}">
+    <script type="module">
+      if (window.workbenchEntry) await window.workbenchEntry.frame
+      await Promise.all(Array.from(document.querySelectorAll('link[data-entry]'), link =>
+        new Promise(resolve => {
+          link.onload = link.onerror = resolve
+          link.rel = 'stylesheet'
+        })
+      ))
+      await import(${JSON.stringify(src)})
+    </script>`)
+          }
+        }
+        return html.replace('<!-- workbench-entry -->', () =>
+          `<script>if (location.pathname === '/' || location.pathname === '/workbench') {${script}}</script>`)
+      },
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [vue(), tailwindcss()],
+  plugins: [vue(), tailwindcss(), workbenchEntry()],
   optimizeDeps: { entries: ['index.html'] },
   build: {
     rolldownOptions: {

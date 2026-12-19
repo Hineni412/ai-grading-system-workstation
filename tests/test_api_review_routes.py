@@ -814,6 +814,9 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
     base = f"/api/sessions/{session_id}"
     queue = client.get(f"{base}/review/questions/Q1/items").json()
     assert queue["total"] == 2
+    review = ReviewApplicationService(db)
+    session = db.sessions.get_grading_session(session_id)
+    assert review.ai_review_summary(session_id, session) == {"question_count": 1, "item_count": 2}
     assert client.get(f"{base}/results-center").json()["summary"]["needs_review_item_count"] == 2
     overview = client.get(f"{base}/results-center?include_items=false").json()
     assert overview["summary"]["needs_review_item_count"] == 2
@@ -842,6 +845,7 @@ def test_confirm_with_remaining_pending_item_does_not_trigger_pipeline(
     assert len(pending) == 1 and pending[0]["detail_id"] != detail_id
     snapshot = client.get(f"{base}/results-center").json()
     assert snapshot["summary"]["needs_review_item_count"] == 1
+    assert review.ai_review_summary(session_id, session) == {"question_count": 1, "item_count": 1}
     overview = client.get(f"{base}/results-center?include_items=false").json()
     assert overview == {**snapshot, "students": [{**student, "items": []} for student in snapshot["students"]]}
     assert next(item for student in snapshot["students"] for item in student["items"]
@@ -1805,28 +1809,38 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     import backend.api.app  # 单独运行本用例时也先初始化应用，再加载路由。
     from backend.api.routers.training import _key_step_type_stats
     from question_bank.taxonomy.key_step_prerequisites import (
-        catalog, prerequisites, release_prerequisites, validate_prerequisites,
+        catalog, contextual_prerequisites, describe, prerequisites, release_prerequisites, validate_prerequisites,
     )
 
     names, graph, _ = catalog()
     validate_prerequisites(graph)
     root = "sk_bnu24_math_g8_upper_2_3_107"
-    hot, _, good, _ = graph[root]
+    hot = "sk_bnu24_math_g8_upper_2_3_105"
+    good = "sk_bnu24_math_g8_upper_2_3_109"
     warn = "sk_bnu24_math_g7_upper_2_4_201"
-    support = "sk_bnu24_math_g7_upper_5_2_101"
+    support = "sk_bnu24_math_g7_lower_1_3_201"
+    assert support not in prerequisites(root)
     assert prerequisites(root, [support, "kp_bad", root]) == (support, *graph[root])
     with pytest.raises(ValueError, match="成环"):
         validate_prerequisites({**graph, root: (root,)})
     with pytest.raises(ValueError, match="无法追溯"):
         validate_prerequisites({**graph, root: ()})
-    assert all(prerequisites(k) for k in graph if "_g8_" in k or "_g9_" in k)
+    assert {k for k in graph if not prerequisites(k) and ("_g8_" in k or "_g9_" in k)} == {
+        "sk_bnu24_math_g8_upper_1_1_101", "sk_bnu24_math_g8_upper_3_1_201",
+        "sk_bnu24_math_g8_upper_7_2_202", "sk_bnu24_math_g8_lower_3_2_101",
+        "sk_bnu24_math_g8_lower_6_2_902", "sk_bnu24_math_g8_lower_6_2_cd1ea0cfb4238",
+        "sk_bnu24_math_g9_upper_1_3_902", "sk_bnu24_math_g9_upper_1_3_904",
+        "sk_bnu24_math_g9_upper_1_4_901", "sk_bnu24_math_g9_upper_2_2_981",
+        "sk_bnu24_math_g9_upper_3_1_973", "sk_bnu24_math_g9_upper_3_3_901"}
+    assert release_prerequisites(names) == release_prerequisites(set(names)) == graph
+    assert all(describe(k)[0] == title and not title.startswith("sk_") for k, title in names.items())
     assert set(names) == set(graph)
     # 扩展发布版使用合成身份，验证公开词表之外的章节规则也能接入七年级。
     additions = {f"sk_bnu24_math_g{grade}_{term}_{chapter}_1_9999"
                  for grade, term, chapters in [(8, "upper", 7), (8, "lower", 6), (9, "upper", 6)]
                  for chapter in range(1, chapters + 1)}
     expanded = release_prerequisites(set(names) | additions | {"kp_bad"})
-    assert len(expanded) == 350 and all(expanded[key] for key in additions)
+    assert len(names) == 351 and set(expanded) == names.keys() | additions and all(expanded[key] for key in additions)
     validate_prerequisites(expanded)
     # 扩展词条只在指定小节按名称认领先修。相同词语换到另一节不能套用，也不能覆盖公共身份。
     extension = "sk_bnu24_math_g8_lower_4_3_9999"
@@ -1842,7 +1856,10 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     subtraction = "sk_bnu24_math_g7_upper_2_2_202"
     assert subtraction in graph["sk_bnu24_math_g7_upper_5_2_202"] and addition in graph[subtraction]
     assert "sk_bnu24_math_g7_upper_5_3_201" in graph["sk_bnu24_math_g8_upper_1_3_102"]
-    assert "sk_bnu24_math_g8_lower_5_3_902" in graph["sk_bnu24_math_g9_lower_2_3_901"]
+    intersection = "sk_bnu24_math_g9_lower_2_3_901"
+    check_root = "sk_bnu24_math_g8_lower_5_3_902"
+    assert check_root not in graph[intersection]
+    assert (check_root, "conditional") in {(k, kind) for k, kind, _ in contextual_prerequisites()[intersection]}
     exams = []
     for exam in (1, 2):
         diagnosis = SessionStepDiagnosis({}, {}, {}, exam, f"合成考试{exam}")
@@ -1864,6 +1881,10 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     repeats = collect_student_key_step_repeats(exams, 1)
     assert {r["key"] for r in repeats["repeated"]} == {root, hot}
     assert repeats["singles"][0]["key"] == warn
+    same = SessionStepDiagnosis({}, {}, {1: {"Q1": exams[0].students[1]["Q1"],
+                                             "Q2": exams[0].students[1]["Q1"]}}, 1, "合成同场")
+    assert not collect_student_key_step_repeats([same], 1)["repeated"]
+    assert not trace({"1": list(observations([same], 1))})["nodes"][root]["repeated_students"]
     assert personal["nodes"][root]["observed"] == 2
     assert personal["nodes"][support]["uncertain"] == 2
     assert personal["paths"][root][warn]["tone"] == "warn"
@@ -1949,12 +1970,333 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     assert "移项未变号" in errors[move]["items"][0]["reason"]
     assert algebra["key_steps"] == [{"key": standard, "name": names[standard]}]
     assert not any(row[2] in {move, multiply} for row in traces["2"])
-    # 同一整理步骤的错误若证据笼统，仍可排查移项、去分母，但不能把先修记成学生独立失分。
+    # 按学生和动作跨场统计，机制只细分。同问的重复证据不增加次数。
+    from backend.action_repeats import foundations
+    from backend.cause_evidence import Paper, _row
+    from backend.cause_analysis import Analysis
+    from backend.step_trace import record_pattern
+    expand = "sk_bnu24_math_g7_upper_3_2_202"
+    earlier, latest = Paper(21, {1, 2}), Paper(22, {1, 2})
+    kind, pattern = "符号与变向失误", "去括号时漏变号"
+    def loss(paper, uid, qid, *, state="independent", skill=expand, cause=kind, title=pattern):
+        return _row(paper, uid, qid, "ai", skill=skill, state=state, kind=cause, pattern=title,
+                    context_skill=standard, step="s", name=names[skill])
+    earlier.events.extend([loss(earlier, 1, "Q1"), loss(earlier, 1, "Q2", state="met", cause="", title=""),
+                           loss(earlier, 2, "Q1", cause="漏项/漏乘/系数失误", title="去括号时漏乘括号内的项")])
+    latest.events.extend([loss(latest, 1, "Q1", title="括号内第二项符号错"), loss(latest, 1, "Q1", title=""),
+                          loss(latest, 1, "Q3", title=""),
+                          loss(latest, 2, "Q1"), loss(latest, 1, "Q4", state="carried", title="", cause="")])
+    papers = [latest, earlier]
+    analysis = Analysis(SimpleNamespace(members={1: 1, 2: 2}), papers, "TEST")
+    facts = analysis.detail("skill", expand)["events"]
+    assert {e["uid"] for e in facts if e.get("repeated")} == {1, 2}
+    assert len({e["case_id"] for e in facts if e.get("repeated")}) == 1
+    assert all(pattern not in e["label"] for e in facts if e.get("case_id"))
+    cases, pending = foundations(papers, 1, "skill", standard)
+    assert not pending and len(cases) == 1
+    assert (cases[0]["errors"], cases[0]["observed"], cases[0]["exams"]) == (3, 4, 2)
+    assert cases[0]["pattern"] == ""
+    combined, = foundations(papers, 2, "skill", expand)[0]
+    assert (combined["exams"], combined["errors"], combined["observed"]) == (2, 2, 2)
+    assert {m["kind"]: m["errors"] for m in combined["mechanisms"]} == {kind: 1, "漏项/漏乘/系数失误": 1}
+    assert len(foundations([latest], 1, "skill", expand)[0]) == 1
+    assert foundations([latest], 1, "skill", expand)[0][0]["exams"] == 1
+    from backend.action_repeats import series
+    assert not series([loss(latest, 1, "Q1"), loss(latest, 1, "Q1", cause="公式/运算法则错用"),
+                       loss(latest, 1, "Q2", cause="做了一半没做完"), loss(latest, 1, "Q3", cause="")])
+    # 两个错误动作共用一个评分点。不能把一个机制硬分给两者，也不能漏掉跨场反复。
+    from backend.cause_evidence import _item_events, _deduplicate
+    both = dict(algebra, reason="展开和移项均有误", mechanism=kind,
+                operation_checks=[dict(stable_key=k, state="independent") for k in (expand, move)])
+    record = dict(student_evidence="2(x-1)=8，2x-1=8，2x=8-1", achievement="none")
+    source = dict(active={expand, move, standard}, supporting={}, records={
+        (1, "Q5", "a"): dict(original="a", record=record, valid=False, single=False, part="Q5",
+                            points=[], version="", refs=[], remapped=False)})
+    mixed = Paper(23, {1, 2})
+    mixed.events = _item_events(mixed, 1, "Q5", dict(source="ai", steps=[both]), [], {}, source, {}, True)
+    assert {e["skill"] for e in mixed.events if e.get("action_confirmed")} == {expand, move}
+    assert all(not e["kind"] and not e["pattern"] for e in mixed.events)
+    case, = foundations([mixed, earlier], 1, "skill", expand)[0]
+    assert (case["exams"], case["errors"], case["observed"], case["kind"]) == (2, 2, 3, "")
+    assert case["mechanisms"] == [dict(kind=kind, errors=1)]
+    mixed_analysis = Analysis(SimpleNamespace(members={1: 1, 2: 2}), [mixed, earlier], "TEST")
+    assert [e["uid"] for e in mixed_analysis.detail("skill", expand)["events"] if e.get("repeated")] == [1]
+    first_hit = next(e for e in mixed.events if e["skill"] == expand)
+    assert not series(_deduplicate([first_hit, dict(first_hit, state="met")]))
+    assert not series(_deduplicate([dict(first_hit, kind=kind), dict(first_hit, kind="公式/运算法则错用")]))
+    assert series([first_hit, first_hit])[expand]["errors"] == 1
+    assert not series([dict(first_hit, state="carried"), dict(first_hit, state="uncertain")])
+    # 一次个人分析只能引用该生实际送出的失分步骤。重开、重复点击和失效版本不再次计费。
+    from backend.students.cause_review import pending_review, saved_review
+    from backend.reporting.analysis_report_exporter import AnalysisReportGenerator
+    from backend.reporting.parent_view import recurring_card
+    from backend.students.recurring_causes import History, Review, INPUT_LIMIT
+    from backend.session_analysis import StudentQuestionRecord
+    student = SimpleNamespace(student_id=1, student_name="合成同学", student_code="SYN-001", class_name="合成班")
+    book = History(1, {21: "合成一", 22: "合成二"}, events=earlier.events + latest.events)
+    for exam in book.exams:
+        record = StudentQuestionRecord("Q1", 1, 3, "整题批注不能覆盖步骤", "", "")
+        raw = dict(session_id=exam, assessment_state={})
+        steps = [dict(step_id=s, state=state, reason=note, goal="这是目标")
+                 for s, state, note in [("s", "independent", "括号中第二项未变号"),
+                                        ("t", "independent", "等式右侧没有整体同除"),
+                                        ("m", "met", "错误的旧批注"), ("c", "carried", "沿用前错")]]
+        sources = {s["step_id"]: dict(student_evidence="-(x+2)=-x+2" if s["step_id"] == "s" else "2x=y+3")
+                   for s in steps}
+        book.record(student, record, dict(steps=steps), sources, raw)
+        book.record(student, record, dict(steps=steps), sources, dict(raw, assessment_state={"need_review": True}))
+        book.record(student, StudentQuestionRecord("Q6", 0, 3, "误取了定值", "", "", student_answer="设长度为5，x²＝2"),
+                    {}, {}, raw)
+    view = Review(book)
+    # 不同册中同向且已核实的判定可共用计次，反向、未核实和沿用前错均不补证。
+    earlier_angle = "sk_bnu24_math_g7_lower_2_3_101"
+    proof_angle = "sk_bnu24_math_g8_upper_7_3_202"
+    pair = [dict(uid=1, exam=n, q="Q1", step="s", skill=key, state="independent",
+                 kind="概念/定理混淆或误用", action_confirmed=True)
+            for n, key in [(21, earlier_angle), (22, proof_angle)]]
+    across = Review(replace(book, events=pair + pair))
+    merged, = across.result()["cards"]
+    assert (merged["key"], merged["errors"], merged["exams"]) == (earlier_angle, 2, 2)
+    for changes in (dict(skill="sk_bnu24_math_g8_upper_7_3_201"), dict(state="carried"), dict(uid=2),
+                    dict(action_confirmed=False), dict(kind="缺少推理依据或前提")):
+        assert not Review(replace(book, events=[pair[0], {**pair[1], **changes}])).result()["cards"]
+    # 旧版扩展编号参与过缓存摘要。核对同一份材料后重开，不能因补全名称再次付费。
+    legacy = "sk_bnu24_math_g8_lower_4_3_c0f45a3611d3a"
+    renamed = Review(replace(book, events=[dict(event, skill=legacy) for event in pair]))
+    assert renamed.previous_revision and legacy not in renamed.prompt
+    legacy_path = tmp_path / "cache" / "recurring_causes" / "1" / (renamed.previous_revision + ".json")
+    legacy_path.parent.mkdir(parents=True, exist_ok=True)
+    legacy_path.write_text(json.dumps({"revision": renamed.previous_revision, "groups": []}), encoding="utf-8")
+    assert not pending_review(tmp_path, renamed)
+    assert saved_review(tmp_path, renamed)["cards"][0]["name"] == "用十字相乘法分解二次三项式"
+    assert len(view.sent) == 6 and len(view.prompt) < INPUT_LIMIT
+    assert all(x not in view.prompt for x in ("合成同学", "合成一", "错误的旧批注", "整题批注", "沿用前错"))
+    def finding(label, a, b, quote, writing=False):
+        return dict(action=label, pattern=label, writing=writing, refs=[dict(id=i, quote=quote) for i in (a, b)])
+    assert pending_review(tmp_path, Review(replace(book, skipped=1)))
+    paraphrase = finding("去括号", "1.1", "2.1", "第二项没有变号")
+    paraphrase["pattern"] = "不会给第二项变号"
+    paraphrase["refs"].insert(0, None)
+    checked = view.result(view.validate(dict(groups=[None, paraphrase])))
+    assert [r["quote"] for r in checked["cards"][0]["patterns"][0]["refs"]] == ["第二项未变号"] * 2
+    assert not view.validate(dict(groups=[finding("反转含义", "1.1", "2.1", "第二项已变号"),
+                                          finding("改写算式", "1.1", "2.1", "-x-2")]))
+    assert not view.validate(dict(groups=[finding("误引上标", "1.3", "2.3", "x2=2")]))
+    # 引文真实但结论反转时，保留标准动作计数，不显示错误的说明。
+    reversed_note = dict(paraphrase, pattern="第二项已变号，第一项未变号")
+    guarded = view.result(view.validate(dict(groups=[reversed_note])))
+    assert guarded["cards"][0]["errors"] == 3 and not guarded["cards"][0]["patterns"]
+    # 三场的同一具体错法可能分成前两场、后两场两组。缺码的第三场不扩大标准计数。
+    third = replace(book.facts[0], exam=23)
+    repeated = replace(book, exams={**book.exams, 23: "合成三"}, facts=[*book.facts, third])
+    overlap = finding("漏分配负号", "2.1", "3.1", "第二项未变号")
+    partial = Review(repeated)
+    combined = partial.result(partial.validate(dict(groups=[overlap, paraphrase])))
+    assert not combined["extra"] and combined["cards"] == checked["cards"]
+    unkeyed = Review(replace(repeated, events=[]))
+    only, = unkeyed.result(unkeyed.validate(dict(groups=[paraphrase, overlap])))["extra"]
+    assert {ref["exam"] for ref in only["refs"]} == set(repeated.exams.values())
+    # 旧记录只剩具体批注时保留该步。评分要求、前错沿用和教师改分前的旧判断均不补入。
+    legacy = History(1, book.exams)
+    legacy_record = StudentQuestionRecord("Q3", 0, 3, "", "", "")
+    steps = [dict(step_id=s, state="independent", reason=reason, goal="展开整式") for s, reason in (
+        ("a", "展开时漏乘第二项"), ("b", "卷面依据未达到本步要求：展开整式"), ("c", "漏乘常数项"))]
+    sources = {"a": {}, "b": {}, "c": {"carried_error_from": "a"}}
+    for r in (legacy_record, replace(legacy_record, teacher_score_changed=True)):
+        legacy.record(student, r, dict(steps=steps), sources, dict(session_id=21))
+    assert [(f.step, f.ink, f.note) for f in legacy.facts] == [("a", "", "展开时漏乘第二项")]
+    # 旧步骤有独立证据时，即使模型返回空数组也能核对到早学动作。
+    from backend.students.recurring_causes import Fact
+    old_steps = [
+        Fact(21, "P1", "a", "", "平方差写成两项之和，符号错误", "运用平方差公式展开"),
+        Fact(22, "P2", "b", "7+2", "平方差计算错误", "由平方差公式得结果"),
+        Fact(21, "P3", "c", "将7a的值当作a代回", "代入错误", "代入消元"),
+        Fact(22, "P4", "d", "a=4b+7÷6", "应写a=(4b+7)/6", "等式变形后代入"),
+    ]
+    old_history = History(1, book.exams, facts=old_steps + [old_steps[2]])
+    local = Review(old_history).result([])
+    assert {(c["volume"], c["exams"], c["errors"]) for c in local["cards"]} == {(1, 2, 2), (2, 2, 2)}
+    assert len(local["cards"]) == 2 and not local["extra"]
+    assert any("整体同除" in c["name"] for c in local["cards"])
+    from question_bank.taxonomy.linked_operations import FORMULA
+    broad = loss(earlier, 1, "P1", skill=FORMULA, cause="公式/运算法则错用")
+    paired = Review(replace(old_history, events=[dict(broad, step="a")]))
+    formula = finding("平方差公式", "1.1", "2.1", "平方差")
+    linked = paired.result(paired.validate(dict(groups=[formula])))
+    assert not linked["extra"] and sum(len(c["patterns"]) for c in linked["cards"]) == 1
+    counterexamples = [old_steps[0], old_steps[2],
+                       replace(old_steps[1], note="平方差计算错误已改正"),
+                       replace(old_steps[1], note="计算错误"),
+                       replace(old_steps[1], goal="逆用平方差公式分解因式"),
+                       replace(old_steps[0], ink="过程", goal="二次根式", note="二次根式计算错误"),
+                       replace(old_steps[1], goal="二次根式", note="二次根式计算错误"),
+                       replace(old_steps[3], ink="a=(4b+7)÷6"),
+                       replace(old_steps[3], ink="a=4b+7÷2"),
+                       replace(old_steps[3], ink="没有把7a的值当作a代回")]
+    assert not Review(replace(old_history, facts=counterexamples)).result([])["cards"]
+    prior_success = loss(latest, 1, "P2", state="met", skill="sk_bnu24_math_g7_lower_1_3_201", cause="")
+    remaining, = Review(replace(old_history, events=[prior_success])).result([])["cards"]
+    assert remaining["volume"] == 1
+    exact = view.result(view.validate(dict(groups=[finding("保留上标", "1.3", "2.3", "x²=2")])))
+    assert exact["extra"][0]["refs"][0]["quote"] == "x²＝2"
+    response = dict(groups=[
+        finding("括号内变号", "1.1", "2.1", "第二项未变号"),
+        finding("去括号丢符号", "1.1", "2.1", "括号中第二项未变号"),
+        finding("合并了不同步骤", "1.1", "2.2", "第二项未变号"),
+        finding("整式同除", "1.2", "2.2", "右侧没有整体同除"),
+        finding("引自目标", "1.2", "2.2", "这是目标"),
+        finding("不足两场", "1.1", "1.1", "第二项未变号"),
+        finding("未知引用", "1.1", "3.1", "第二项未变号"),
+        finding("缺少依据", "1.3", "2.3", "设长度为5", True)])
+    cache = tmp_path / "reviews"
+    client = MagicMock()
+    generator = AnalysisReportGenerator(seed.db, tmp_path, llm_client_factory=lambda: client, data_root=cache)
+    with patch.object(client, "json_from_text_once") as call:
+        call.return_value = {**analysis_report_PERSONAL_NARRATIVE, **response}
+        assert pending_review(cache, view) and not saved_review(cache, view)["cached"] and not call.called
+        report = generator._narrative(prompt="本场报告", max_output_tokens=2000, review=view)
+        assert report == analysis_report_PERSONAL_NARRATIVE and "groups" not in report
+        assert view.prompt in call.call_args.args[0] and "本场报告" in call.call_args.args[0]
+        assert "groups" in call.call_args.kwargs["response_format"]["schema"]["properties"]
+        result = saved_review(cache, view)
+        card, = result["cards"]
+        assert (card["volume"], card["exams"], card["errors"], card["observed"]) == (1, 2, 3, 4)
+        assert [p["action"] for p in card["patterns"]] == ["括号内变号"]
+        assert [p["action"] for p in result["extra"]] == ["整式同除", "缺少依据"]
+        assert result["extra"][1]["writing"] and len(card["patterns"][0]["refs"]) == 2
+        assert result == saved_review(cache, Review(book)) and not pending_review(cache, view)
+        unrelated = replace(book, exams={**book.exams, 23: "合成无关场次"})
+        assert saved_review(cache, Review(unrelated))["cached"]
+        assert generator._narrative(prompt="", max_output_tokens=2000, review=view) == {}
+        html, shown = recurring_card(dict(review=view, root=cache))
+        assert shown == {expand} and "七上" in html and "括号内变号" in html and "书写提醒" in html
+        assert "引自目标" not in html and "去括号丢符号" not in html
+        assert "第二项未变号" not in next(cache.rglob("*.json")).read_text(encoding="utf-8")
+        changed = Review(replace(book, facts=book.facts[:-1]))
+        assert not saved_review(cache, changed)["cached"] and pending_review(cache, changed)
+        assert call.call_count == 1
+        call.return_value = {"groups": []}
+        generator._narrative(prompt="", max_output_tokens=2000, review=changed)
+        assert call.call_count == 2 and call.call_args.args[0] == changed.prompt
+        assert not pending_review(cache, changed) and saved_review(cache, changed)["cached"]
+        # 只允许跨场附件局部失效，正规正文仍受网关约束。无论请求前后出错均不补发。
+        from backend.llm.structured_output import LLMResponseFormatError, parse_strict_json, response_validator
+        from backend.reporting.analysis_report_prompts import PERSONAL_SYSTEM_PROMPT, personal_request
+        from backend.reporting.analysis_report_exporter import build_report_prompt
+        joint, fmt = personal_request(build_report_prompt(PERSONAL_SYSTEM_PROMPT, {"exam": "本场"}), view)
+        example = json.loads(joint.split("只返回 JSON 对象：")[1].split("输入 JSON：")[0])
+        assert list(example) == list(fmt["schema"]["properties"]) and list(example)[0] == "groups"
+        assert joint.index(view.prompt) > joint.index('"exam"')
+        validate = response_validator({"text": {"format": fmt}})
+        body = dict(question_analyses=[], strengths=[], problems=[], suggestions=[])
+        for payload in (body, dict(body, groups="异常"), dict(body, groups=[None, paraphrase])):
+            assert parse_strict_json(json.dumps(payload), validate) == payload
+        assert "groups" in fmt["schema"]["required"]
+        with pytest.raises(LLMResponseFormatError):
+            parse_strict_json(json.dumps(dict(body, question_analyses="损坏", groups=[])), validate)
+        _, extra_fmt = personal_request("", view)
+        validate_extra = response_validator({"text": {"format": extra_fmt}})
+        mixed_groups = parse_strict_json(json.dumps(dict(groups=[None, paraphrase])), validate_extra)
+        assert view.result(view.validate(mixed_groups)) == checked
+        with pytest.raises(LLMResponseFormatError):
+            parse_strict_json('{"groups":false}', validate_extra)
+        fresh = Review(History(1, book.exams, facts=book.facts[:1] + book.facts[3:4]))
+        call.return_value = dict(body, groups=[])
+        with patch("backend.students.cause_review.write_json_atomic", side_effect=OSError):
+            assert generator._narrative(prompt="本场", max_output_tokens=2000, review=fresh) == body
+            assert call.call_count == 3 and pending_review(cache, fresh)
+        with patch("backend.students.cause_review.OpsOperationLock", side_effect=OSError):
+            assert generator._narrative(prompt="本场", max_output_tokens=2000, review=fresh) == body
+            assert call.call_count == 4 and call.call_args.args[0] == "本场"
+        call.side_effect = TimeoutError
+        assert generator._narrative(prompt="本场", max_output_tokens=2000, review=fresh) is None
+        assert call.call_count == 5
+    # 读回旧评分记录后，六册的标准细项均能自己跨场归并。既不与兄弟细项混用，也不产生整项失分。
+    from backend.cause_evidence import _saved_operations
+    from backend.action_repeats import verified_aspects
+    from question_bank.taxonomy.key_step_aspects import ASPECTS
+    for parent, labels in ASPECTS.items():
+        parts = [dict(stable_key=parent, aspect=name, state="independent") for name, _ in labels]
+        entry = dict(step_id="a", explicit_step=True, key_steps=[{"key": parent, "name": parent}],
+                     state="independent", mechanism=kind, learning_impact="method", aspect_checks=parts[:1])
+        assert not verified_actions(entry)
+        assert not verified_actions(dict(entry, state="met", aspect_checks=[dict(parts[0], state="met")]))
+        for field in ("teacher_step", "process_unconfirmed", "carried_error_from"):
+            assert not verified_aspects({**entry, field: True})
+        assert not verified_aspects(dict(entry, aspect_checks=[dict(parts[0], aspect="其他操作")]))
+        trace_exams = []
+        granular = []
+        for exam in (21, 22):
+            first = dict(entry, mechanism="做了一半没做完" if exam == 21 else kind)
+            trace_exams.append(SessionStepDiagnosis({}, {}, {1: {"Q": {"steps": [first]}}}, exam, "TEST"))
+            p = Paper(exam, {1})
+            granular.append(p)
+            original = dict(first, student_evidence="有中间过程", achievement="none", score_awarded=0,
+                            missing_or_error="本步出错")
+            inputs = dict(active={parent}, supporting={}, records={})
+            saved = SimpleNamespace(scoring_steps=[original], score=0, teacher_confirmed=False, answer_state="")
+            assert not _saved_operations(1, "Q", {"teacher_final_revision": 1}, saved, inputs)
+            projected = _saved_operations(1, "Q", {}, saved, inputs)
+            p.events = _item_events(p, 1, "Q", projected, [], {}, inputs, {}, True)
+            assert len(p.events) == 1 and p.events[0]["skill"] != parent
+        detail_key = p.events[0]["skill"]
+        assert detail_key not in verified_aspects(dict(entry, aspect_checks=parts[1:]))
+        granular[0].events *= 2
+        case, = foundations(granular, 1, "skill", detail_key)[0]
+        assert (case["errors"], case["exams"], case["volume"]) == (2, 2, describe(parent)[1])
+        personal = Review(History(1, {21: "甲", 22: "乙"}, events=granular[0].events + granular[1].events))
+        only, = personal.result()["cards"]
+        assert only["volume"] == describe(parent)[1] and only["errors"] == 2
+        assert not case["mechanisms"] and not foundations(granular, 2, "skill", detail_key)[0]
+        trace_nodes = trace({"1": list(observations(trace_exams, 1))}, current_exam=22)["nodes"]
+        assert parent not in trace_nodes and trace_nodes[detail_key]["causes"][0]["repeated"]
+        repeated_part, = collect_student_key_step_repeats(trace_exams, 1)["repeated"]
+        assert repeated_part["key"] == detail_key and repeated_part["fails"] == 2
+        assert not series(_deduplicate([p.events[0], dict(p.events[0], state="met")]))
+    latest.events.append(loss(latest, 1, "Q3", state="met", cause="", title=""))
+    assert foundations(papers, 1, "skill", expand)[0][0]["errors"] == 2
+    # 同一人两道不同方法题共享的直接先修，只有排查价值。旁人出错不能成为本人的证据。
+    related = "sk_bnu24_math_g8_upper_5_2_201"
+    hints = Paper(23, {1, 2})
+    for i, skill in enumerate([standard, related]):
+        hints.events.append(dict(loss(hints, 1, f"Q{i}", skill=skill, cause="公式/运算法则错用", title=""),
+                                 context_skill="", method_loss=True))
+    hints.events.append(loss(hints, 2, "Q2"))
+    confirmed, suggestions = foundations([hints], 1, "skill", standard)
+    assert [r["key"] for r in confirmed] == [standard] and expand not in {r["key"] for r in suggestions}
+    hints.events.append(loss(hints, 1, "Q4", state="met", cause="", title=""))
+    assert expand not in {r["key"] for r in foundations([hints], 1, "skill", standard)[1]}
+    sample = dict(sign, mechanism=kind, learning_impact="local",
+                  operation_checks=[dict(stable_key=move, state="independent")])
+    record_pattern(sample, "2x+3=8，2x=8+3")
+    traced = [SessionStepDiagnosis({}, {}, {1: {"Q1": {"steps": [dict(sample), dict(sample, step_id="c")]}}},
+                                   n, "TEST") for n in (21, 22)]
+    sources = trace({"1": list(observations(traced, 1))}, current_exam=22)["nodes"][standard]["causes"]
+    assert len(sources) == 1 and sources[0]["pattern"] == "移项未变号" and sources[0]["repeated"]
+    # 一场没有可命名的具体偏差仍能归并，不能顺带把评分目标也判成反复出错。
+    for item in traced[0].students[1]["Q1"]["steps"]:
+        item.pop("action_pattern", None)
+        item["mechanism"] = "公式/运算法则错用"
+    assert trace({"1": list(observations(traced, 1))}, current_exam=22)["nodes"][move]["causes"][0]["repeated"]
+    traced[1].students[1]["Q1"]["steps"] = [both]
+    nodes = trace({"1": list(observations(traced, 1))}, current_exam=22)["nodes"]
+    assert nodes[move]["causes"][0]["repeated"] and not nodes[move]["causes"][0]["mechanism"]
+    assert not nodes[expand]["causes"][0]["repeated"]
+    assert not nodes[standard]["causes"][0]["repeated"]
+    old_rows = [e[:10] + (True,) for e in observations(traced, 1)]
+    assert not trace({"1": old_rows}, current_exam=22)["nodes"][move]["causes"][0]["repeated"]
+    from backend.step_trace import confirmed_errors
+    for change in (dict(process_unconfirmed=True), dict(state="carried"), dict(learning_impact="unknown"),
+                   dict(mechanism="做了一半没做完"), dict(mechanism="仅有错答，过程原因未明")):
+        assert not confirmed_errors({**both, **change})
+    traced[1].students[1]["Q1"]["steps"] = [dict(algebra, reason="整理有误", mechanism=kind)]
+    assert not trace({"1": list(observations(traced, 1))}, current_exam=22)["nodes"][standard]["causes"][0]["repeated"]
+    # 缺少分母条件时不展示去分母，移项只作排查线索。
     indirect = trace({"2": traces["2"]}, personal=True)
-    for key in (move, multiply):
-        assert key in indirect["nodes"][standard]["parents"]
-        assert indirect["nodes"][key]["observed"] == 0
-        assert indirect["paths"][standard][key]["tone"] == "check"
+    assert multiply not in indirect["nodes"][standard]["parents"]
+    assert move in indirect["nodes"][standard]["parents"]
+    assert indirect["nodes"][move]["observed"] == 0
+    assert indirect["paths"][standard][move]["tone"] == "check"
 
     # 旧版缺少过程来源，发布前不能当成新统计，也不能泄漏未选学生的逐题行。
     from integration.semester_mastery_store import SemesterMasteryStore, _key_step_responses
@@ -1962,6 +2304,7 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     from contextlib import closing
 
     store = SemesterMasteryStore(tmp_path / "synthetic-steps.sqlite")
+    traces["1"].extend(observations(trace_exams, 1))
     traces["1"].append((12, "Q3", extension, extension_name, "independent", (), "", False))
     evidence = {"students": [{"student_id": s, "student_name": f"学生{s}", "student_code": s,
                               "class_id": "A"} for s in rows],
@@ -1975,6 +2318,8 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
             INSERT INTO semester_mastery_publications VALUES ('v','rev',0,'old');
             INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v3:','','old');
             INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v4:','','old');
+            INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v5:','','old');
+            INSERT INTO semester_mastery_responses VALUES ('v','key-step-evidence-v6:','','old');
         """)
         assert store.read_key_step_evidence("v", "rev", lambda _: ["1"]) is None
         connection.executemany("INSERT INTO semester_mastery_responses VALUES ('v',?,?,?)",
@@ -1986,6 +2331,7 @@ def test_step_confirmation_roundtrip_partial_means_not_achieved_and_total_only_c
     assert published["step_mastery"] == {"1": summary["1"]}
     assert set(_key_step_type_stats(published).step_mastery) == {"1"}
     recovered_trace = _key_step_type_stats(published).trace
+    assert recovered_trace["nodes"][detail_key]["causes"][0]["repeated"]
     assert tuple(recovered_trace["nodes"][extension]["parents"]) == labeled[extension]
     assert recovered_trace["paths"][extension][product]["tone"] == "check"
     recovered = recovered_trace["nodes"][multiply]

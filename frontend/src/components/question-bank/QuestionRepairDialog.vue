@@ -35,8 +35,8 @@ const frozenIds = ref<number[] | null>(null)
 const openStep = ref<RepairStepKey | null>(null)
 const afterPreview = ref<QuestionRepairPreview | null>(null)
 
-/* 提交集合 = AI 泳道题：未阻断且不在判定点退回清单，仍限 500 题。 */
-const eligibleItems = computed(() => preview.value?.items.filter(item => !item.blocked_reason && !criteriaIds.value.has(item.id)) ?? [])
+// The server accepts up to 500 material repairs per batch.
+const eligibleItems = computed(() => preview.value?.items.filter(item => todoLane(item, criteriaIds.value.has(item.id)) === 'ai') ?? [])
 const targetIds = computed(() => eligibleItems.value.slice(0, 500).map(item => item.id))
 const targetItems = computed(() => {
   const ids = frozenIds.value
@@ -51,21 +51,18 @@ const steps = computed(() => stepKeys.value
   .map(key => ({ key, meta: repairStepMeta[key], items: targetItems.value.filter(item => itemRepairSteps(item).includes(key)) }))
   .map(step => ({ ...step, count: step.items.length }))
   .filter(step => step.count > 0))
-const multiStepNote = computed(() => steps.value.reduce((sum, step) => sum + step.count, 0) > targetIds.value.length)
 const notSubmitted = computed(() => {
   const previewIds = new Set<number>()
   let manual = 0
-  let pool = 0
   for (const item of preview.value?.items ?? []) {
     previewIds.add(item.id)
     if (item.blocked_kind === 'standard') continue
     const kind = todoLane(item, criteriaIds.value.has(item.id))
-    if (kind === 'pool') pool += 1
-    else if (kind !== 'ai') manual += 1
+    if (kind && kind !== 'ai') manual += 1
   }
   /* 判定点退回题可能已不在缺失清单里，与待处理页同口径补齐计数。 */
   for (const id of criteriaIds.value) if (!previewIds.has(id)) manual += 1
-  return { manual, pool }
+  return { manual }
 })
 const stepPanel = computed(() => {
   const key = openStep.value
@@ -86,13 +83,12 @@ const jobDone = computed(() => !!job.value && job.value.status === 'succeeded')
 const completion = computed(() => afterPreview.value?.completion_summary ?? preview.value?.completion_summary)
 const results = computed(() => processingCounts(afterPreview.value ?? preview.value))
 
-type DoneDest = 'ok' | 'pool' | 'manual' | 'unfixed'
-const doneDestMeta: Record<Exclude<DoneDest, 'ok'>, string> = { pool: '转入分类储备', manual: '转入需要你处理', unfixed: '未补上' }
+type DoneDest = 'ok' | 'manual' | 'unfixed'
+const doneDestMeta: Record<Exclude<DoneDest, 'ok'>, string> = { manual: '转入需要你处理', unfixed: '未补上' }
 function doneDestination(id: number): Exclude<DoneDest, 'ok'> {
   const fresh = afterPreview.value?.items.find(item => item.id === id)
   if (!fresh) return 'unfixed'
   const lane = todoLane(fresh, criteriaIds.value.has(id))
-  if (lane === 'pool') return 'pool'
   if (lane === 'ai') return 'unfixed'
   return 'manual'
 }
@@ -103,16 +99,15 @@ function stepOutcome(stepKey: RepairStepKey, item: RepairItem): { dest: DoneDest
   return { dest: doneDestination(item.id), note: rem.reason }
 }
 const doneSteps = computed(() => steps.value.map(step => {
-  const counts: Record<DoneDest, number> = { ok: 0, pool: 0, manual: 0, unfixed: 0 }
+  const counts: Record<DoneDest, number> = { ok: 0, manual: 0, unfixed: 0 }
   for (const item of step.items) counts[stepOutcome(step.key, item).dest] += 1
   return { ...step, counts }
 }))
 const doneSummary = computed(() => {
   const done = Number(job.value?.result.completed_count ?? 0)
   const parts = [`补上 ${done} 题`]
-  const totals = { pool: 0, manual: 0, unfixed: 0 }
+  const totals = { manual: 0, unfixed: 0 }
   for (const item of remaining.value) totals[doneDestination(item.id)] += 1
-  if (totals.pool) parts.push(`${totals.pool} 题转入分类储备`)
   if (totals.manual) parts.push(`${totals.manual} 题转入需要你处理`)
   if (totals.unfixed) parts.push(`${totals.unfixed} 题未补上`)
   return `${parts.join('；')}。`
@@ -344,14 +339,14 @@ onBeforeUnmount(() => { controller?.abort(); resultController?.abort() })
     <StatePanel v-if="!pending && state === 'loading'" compact kind="loading" title="正在统计题目和缺失部分…" />
     <FeedbackBanner v-if="paidNotice || message" :tone="state === 'error' || refreshFailed ? 'error' : 'info'" role="alert" :description="paidNotice || message" />
     <div v-if="completion && (!pending || paidAction === 'submitting')" class="qb-focus-muted" aria-label="分析完成范围">
-      <p>全部 {{ completion.question_count }} 道去重题：完成 {{ results.complete }} 道 · 完成·待归类 {{ results.awaiting }} 道 · 需处理 {{ results.attention }} 道。</p>
-      <p>已有前置技能和明确无匹配的分类会保留。</p>
+      <p v-if="results.complete">完成 {{ results.complete }} 道</p>
+      <p v-if="results.attention">需处理 {{ results.attention }} 道</p>
     </div>
     <p v-if="pending && paidAction !== 'submitting'">上次确认范围{{ pending.input.ids ? `为 ${pending.input.ids.length} 道题` : '已保存' }}。找回任务只查询进度。</p>
     <template v-else-if="state === 'running' && job">
       <template v-if="jobDone && preview">
         <p class="qb-repair-lead">{{ doneSummary }}</p>
-        <div v-if="doneSteps.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="整理结果" @keydown="moveChoice"><button v-for="step in doneSteps" :key="step.key" :class="{ 'is-active': openStep === step.key }" :aria-pressed="openStep === step.key" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>补上 {{ step.counts.ok }} / {{ step.count }} 题</small></button></nav><section v-if="stepPanelDone" class="qb-focus-detail"><h3>{{ stepPanelDone.step.meta.title }}</h3><p class="qb-focus-muted">{{ stepPanelDone.header }}</p><ul :key="stepPanelDone.step.key" class="qb-evidence-list" tabindex="0" aria-label="本项题目"><template v-for="group in stepPanelDone.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="entry in group.items" :key="entry.item.id"><div><b>第 {{ entry.item.question_number }} 题</b><QuestionHtmlBlock :text="entry.item.stem_preview" inline /></div><small>{{ entry.dest === 'ok' ? '补上' : doneDestMeta[entry.dest] }}{{ entry.note ? '：'+entry.note : '' }}</small></li></template></ul></section></div>
+        <div v-if="doneSteps.length" class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="整理结果" @keydown="moveChoice"><button class="app-choice-mark" v-for="step in doneSteps" :key="step.key" :class="{ 'is-active': openStep === step.key }" :aria-pressed="openStep === step.key" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>补上 {{ step.counts.ok }} / {{ step.count }} 题</small></button></nav><section v-if="stepPanelDone" class="qb-focus-detail"><h3>{{ stepPanelDone.step.meta.title }}</h3><p class="qb-focus-muted">{{ stepPanelDone.header }}</p><ul :key="stepPanelDone.step.key" class="qb-evidence-list" tabindex="0" aria-label="本项题目"><template v-for="group in stepPanelDone.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="entry in group.items" :key="entry.item.id"><div><b>第 {{ entry.item.question_number }} 题</b><QuestionHtmlBlock :text="entry.item.stem_preview" inline /></div><small>{{ entry.dest === 'ok' ? '补上' : doneDestMeta[entry.dest] }}{{ entry.note ? '：'+entry.note : '' }}</small></li></template></ul></section></div>
       </template>
       <template v-else><p role="status">{{ job.status === 'queued' ? '等待开始' : job.status === 'running' ? '正在整理' : '本次整理已停止，已完成的部分保留' }} · {{ job.result.completed_count ?? 0 }} / {{ job.result.requested_count ?? titleCount }} 题</p><progress :value="job.progress" max="1" /><p>{{ job.detail }}</p></template>
       <p v-if="jobs.syncErrors[job.id]" role="alert">进度暂时无法更新，任务可能仍在进行。<AppButton variant="secondary" size="small" @click="jobs.refresh(job.id)">更新进度</AppButton></p>
@@ -363,13 +358,12 @@ onBeforeUnmount(() => { controller?.abort(); resultController?.abort() })
     <template v-else-if="preview">
       <p v-if="revalidating" role="status">正在核对最新状态…</p>
       <template v-if="targetIds.length">
-        <p class="qb-repair-lead">本次 <strong>{{ titleCount }}</strong> 道题，保留已有合格分析与已确认关联。<template v-if="multiStepNote">同一题缺多类资料只计一次。</template></p>
-        <div class="qb-repair-cost"><p>使用模型：{{ preview.model_name || '未配置模型' }}。{{ costNote }}</p><p v-if="steps.some(step => step.key === 'types_junior')">全初中题型匹配包含 {{ preview.junior_type_candidate_count ?? '—' }} 个候选，费用通常高于本册匹配。</p></div>
-        <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本次补齐范围" @keydown="moveChoice"><button v-for="step in steps" :key="step.key" :class="{ 'is-active': openStep === step.key }" :aria-pressed="openStep === step.key" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="stepPanel" class="qb-focus-detail"><h3>{{ stepPanel.step.meta.title }} · {{ stepPanel.step.count }} 题</h3><p>{{ stepPanel.step.meta.do }}。</p><p class="qb-focus-muted">{{ stepPanel.step.meta.keep }}。未补齐的部分：{{ stepPanel.step.meta.miss }}。</p><ul :key="stepPanel.step.key" class="qb-evidence-list" tabindex="0" aria-label="本项题目"><template v-for="group in stepPanel.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="item in group.items" :key="item.id"><b>第 {{ item.question_number }} 题</b><span><QuestionHtmlBlock :text="item.stem_preview || '题面暂无法读取'" inline /><br><small>{{ item.attention_reason || repairReason(item) }}</small></span></li></template></ul></section></div>
-        <p v-if="notSubmitted.manual || notSubmitted.pool" class="qb-focus-muted">本次不提交：需人工核对 {{ notSubmitted.manual }} 题，分类储备 {{ notSubmitted.pool }} 题。</p>
+        <p class="qb-repair-lead">本次 <strong>{{ titleCount }}</strong> 道题，保留已有合格分析与已确认关联。</p>
+        <div class="qb-repair-cost"><p>使用模型：{{ preview.model_name || '未配置模型' }}。{{ costNote }}</p></div>
+        <div class="qb-focus-layout"><nav class="qb-focus-nav" aria-label="本次补齐范围" @keydown="moveChoice"><button class="app-choice-mark" v-for="step in steps" :key="step.key" :class="{ 'is-active': openStep === step.key }" :aria-pressed="openStep === step.key" @click="toggleStep(step.key)"><span>{{ step.meta.title }}</span><small>{{ step.count }} 题</small></button></nav><section v-if="stepPanel" class="qb-focus-detail"><h3>{{ stepPanel.step.meta.title }} · {{ stepPanel.step.count }} 题</h3><p>{{ stepPanel.step.meta.do }}。</p><p class="qb-focus-muted">{{ stepPanel.step.meta.keep }}。未补齐的部分：{{ stepPanel.step.meta.miss }}。</p><ul :key="stepPanel.step.key" class="qb-evidence-list" tabindex="0" aria-label="本项题目"><template v-for="group in stepPanel.groups" :key="group.paper"><li class="qb-evidence-paper">{{ group.paper }}</li><li v-for="item in group.items" :key="item.id"><b>第 {{ item.question_number }} 题</b><span><QuestionHtmlBlock :text="item.stem_preview || '题面暂无法读取'" inline /><br><small>{{ item.attention_reason || repairReason(item) }}</small></span></li></template></ul></section></div>
+      <p v-if="notSubmitted.manual" class="qb-focus-muted">{{ notSubmitted.manual }} 题需人工核对</p>
         <p v-if="eligibleItems.length > 500" class="qb-focus-muted">每次最多处理 500 道题，其余题目保留。</p>
       </template>
-      <StatePanel v-else compact kind="empty" title="当前没有可由 AI 补齐的题目" description="分类储备积累后可以统一整理，资料待核对的题目需要你确认。" />
     </template>
     <AppButton v-if="!pending && (state === 'error' || refreshFailed)" variant="secondary" @click="load">重新统计</AppButton>
     <template #footer>

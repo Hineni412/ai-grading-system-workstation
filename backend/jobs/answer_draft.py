@@ -20,7 +20,7 @@ from .question_selection import selected_question_ids
 LOGGER = logging.getLogger(__name__)
 
 _PUBLIC_FAILURE_MESSAGES = {
-    "model_not_configured": "请先在设置中配置内容生成模型。",
+    "model_not_configured": "请先在设置中配置通用模型。",
     "rate_limit": "模型请求过于频繁，请稍后再试。",
     "timeout": "生成答案超时，可稍后重试未完成题目。",
     "network": "暂时连不上模型服务，请稍后再试。",

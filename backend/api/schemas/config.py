@@ -11,6 +11,8 @@ from pydantic import (
     model_validator,
 )
 
+from backend.api.schemas.jobs import JobResponse
+
 
 class SessionConfigRequest(BaseModel):
     rubric: dict[str, Any]
@@ -685,6 +687,12 @@ class ConfigEvidenceSaveResponse(BaseModel):
 
 class ConfigEditorReadResponse(ConfigEditorResponse):
     evidence_save: ConfigEvidenceSaveResponse | None = None
+
+
+class ConfigWorkspaceResponse(BaseModel):
+    source: ConfigSourceResponse | None
+    latest_job: JobResponse | None
+    editor: ConfigEditorResponse
 
 
 class ConfigSaveResultResponse(BaseModel):

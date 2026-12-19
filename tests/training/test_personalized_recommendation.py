@@ -989,6 +989,37 @@ def _check_phase_two_evidence(module, monkeypatch):
             "source_question_refs": [response(2, 3.5, 2)]},),
             candidates=[candidate, unaligned], metadata={}, config=PersonalizedRecommendationConfig(question_count=4),
             supplement_keys=(), recent=set(), excluded=set(), step_facts=facts)
+
+        # The bank lookup is covered by the publication case. Exercise both
+        # selection paths with one example and a distinct, directly linked topic.
+        mock.setattr("question_bank.recommendation.personalized.singleton_type_sources",
+                     lambda *args: {typ: (10, "section", {"topic"})})
+        related = {**candidate, "stable_keys": [step], "target_facets": [
+            {"part_id": "p1", "section_keys": ["section"], "direct_keys": ["topic"]}]}
+        candidates = [related, dict(related, question_id=12), dict(related, question_id=13, difficulty=10),
+                      dict(related, question_id=10), dict(related, question_id=14, target_facets=[
+                          {"section_keys": ["section"], "topic_keys": ["topic"], "direct_keys": []}])]
+        for window in (None, ""):
+            selected, _ = module._candidate_entries(profile=profile, targets=({
+                "stable_key": typ, "source_question_refs": [response(2, 3.5, 2)]},),
+                candidates=candidates, metadata={}, config=PersonalizedRecommendationConfig(
+                    question_count=4, difficulty_max=8), supplement_keys=(), recent={12}, excluded=set(),
+                core_only=window is not None, assembly_window=window)
+            assert [(row["candidate"]["question_id"], row["match_label"]) for row in selected] == [
+                (11, "同小节同知识点")]
+            from question_bank.recommendation.personalized import _remediation_keys
+            match = selected[0]
+            assert match["matched_key"] == "topic" and not _remediation_keys(selected)
+            assert match["practice_role"] == "supplement" and match["task_evidence_level"] == "target_only"
+            draft = _draft_item(related, stage="direct", slot=1, student_id="SYN", target=match["target"],
+                                matched_key=match["matched_key"], maintenance=False, match_details=match)
+            assert draft["matched_key"] == "topic" and draft["target"]["stable_key"] == typ
+        strict, _ = module._candidate_entries(profile=profile, targets=({
+            "stable_key": typ, "source_question_refs": [response(2, 3.5, 2)]},),
+            candidates=[related], metadata={}, config=PersonalizedRecommendationConfig(
+                purpose="handout", loss_step_matching="required", question_count=4),
+            supplement_keys=(), recent=set(), excluded=set())
+        assert not strict
     aligned, fallback = entries
     assert _scaffold_rank(aligned) < _scaffold_rank(fallback)
     items = [_draft_item(e["candidate"], stage="direct", slot=index, student_id="SYN",
@@ -1931,6 +1962,11 @@ def _check_class_draft_api(module, scope, rules, diagnosis):
         assert "student_id" not in str(result)
         existing = draft(question_ids=result["question_ids"][:1], ordered_target_keys=[], mode="stretch")
         assert not existing["additions"] and existing["coverage"]["covered_count"] == 1
+        picked = result["question_ids"][0]
+        changes = {picked: None, 900: picked, 901: None}
+        counts = draft(mode="stretch", coverage_only=True, question_ids=[picked], preview_changes=changes)
+        assert counts["basket_coverage"] == {"current": 1, "after": {picked: 1, 900: 0, 901: 1}}
+        assert "student_id" not in str(counts) and "fit_by_question" not in str(counts)
         assert draft()["draft_limit"] == 5
         generations = iter([7, 8])
         patch.setattr(assembly, "commit_generation", lambda _: next(generations))

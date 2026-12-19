@@ -1090,7 +1090,7 @@ onBeforeUnmount(() => {
               image-alt="题目配图"
             />
           </section>
-          <QuestionAnswerPreview :question="previewQuestion" :title="`第 ${previewQuestion.question_number || previewQuestion.id} 题`" />
+          <QuestionAnswerPreview caption="答案" :question="previewQuestion" :title="`第 ${previewQuestion.question_number || previewQuestion.id} 题`" />
         </template>
       </template>
     </SheetContent>

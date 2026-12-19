@@ -4,7 +4,12 @@ import { ChevronDown } from '@lucide/vue'
 import type { AssemblyCandidate } from '../../api/assembly'
 import AssemblyPopover from './AssemblyPopover.vue'
 
-const props = defineProps<{ candidate: AssemblyCandidate & { hint?: string } }>()
+const props = defineProps<{
+  candidate: AssemblyCandidate & { hint?: string }
+  covered?: number
+  after?: number
+  replacing?: boolean
+}>()
 const active = defineModel<string>({ required: true })
 const c = computed(() => props.candidate)
 const tierNames = { support: '辅导', lower: '中下', upper: '中上', top: '培优', unknown: '未分层' }
@@ -22,7 +27,8 @@ const purposes = computed(() => [
 
 <template>
   <div class="ca-candidate-foot">
-    <span class="ca-suitable"><b>适合 {{ c.suitable_student_count ?? '—' }} 人</b><template v-if="c.remediation_student_count">（补弱 {{ c.remediation_student_count }}）</template></span>
+    <span class="ca-suitable">适合 <b>{{ c.suitable_student_count ?? '—' }}</b> 人</span>
+    <span v-if="c.remediation_student_count" class="ca-figure">补弱 {{ c.remediation_student_count }}</span>
     <span v-if="hasCounts" class="ca-figure">核心 {{ c.core_count }} / 缓冲 {{ c.buffer_count }}</span>
     <span v-if="c.extended_count" class="ca-recent">分层放宽 {{ c.extended_count }}</span>
     <span v-if="c.exam_frequency != null" class="ca-figure" title="有记录的期中、期末同目标同难度档覆盖率均值">
@@ -33,6 +39,11 @@ const purposes = computed(() => [
     <span v-if="c.teacher_checked" class="ca-verified">教师已核对</span>
     <span v-if="c.hint" class="ca-badge ca-candidate-hint">{{ c.hint }}</span>
     <slot />
+    <div v-if="covered != null && after != null" class="ca-candidate-gain">
+      <template v-if="replacing">换题后补弱覆盖 <b>{{ after }}</b> 人</template>
+      <template v-else>补弱再覆盖 <b>{{ after - covered }}</b> 人 · 共 {{ after }} 人</template>
+    </div>
+    <div class="ca-candidate-controls">
     <AssemblyPopover v-model="active" :name="'tiers-' + c.question_id" label="分层明细" trigger-class="ca-tier-trigger" hover>
       <template #trigger>分层明细 <ChevronDown :size="14" aria-hidden="true" /></template>
       <h3>分层明细 · 适合 {{ c.suitable_student_count ?? '—' }} 人</h3>
@@ -52,5 +63,7 @@ const purposes = computed(() => [
         <template v-if="c.extended_count">另有 {{ c.extended_count }} 人按分层选用放宽难度范围。</template>
       </p>
     </AssemblyPopover>
+    <slot name="actions" />
+    </div>
   </div>
 </template>

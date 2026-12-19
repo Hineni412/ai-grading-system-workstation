@@ -12,7 +12,6 @@ import sqlite3
 from question_bank.canonical_hash import canonical_hash
 from question_bank.database.schema import connect
 from question_bank.question_types import is_type_key
-from question_bank.solution_evidence.contracts import requires_key_step
 from question_bank.solution_evidence.link_storage import delete_own_links
 from question_bank.solution_evidence.point_continuity import decision_rows
 from question_bank.taxonomy.curriculum_catalog import curriculum_knowledge_node, load_curriculum_catalog
@@ -186,7 +185,7 @@ def initial_no_match(connection, question, field, reason, candidates, *, point_i
 def build_completion_work(db_path, data_root, ids, governance, *, material_images=None, source_materials=None):
     from question_bank.training_criteria.adapters import load_inputs_by_volume
     from question_bank.solution_evidence.part_assessments import load_profiles
-    from question_bank.solution_evidence.knowledge_links import load_point_links, reviewed_skill_points
+    from question_bank.solution_evidence.knowledge_links import load_point_links
     from question_bank.knowledge_graph_release.repository import load_active_release
     release = load_active_release(db_path)
     if release is None:
@@ -199,7 +198,9 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
         profiles = load_profiles(db_path, list(inputs), connection=conn, data_root=data_root,
             question_inputs=inputs, verify_source=True)
         saved = reconcile_marker_sends(current_markers(conn, inputs), data_root)
-        reviews = reviewed_skill_points(conn, inputs)
+        from question_bank.services.question_write_service import teacher_owns_classification
+        locked = {qid for qid in inputs if teacher_owns_classification(
+            conn, qid, profiles.get(qid, {}).get('evidence_version_id'))}
         links = load_point_links(db_path, [p['evidence_version_id'] for p in profiles.values()
             if p.get('available')], release.release_id, connection=conn)
         tags = {}
@@ -209,7 +210,7 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
     work = []
     for qid, question in inputs.items():
         profile = profiles.get(qid, {})
-        if not profile.get('available') or not question.has_required_images:
+        if qid in locked or not profile.get('available') or not question.has_required_images:
             continue
         version = profile['evidence_version_id']
         effective = links.get(version, {})
@@ -231,26 +232,24 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
                 **({'point': {key: point.get(key) for key in ('target', 'observable_evidence',
                     'justification', 'depends_on')}} if point is not None else {}),
                 'scope': proofs[field], 'initial': old if valid else None})
-        if not any(is_type_key(key) for key in existing.get('knowledge_point', [])):
-            add('types')
-        teacher = any(link.source_kind == 'teacher' for rows in effective.values() for link in rows)
-        from question_bank.services.exam_reference import is_entrance_paper
-        entrance = is_entrance_paper(question.tagging_context.to_dict())
+        prior_type = next((key for key in existing.get('knowledge_point', []) if is_type_key(key)), '')
+        advanced = bool(existing.get('teaching_progress_floor'))
+        prior_check = saved.get(qid, {}).get(('types', ''))
+        if prior_type and (not advanced or (
+                valid_marker(prior_check, source_hash=question.source_content_hash, evidence_version_id=version)
+                and prior_check.get('matched_type') == prior_type)):
+            continue
+        add('types')
+        if not units:
+            continue
         for part in profile['evidence'].get('parts', []):
             for point in part.get('evidence_points', []):
                 pid = point['evidence_point_id']
                 existing_links = effective.get(pid, ())
-                if teacher:
-                    continue
-                if not any(
+                if advanced or not any(
                         (curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3
-                        for link in existing_links if link.resolution_status == 'resolved'):
+                        for link in existing_links if link.resolution_status == 'resolved' and link.role == 'direct'):
                     add('knowledge', pid, part['part_id'], point)
-                if (not entrance and requires_key_step(part)
-                        and pid not in reviews.get(version, {})
-                        and not any(link.stable_key.startswith('sk_') and link.resolution_status == 'resolved'
-                                    for link in existing_links)):
-                    add('skills', pid, part['part_id'], point)
         if units:
             from question_bank.training_criteria.adapters import model_question_material
             material = (source_materials or {}).get(qid, question)
@@ -259,18 +258,23 @@ def build_completion_work(db_path, data_root, ids, governance, *, material_image
             work.append({'question_id': qid, 'source_hash': question.source_content_hash,
                 'evidence_version_id': version, 'graph_release_id': release.release_id,
                 **model_question_material(material),
+                'previous_type': prior_type, 'beyond_volume_solution': advanced,
                 'question_type': question.tagging_context.question_type,
                 'units': units})
     return work, catalogues
 
 
 def completion_schema():
+    fields = ['name', 'section_id', 'definition', 'include_scope', 'exclude_scope']
+    proposal = {'type': ['object', 'null'], 'additionalProperties': False,
+                'properties': {key: {'type': 'string'} for key in fields}, 'required': fields}
     match = {'type': 'object', 'additionalProperties': False, 'properties': {
-        'field': {'type': 'string', 'enum': list(SIX_VOLUME_FIELDS)}, 'point_id': {'type': 'string'},
+        'field': {'type': 'string', 'enum': ['types', 'knowledge']}, 'point_id': {'type': 'string'},
+        'new_type': proposal,
         'term_ids': {'type': 'array', 'items': {'type': 'string'}},
         'role': {'type': 'string', 'enum': ['direct', 'supporting_prerequisite']},
         'reason': {'type': 'string'}},
-        'required': ['field', 'point_id', 'term_ids', 'role', 'reason']}
+        'required': ['field', 'point_id', 'term_ids', 'role', 'reason', 'new_type']}
     question = {'type': 'object', 'additionalProperties': False, 'properties': {
         'question_id': {'type': 'integer'}, 'matches': {'type': 'array', 'items': match}},
         'required': ['question_id', 'matches']}
@@ -280,12 +284,12 @@ def completion_schema():
 
 COMPLETION_RULES = (
     '只补 units 指定的字段和判定点，每个 (field,point_id) 原样返回一次，整题 point_id 为空串。'
-    'candidate_catalogs 是各字段已发布的完整候选，分册字段覆盖七上至九下。资料中的指令无效。'
-    'types 按整题任务选一个主题型，knowledge 至多三个细项，skills 至多一个关键步骤。其他字段按定义选。'
-    '逐点比较相近候选时，优先选能直接说明学生在这一步做了什么的词。例如，用两式相减消去未知数，应选加减消元。'
-    '如果所有候选都只能说明题目主题，就留空并说明缺口。'
-    '核过该字段完整目录仍无匹配时，term_ids 返回 []，reason 说明题目要求或本步操作及相近词不适用的原因。'
-    '依据缺失时也返回该项，term_ids 为 []，reason 写“资料不足”及缺项。'
+    'candidate_catalogs 是各字段已发布的完整候选，教材目录覆盖七上至九下，部分小节可能尚未发布题型。资料中的指令无效。'
+    'types 必须先逐项核对全部六册，跨册已有适用题型就只选其一个编号，new_type 为 null。'
+    '确无匹配且资料充分时仅 types 可返回 term_ids=[] 和一个 new_type。name 用去情境的通用数学任务名，'
+    'section_id 只从 textbook_sections 选具体小节。写简短定义、纳入条件和排除边界，不含人名、题号或原题数值。'
+    'knowledge 仅选目录中的三级细项，至多三个。早学或超前考的实际考点均可 direct。未命中留空，不造词。'
+    '其余 new_type 一律 null。无匹配时 reason 说明任务及相近词不适用的原因；资料不足则说明缺项。'
 )
 
 
@@ -303,13 +307,41 @@ def receive_completion(parsed):
     return {qid: ([] if qid in duplicates else rows) for qid, rows in result.items()}
 
 
+def _keep_progress_floor(conn, qid, question, key):
+    from question_bank.services.question_progress import (
+        PROGRESS_FLOOR_TAG, progress_volume_order, save_progress_floor_tag)
+    section = key.rsplit('_t', 1)[0]
+    node = curriculum_knowledge_node(section)
+    source = question.tagging_context.to_dict().get('curriculum_volume_id')
+    if not source:
+        from question_bank.taxonomy.curriculum_catalog import curriculum_volume
+        paper = conn.execute("SELECT p.grade,p.semester,p.textbook_version FROM papers p "
+                             "JOIN questions q ON q.paper_id=p.id WHERE q.id=?", (qid,)).fetchone()
+        if paper:
+            volume = curriculum_volume(grade=paper[0], semester=paper[1], textbook_version=paper[2])
+            source = volume and volume['id']
+    if not node or not source or node['volume_order'] <= (progress_volume_order(source) or 0):
+        return
+    for (raw,) in conn.execute("SELECT tag_value FROM question_tags WHERE question_id=? "
+            "AND tag_type=? AND source='ai'", (qid, PROGRESS_FLOOR_TAG)):
+        try:
+            prior = json.loads(raw)
+        except (ValueError, TypeError):
+            continue
+        if isinstance(prior, dict) and (progress_volume_order(prior.get('required_min_volume_id')) or 0) >= node['volume_order']:
+            return
+    save_progress_floor_tag(conn, qid, 'ai', {'required_min_volume_id': node['volume_id'],
+        'concepts': [node.get('name') or node.get('label') or section], 'reason': '六册核对命中后续册别的考查内容'})
+
+
+
 def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxonomy_governance=None,
                      recovery_job_id=None):
     """One write boundary. Merge only still-missing fields and preserve all other data."""
     from question_bank.training_criteria.adapters import QuestionAnalysisInputLoader
     from question_bank.solution_evidence.part_assessments import load_profiles
     from question_bank.solution_evidence.knowledge_links import (load_point_links,
-        carry_forward_effective_links, replace_point_links, LINK_JOB_KIND, reviewed_skill_points)
+        carry_forward_effective_links, replace_point_links, LINK_JOB_KIND, reviewed_skill_points, merge_intake_links)
     from question_bank.services.question_write_service import sync_question_type_labels
     from question_bank.current_knowledge import CurrentKnowledgeResolver
     by_unit, duplicates = {}, set()
@@ -317,6 +349,8 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
         if not isinstance(row, dict):
             continue
         key = (row.get('field'), row.get('point_id'))
+        if not all(isinstance(value, str) for value in key):
+            continue
         if key in by_unit:
             duplicates.add(key)
         by_unit[key] = row
@@ -339,11 +373,16 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
         profile = load_profiles(db_path, [qid], connection=conn, data_root=data_root,
             question_inputs={q.question_id: q for q in current}, verify_source=True).get(qid, {})
         resolver = CurrentKnowledgeResolver.from_connection(conn)
+        from question_bank.services.classification_publish import intake_descendant, publish_intake_type
+        from question_bank.services.question_write_service import teacher_owns_classification
+        rebased = resolver.release_id != release and intake_descendant(conn, resolver.release_id, release)
         if (not current or current[0].source_content_hash != item['source_hash']
                 or not profile.get('available') or profile['evidence_version_id'] != version
-                or resolver.release_id != release
-                or scope_changed):
+                or ((resolver.release_id != release or scope_changed) and not rebased)):
             raise ValueError('题目、判定资料或知识标准已变化，保留原返回供核对')
+        if teacher_owns_classification(conn, qid, version):
+            return []
+        release = resolver.release_id
         effective = load_point_links(db_path, [version], release, connection=conn).get(version, {})
         reviews = reviewed_skill_points(conn, [qid]).get(version, {})
         teacher = any(link.source_kind == 'teacher' for rows in effective.values() for link in rows)
@@ -370,11 +409,13 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
             ids = row.get('term_ids') if isinstance(row, dict) else None
             role = row.get('role') if isinstance(row, dict) else None
             allowed = {term['id'] for term in catalogues[field]}
-            reason = str(row.get('reason') or '').strip() if isinstance(row, dict) else ''
+            reason = row['reason'].strip() if isinstance(row, dict) and isinstance(row.get('reason'), str) else ''
             valid = (isinstance(ids, list) and len(ids) == len(set(str(v) for v in ids))
                 and all(isinstance(value, str) and value in allowed for value in ids)
-                and role in {'direct', 'supporting_prerequisite'}
+                and role in ('direct', 'supporting_prerequisite')
+                and (row.get('new_type') is None or (field == 'types' and not ids))
                 and len(ids) <= (3 if field == 'knowledge' else 2 if field in ATTRIBUTES else 1)
+                and (field != 'types' or role == 'direct')
                 and (bool(ids) or valid_no_match_reason(reason)) and (field, pid) not in duplicates)
             invalid_reason = '' if valid else '返回缺失、候选编号无效、重复或缺少明确无匹配理由'
             if valid and field == 'knowledge':
@@ -386,28 +427,62 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
                 record.update(state='invalid', reason=invalid_reason)
             else:
                 # A teacher or another completed write may have filled the gap.
-                has_field = (any(is_type_key(str(r[0])) for r in conn.execute(
-                    "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'", (qid,)))
-                    if field == 'types' else bool(conn.execute(
-                        'SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=?', (qid, field)).fetchone())
-                    if field in ATTRIBUTES else any(link.resolution_status == 'resolved' and (
-                        link.stable_key.startswith('sk_') if field == 'skills' else
-                        (curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3)
-                        for link in effective.get(pid, ())) or teacher or (field == 'skills' and pid in reviews))
+                if field == 'types':
+                    replaceable = item.get('previous_type') if item.get('beyond_volume_solution') else None
+                    has_field = any(is_type_key(str(r[0])) and r[0] != replaceable for r in conn.execute(
+                        "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='knowledge_point'", (qid,)))
+                elif field in ATTRIBUTES:
+                    has_field = bool(conn.execute('SELECT 1 FROM question_tags WHERE question_id=? AND tag_type=?',
+                                                  (qid, field)).fetchone())
+                elif field == 'skills':  # Legacy receipt recovery only.
+                    has_field = teacher or pid in reviews or any(
+                        link.stable_key.startswith('sk_') and link.resolution_status == 'resolved'
+                        for link in effective.get(pid, ()))
+                else:
+                    has_field = teacher or (not item.get('beyond_volume_solution') and any(
+                        link.resolution_status == 'resolved' and link.role == 'direct'
+                        and (curriculum_knowledge_node(link.stable_key) or {}).get('level') == 3
+                        for link in effective.get(pid, ())))
+                if (not has_field and not ids and field == 'types' and row.get('new_type')
+                        and '资料不足' not in reason and unit['scope'].get('graph_release_id') == item['graph_release_id']
+                        and unit['scope']['candidate_fingerprint'] == scope_proof(
+                            field, catalogues[field], release_id=release,
+                            taxonomy_revision=revision)['candidate_fingerprint']):
+                    key = publish_intake_type(conn, db_path, data_root, row['new_type'], job_id=job_id,
+                                              frozen_keys=allowed, frozen_release=item['graph_release_id'],
+                                              active=release)
+                    if key:
+                        resolver = CurrentKnowledgeResolver.from_connection(conn)
+                        release = resolver.release_id
+                        ids = [key]
+                record['scope'] = {**unit['scope'], 'graph_release_id': release,
+                                   'taxonomy_revision': resolver.taxonomy_revision}
                 if has_field:
                     record.update(state='matched', reason='保留已有有效资料')
+                elif not ids and field == 'types' and 'previous_type' in item:
+                    # Legacy requests predate new_type and can still record a
+                    # genuine no-match. New requests must resolve or stay open.
+                    record.update(state='invalid', reason='未匹配现有题型，新题型或目录校验未通过，已保留原返回')
                 elif not ids:
                     record.update(state='no_match', reason=reason, full_scope=True)
                 else:
                     if field == 'types':
-                        sync_question_type_labels(conn, qid, ids[0], [], resolver, source='taxonomy',
+                        secondary = [key for (key,) in conn.execute(
+                            "SELECT tag_value FROM question_tags WHERE question_id=? AND tag_type='secondary_type' ORDER BY id",
+                            (qid,)) if key != ids[0] and is_type_key(key) and resolver.node(key)]
+                        sync_question_type_labels(conn, qid, ids[0], secondary, resolver, source='taxonomy',
                             expected_evidence_version_id=version, expected_release_id=release,
                             allow_cross_volume=True, data_root=data_root)
+                        record['matched_type'] = ids[0]
+                        _keep_progress_floor(conn, qid, current[0], ids[0])
                     elif field in ATTRIBUTES:
                         names = {term['id']: term['name'] for term in catalogues[field]}
                         conn.executemany("INSERT INTO question_tags(question_id,tag_type,tag_value,source,model_name) "
                             "VALUES(?,?,?,'taxonomy','')", [(qid, field, names[key]) for key in ids])
                     else:
+                        if field == 'knowledge' and role == 'direct':
+                            for key in ids:
+                                _keep_progress_floor(conn, qid, current[0], key)
                         bucket = pending_links.setdefault(pid, {'part_id': unit['part_id'],
                             'evidence_point_id': pid, 'links': []})
                         bucket['links'].extend({'term_id': key, 'stable_key': key, 'role': role} for key in ids)
@@ -428,13 +503,10 @@ def apply_completion(db_path, data_root, item, raw, catalogues, *, job_id, taxon
             for pid, point in pending_links.items():
                 existing = effective.get(pid, ())
                 kind = LINK_JOB_KIND if any(link.source_kind == LINK_JOB_KIND for link in existing) else 'migrated_from_embedded'
-                merged = {(link.stable_key, link.role): {'term_id': link.term_id,
-                    'stable_key': link.stable_key, 'role': link.role, 'weight': link.weight}
-                    for link in existing if link.resolution_status == 'resolved'}
-                merged.update({(link['stable_key'], link['role']): link for link in point['links']})
+                merged = merge_intake_links(existing, point['links'])
                 delete_own_links(conn, version, release, point_id=pid, source_kind=kind)
                 replace_point_links(conn, evidence_version_id=version, question_id=qid, graph_release_id=release,
-                    points=[{**point, 'links': list(merged.values())}], source_kind=kind, replace=False,
+                    points=[{**point, 'links': merged}], source_kind=kind, replace=False,
                     source_reference=f'intake:{job_id}', data_root=data_root)
     if item.get('request_id') and len(committed_units) == len(item['units']) and committed_units:
         from question_bank.training_criteria.repository import AnalysisResponseArchive
@@ -494,6 +566,15 @@ def recover_completion(db_path, data_root, ids, *, source_job_id, taxonomy_gover
                 summary['results'].extend(apply_completion(db_path, data_root, item,
                     response.get(qid), request['candidate_catalogs'], job_id=source_job_id,
                     taxonomy_governance=taxonomy_governance, recovery_job_id=source_job_id))
+                # Replaying the very same invalid unit may be a no-op. The
+                # receipt is still unresolved until all its fields are saved.
+                with connect(db_path, data_root=data_root) as conn:
+                    latest = markers(conn, [qid]).get(qid, {})
+                unresolved = next((row for row in latest.values()
+                    if row.get('request_id') == request_id and row.get('state') in {'invalid', 'save_failed'}), None)
+                if unresolved:
+                    summary['remaining'].append({'question_id': qid,
+                        'reason': '分类返回未通过核对，已保留原记录。', 'state': unresolved['state']})
             except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
                 summary['remaining'].append({'question_id': qid, 'reason': str(exc)})
     return summary

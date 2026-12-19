@@ -102,8 +102,8 @@ def summarize_actions(actions, names=None):
                   "multiple" if losses > 1 else "single" if losses else
                   "consistent" if len(activities) > 1 else "observed")
         name, volume, chapter = describe(key)
-        if names:
-            name = names.get(key, name)
+        if names and (label := names.get(key)) and not label.startswith("sk_"):
+            name = label
         result[student].append(dict(key=key, name=name, volume=volume, chapter=chapter,
                                     status=status, activities=len(activities), failed=len(failed),
                                     losses=losses, events=events))

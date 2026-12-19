@@ -99,17 +99,6 @@ const questionReview = ref<InstanceType<typeof QuestionBlockReview> | null>(null
 const sourceVisited = ref(false)
 const editorVisited = ref(false)
 let editorScroll = 0
-watch([() => sessionStore.currentSession?.id, activePanel, pageLoading], ([id, panel, loading], previous) => {
-  if (loading || id !== previous?.[0]) {
-    sourceVisited.value = false
-    editorVisited.value = false
-    editorScroll = 0
-    rubricInputValid.value = true
-  }
-  if (loading) return
-  if (panel === 'source') sourceVisited.value = true
-  else editorVisited.value = true
-}, { immediate: true })
 const transitionName = ref<'fx-stage-forward' | 'fx-stage-back'>('fx-stage-forward')
 const pendingStageFocus = ref<'draft' | 'source' | 'generation' | 'editor' | null>(null)
 const structureQuestion = ref('')
@@ -384,6 +373,19 @@ watch(
   },
   { immediate: true },
 )
+
+// 先根据恢复结果确定步骤。直接进入赋分时，不挂载隐藏的整卷拆题预览。
+watch([() => sessionStore.currentSession?.id, activePanel, pageLoading], ([id, panel, loading], previous) => {
+  if (loading || id !== previous?.[0]) {
+    sourceVisited.value = false
+    editorVisited.value = false
+    editorScroll = 0
+    rubricInputValid.value = true
+  }
+  if (loading) return
+  if (panel === 'source') sourceVisited.value = true
+  else editorVisited.value = true
+}, { immediate: true })
 
 async function selectStage(stage: StageId): Promise<void> {
   if (!sessionStore.currentSession) stage = 'draft'
